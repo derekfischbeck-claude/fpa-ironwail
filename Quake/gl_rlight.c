@@ -142,6 +142,7 @@ tracing off, for comparison.
 #define FPA_GRID_CELL	8
 #define FPA_PLAIN_COLOR	77		// a solid cell with no surface on it: dull grey
 #define FPA_GRID_MAX	512
+#define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
 cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 off); 2: twice what Quake's light falloff gives (user's choice, DESIGN.md)
@@ -570,7 +571,7 @@ void FPA_BuildLightGrid (void)
 				if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
 				{
 					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
-					cells[i+3] = 255;
+					cells[i+3] = leaf->contents == CONTENTS_SKY ? FPA_SKY_ALPHA : 255;
 				}
 				else
 					cells[i] = cells[i+1] = cells[i+2] = cells[i+3] = 0;
@@ -596,6 +597,7 @@ void FPA_BuildLightGrid (void)
 
 void FPA_SetFrameLightGrid (void)
 {
+	FPA_SetupSky ();
 	r_framedata.fpagrid[0] = fpa_gridorigin[0];
 	r_framedata.fpagrid[1] = fpa_gridorigin[1];
 	r_framedata.fpagrid[2] = fpa_gridorigin[2];
@@ -919,4 +921,283 @@ int R_LightPoint (vec3_t p, float ofs, lightcache_t *cache)
 		InterpolateLightmap (lightcolor, cl.worldmodel->surfaces + cache->surfidx - 1, cache->ds, cache->dt);
 
 	return ((lightcolor[0] + lightcolor[1] + lightcolor[2]) * (1.0f / 3.0f));
+}
+
+/*
+=============
+fpa: day, night and weather in the picture
+
+The sun and the moon are lights from one direction, traced through the grid to
+the sky (the world shader and the probes); the open sky lights the probes; the
+sky is drawn by time of day and weather; rain and snow fall where the sky is
+open (FPA_DrawWeather). The Angband server works out the time and the weather
+(its "sky" line, DESIGN.md "Day and night, with skies to match"); until the
+engine talks to it, fpa_turn (Angband's game turns, run on at its pace: 0.06 s
+each, fpa_timespeed times), fpa_weather (0 clear, 1 overcast, 2 rain,
+3 storm, 4 snow, 5 fog) and fpa_strength (how strong it is, 1-100: light to
+monsoon) stand in for it. The calendar is the server's: a day of
+100,000 game turns (day for its first half), seasons of 7 days from spring, a
+moon of 7 days.
+=============
+*/
+#define FPA_DAY_TURNS		100000.0
+#define FPA_GAME_TURN		0.06		// seconds (0.6 s an Angband turn of 10 game turns)
+#define FPA_WEATHER_KINDS	6
+#define FPA_SQUARE			128.f		// units a square
+#define FPA_WEATHER_CHANGE	3000.0		// game turns a change takes (the server's weather-blend)
+
+cvar_t	fpa_sky = {"fpa_sky", "1", CVAR_NONE};				// 0: the map's own sky and baked light
+cvar_t	fpa_turn = {"fpa_turn", "25000", CVAR_NONE};		// game turns (25000: noon of the first day)
+cvar_t	fpa_timespeed = {"fpa_timespeed", "1", CVAR_NONE};	// how fast time runs, for testing
+cvar_t	fpa_weather = {"fpa_weather", "0", CVAR_NONE};
+cvar_t	fpa_strength = {"fpa_strength", "50", CVAR_NONE};
+
+static double	fpa_skyclock;		// cl.time last frame
+static double	fpa_turnnow;		// game turns, with fractions
+static float	fpa_weathermix[FPA_WEATHER_KINDS] = {1, 0, 0, 0, 0, 0};
+static float	fpa_strengthnow = 0.5f;	// how strong the weather is (0-1), changing as the kind does
+static float	fpa_drift;			// how far the clouds have drifted, units
+static float	fpa_flash, fpa_flashtime;	// the lightning flash now (0-1), and when the next starts
+
+// per weather kind at full strength (clear, overcast, rain, storm, snow, fog);
+// weaker weather is that much nearer a clear day's
+static const float fpa_cover[FPA_WEATHER_KINDS]		= {0.f, 1.f, 1.f, 1.f, 1.f, 0.85f};	// cloud cover
+static const float fpa_diffuse[FPA_WEATHER_KINDS]	= {0.35f, 0.56f, 0.38f, 0.19f, 0.44f, 0.36f};	// sky light on open ground at noon: with the sun, the server's light shares at full strength (clear 100%, overcast 45% ...)
+static const float fpa_wind[FPA_WEATHER_KINDS]		= {20.f, 50.f, 90.f, 320.f, 60.f, 4.f};	// units a second
+static const float fpa_fogsight = 3.f;		// squares seen in the thickest fog (the server's fog-sight)
+static const float fpa_noonheight[4] = {50.f, 70.f, 50.f, 30.f};	// the sun's height at noon by season, degrees
+static const float fpa_noonlight[4] = {0.85f, 1.f, 0.85f, 0.7f};	// as the server's fpa_noon
+
+// toward a body on its daily round: a = 0 rising in the east (+x), pi/2 due
+// south (-y) at its highest, pi setting in the west, below the ground after
+static void FPA_SkyDirection (float a, float height, vec3_t out)
+{
+	float e = DEG2RAD (height);
+	out[0] = cos (a);
+	out[1] = -sin (a) * cos (e);
+	out[2] = sin (a) * sin (e);
+	VectorNormalize (out);
+}
+
+static float FPA_Smoothstep (float lo, float hi, float x)
+{
+	float t = CLAMP (0.f, (x - lo) / (hi - lo), 1.f);
+	return t * t * (3.f - 2.f * t);
+}
+
+static void FPA_Mix (const float *a, const float *b, float t, float *out)
+{
+	int i;
+	for (i = 0; i < 3; i++)
+		out[i] = a[i] + (b[i] - a[i]) * t;
+}
+
+void FPA_SetupSky (void)
+{
+	static const float nightzen[3] = {0.012f, 0.016f, 0.04f}, nighthor[3] = {0.03f, 0.04f, 0.07f};
+	static const float dayzen[3] = {0.24f, 0.4f, 0.72f}, dayhor[3] = {0.6f, 0.7f, 0.84f};
+	static const float duskzen[3] = {0.26f, 0.3f, 0.55f}, duskhor[3] = {0.95f, 0.52f, 0.28f};
+	static const float clearsky[3] = {0.75f, 0.85f, 1.f}, greysky[3] = {0.9f, 0.92f, 0.95f};
+	static const float moonsky[3] = {0.55f, 0.65f, 1.f};
+	double dt, turns;
+	float f, phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight;
+	float zen[3], hor[3], c[3], sunc[3], skyc[3];
+	vec3_t sun, moon;
+	int i, season, kind;
+	qboolean jumped;
+
+	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 9);	// fpasun .. fpaclouds
+	if (!fpa_sky.value || !cl.worldmodel)
+		return;
+
+	// time runs on at Angband's pace; fpa_turn set by hand jumps to it, with the
+	// weather already settled
+	dt = CLAMP (0.0, cl.time - fpa_skyclock, 0.25);
+	fpa_skyclock = cl.time;
+	turns = dt * fpa_timespeed.value / FPA_GAME_TURN;
+	jumped = fabs (fpa_turnnow - fpa_turn.value) > 2.0;
+	if (jumped)
+		fpa_turnnow = fpa_turn.value;
+	fpa_turnnow += turns;
+	fpa_turn.value = fpa_turnnow;	// shown, not set: the cvar follows the clock
+
+	f = (float) (fmod (fpa_turnnow, FPA_DAY_TURNS) / FPA_DAY_TURNS);
+	season = (int) (fpa_turnnow / FPA_DAY_TURNS / 7.0) % 4;
+	phase = (float) (fmod (fpa_turnnow, 7.0 * FPA_DAY_TURNS) / (7.0 * FPA_DAY_TURNS));
+
+	// the weather changes over FPA_WEATHER_CHANGE game turns
+	kind = CLAMP (0, (int) fpa_weather.value, FPA_WEATHER_KINDS - 1);
+	for (i = 0; i < FPA_WEATHER_KINDS; i++)
+	{
+		float want = i == kind ? 1.f : 0.f, step = jumped ? 1.f : (float) (turns / FPA_WEATHER_CHANGE);
+		if (fabs (fpa_weathermix[i] - want) <= step)
+			fpa_weathermix[i] = want;
+		else
+			fpa_weathermix[i] += fpa_weathermix[i] < want ? step : -step;
+	}
+	t = CLAMP (1.f, fpa_strength.value, 100.f) / 100.f;
+	if (jumped || fabs (fpa_strengthnow - t) <= turns / FPA_WEATHER_CHANGE)
+		fpa_strengthnow = t;
+	else
+		fpa_strengthnow += fpa_strengthnow < t ? (float) (turns / FPA_WEATHER_CHANGE) : (float) (-turns / FPA_WEATHER_CHANGE);
+	st = fpa_strengthnow;
+	for (i = 0; i < FPA_WEATHER_KINDS; i++)
+	{
+		float k = i ? st : 1.f;
+		cover += fpa_weathermix[i] * (fpa_cover[0] + (fpa_cover[i] - fpa_cover[0]) * q_max (k, i >= 2 && i <= 4 ? 0.6f : 0.f));
+		diffuse += fpa_weathermix[i] * (fpa_diffuse[0] + (fpa_diffuse[i] - fpa_diffuse[0]) * k);
+		wind += fpa_weathermix[i] * (fpa_wind[0] + (fpa_wind[i] - fpa_wind[0]) * k);
+	}
+	rain = (fpa_weathermix[2] * 0.7f + fpa_weathermix[3]) * (0.12f + 0.88f * st);
+	storm = fpa_weathermix[3];
+	snow = fpa_weathermix[4] * (0.1f + 0.9f * st);
+	fog = fpa_weathermix[5] * st;
+
+	// the clouds to see: how much sky they cover, how thick and how bright. A
+	// clear sky has a few fair-weather puffs (more as its strength rises, from
+	// none), thin overcast lets the stars and the sun through, heavy hides them
+	{
+		const float cov[FPA_WEATHER_KINDS] = {0.5f * st, 0.5f + 0.5f * st, 1.f, 1.f, 1.f, 0.9f};
+		const float thick[FPA_WEATHER_KINDS] = {0.85f, 0.3f + 0.7f * st, 0.8f + 0.2f * st, 1.f, 0.9f, 0.7f};
+		const float bright[FPA_WEATHER_KINDS] = {1.6f, 1.6f - 0.5f * st, 1.f, 0.8f, 1.15f, 1.1f};
+		memset (r_framedata.fpaclouds, 0, sizeof (r_framedata.fpaclouds));
+		for (i = 0; i < FPA_WEATHER_KINDS; i++)
+		{
+			r_framedata.fpaclouds[0] += fpa_weathermix[i] * cov[i];
+			r_framedata.fpaclouds[1] += fpa_weathermix[i] * thick[i];
+			r_framedata.fpaclouds[2] += fpa_weathermix[i] * bright[i];
+		}
+	}
+
+	// the sun and the moon (the moon later each day by its phase, full at midnight)
+	FPA_SkyDirection (f * 2.f * M_PI, fpa_noonheight[season], sun);
+	FPA_SkyDirection ((f - phase) * 2.f * M_PI, fpa_noonheight[(season + 2) % 4], moon);
+	full = (1.f - cos (phase * 2.f * M_PI)) * 0.5f;
+	VectorCopy (sun, r_framedata.fpasun);
+	r_framedata.fpasun[3] = 1.f;
+	VectorCopy (moon, r_framedata.fpamoon);
+	r_framedata.fpamoon[3] = phase;
+
+	// the sun's direct light: warm when low, a clear noon's sun 0.9; through cloud
+	t = FPA_Smoothstep (0.f, 0.45f, sun[2]);
+	sunc[0] = 1.f; sunc[1] = 0.6f + 0.33f * t; sunc[2] = 0.35f + 0.5f * t;
+	VectorScale (sunc, 0.9f * fpa_noonlight[season] * FPA_Smoothstep (-0.01f, 0.1f, sun[2]) * (1.f - cover), r_framedata.fpasuncolor);
+	// the moon's: a full moon overhead a tenth of a clear noon (the server's
+	// moon-light); none while the sun is up, when it would not show (and cost a trace)
+	for (i = 0; i < 3; i++)
+		r_framedata.fpamooncolor[i] = moonsky[i] * 0.08f * full * FPA_Smoothstep (-0.01f, 0.1f, moon[2]) * (1.f - cover)
+			* (1.f - FPA_Smoothstep (-0.05f, 0.f, sun[2]));
+
+	// the sky's light on the ground: day by the sun's height with twilight (the
+	// server's curve), and moonlight and starlight at night
+	day = FPA_Smoothstep (-0.2f, 0.6f, sin (f * 2.f * M_PI)) * fpa_noonlight[season];
+	dusk = exp (-(sun[2] / 0.18f) * (sun[2] / 0.18f));
+	FPA_Mix (clearsky, greysky, CLAMP (0.f, cover, 1.f), skyc);
+	FPA_Mix (skyc, duskhor, dusk * 0.5f * (1.f - cover), skyc);
+	for (i = 0; i < 3; i++)
+		r_framedata.fpaskylight[i] = skyc[i] * diffuse * day
+			+ moonsky[i] * (0.02f * full * q_max (moon[2], 0.f) * (1.f - 0.8f * cover) + 0.004f);
+	if (fpa_bounce.value > 0.f)	// the probes' light is scaled by fpa_bounce: the sky's isn't
+		VectorScale (r_framedata.fpaskylight, 1.f / fpa_bounce.value, r_framedata.fpaskylight);
+	r_framedata.fpaskylight[3] = cover;
+
+	// the sky's colors: night, day and the glow round sunrise and sunset; greyer
+	// and darker under cloud, darkest in a storm
+	t = FPA_Smoothstep (-0.25f, 0.3f, sun[2]);
+	FPA_Mix (nightzen, dayzen, t, zen);
+	FPA_Mix (nighthor, dayhor, t, hor);
+	FPA_Mix (zen, duskzen, dusk * 0.6f, zen);
+	FPA_Mix (hor, duskhor, dusk * 0.8f, hor);
+	for (i = 0; i < 2; i++)
+	{
+		float *col = i ? hor : zen;
+		lum = (col[0] + col[1] + col[2]) / 3.f * (1.f - 0.6f * storm) * (1.f - 0.25f * rain);
+		c[0] = c[1] = c[2] = lum;
+		c[2] *= 1.04f;
+		FPA_Mix (col, c, cover * 0.95f, col);
+	}
+	VectorCopy (zen, r_framedata.fpaskyzenith);
+	VectorCopy (hor, r_framedata.fpaskyhorizon);
+	fpa_drift += (float) dt * wind;
+	r_framedata.fpaskyzenith[3] = fpa_drift;
+	r_framedata.fpaskyhorizon[3] = rain;
+	r_framedata.fpamooncolor[3] = 1.f - t;	// the stars (the clouds hide them where they are)
+
+	// lightning in a storm: 1 in 40 Angband turns (the server's flash-chance), a
+	// flicker of a third of a second
+	fpa_flashtime -= (float) (turns * FPA_GAME_TURN);
+	if (storm > 0.95f && fpa_flashtime <= 0.f)
+		fpa_flashtime = 0.6f * (1 + rand () % (int) (120.f - 80.f * st));
+	if (storm > 0.95f && fpa_flashtime < 0.35f)
+	{
+		float x = 0.35f - fpa_flashtime;
+		fpa_flash = (x < 0.06f ? 1.f : x < 0.12f ? 0.2f : x < 0.18f ? 0.75f : 0.f) * (1.f - x / 0.35f);
+	}
+	else
+		fpa_flash = 0.f;
+	r_framedata.fpasuncolor[3] = fpa_flash;
+
+	// the wind turns slowly round
+	t = (float) (cl.time * 0.01);
+	r_framedata.fpaweather[0] = snow;
+	r_framedata.fpaweather[1] = wind * cos (t + 0.6f);
+	r_framedata.fpaweather[2] = wind * sin (t + 0.6f) * 0.5f;
+	r_framedata.fpaweather[3] = storm;
+
+	// fog, and the haze of heavy rain and snow: Quake's fog, a tenth of the way
+	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20
+	// on a clear day; rain and snow shorten it only in the picture, past 20)
+	sight = 20.f - (20.f - fpa_fogsight) * fog;
+	sight = q_min (sight, 120.f - 95.f * rain - 100.f * snow);
+	if (sight < 100.f)
+	{
+		float c = (r_framedata.fpaskylight[0] + r_framedata.fpaskylight[1] + r_framedata.fpaskylight[2])
+			/ 3.f * q_max (fpa_bounce.value, 1.f) * 1.3f + 0.015f + fpa_flash * 0.4f;
+		t = 3.32f / (sight * FPA_SQUARE * sight * FPA_SQUARE);
+		for (i = 0; i < 3; i++)
+			r_framedata.fogdata[i] = r_framedata.skyfogdata[i] = q_min (c * (i == 2 ? 1.03f : 1.f), 1.f);
+		r_framedata.fogdata[3] = t;
+		r_framedata.skyfogdata[3] = CLAMP (0.f, (100.f - sight) / 90.f, 1.f);
+	}
+}
+
+/*
+=============
+FPA_DrawWeather
+
+Rain and snow round the eye (the shader places every drop), only where the
+grid is open to the sky above it, each lit by the light round it and the flash.
+=============
+*/
+void FPA_DrawWeather (void)
+{
+	float	rain = r_framedata.fpaskyhorizon[3], snow = r_framedata.fpaweather[0], light;
+	float	w = r_refdef.vrect.width / r_refdef.scale, h = r_refdef.vrect.height / r_refdef.scale;
+	int		drops = (int) (rain * 9000.f), flakes = (int) (snow * 16000.f);
+
+	if (!r_framedata.fpasun[3] || drops + flakes <= 0 || !glprogs.fpa_weather || !r_framedata.fpagridsize[3])
+		return;
+	// the least light a drop shows (the eye catches drops even in the dark) and
+	// the flash; the shader adds the light round each drop
+	light = 0.02f + r_framedata.fpasuncolor[3];
+
+	GL_BeginGroup ("fpa weather");
+	GL_UseProgram (glprogs.fpa_weather);
+	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	if (fpa_probetexture)
+		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
+	GL_SetState (GLS_BLEND_ALPHA | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Uniform4fFunc (0, 2.f / w, 2.f / h, (float) drops, (float) flakes);
+	GL_Uniform4fFunc (1, light, light, light, fabs (r_matproj[2*4 + 1]) * h * 0.5f);	// 1 / tan (fovy/2) (r_part.c)
+	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 4, drops + flakes);
+	GL_EndGroup ();
+}
+
+void FPA_SkyInit (void)
+{
+	Cvar_RegisterVariable (&fpa_sky);
+	Cvar_RegisterVariable (&fpa_turn);
+	Cvar_RegisterVariable (&fpa_timespeed);
+	Cvar_RegisterVariable (&fpa_weather);
+	Cvar_RegisterVariable (&fpa_strength);
 }

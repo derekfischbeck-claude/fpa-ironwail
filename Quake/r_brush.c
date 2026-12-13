@@ -502,10 +502,11 @@ void GL_BuildLightmaps (void)
 	// fill reserved texel
 	lightmap_data[0] = 0xff808080u;
 
-	// unlit map? fill with 50% grey
+	// unlit map? fpa: black, since all our light is live (traced lights, the
+	// sun, the moon and the sky: gl_rlight.c), never baked (was 50% grey)
 	if (!cl.worldmodel->lightdata)
 		for (i = 1; i < lmsize; i++)
-			lightmap_data[i] = 0xff808080u;
+			lightmap_data[i] = 0xff000000u;
 
 	// fill lightmap samples
 	for (i = 0, j = VEC_SIZE (lit_surfs); i < j; i++)

@@ -297,6 +297,15 @@ NOISE_FUNCTIONS
 "	vec4	FPAProbe;\n"\
 "	ivec4	FPAProbeSize;\n"\
 "	vec4	FPABounce;\n"\
+"	vec4	FPASun;\n"\
+"	vec4	FPASunColor;\n"\
+"	vec4	FPAMoon;\n"\
+"	vec4	FPAMoonColor;\n"\
+"	vec4	FPASkyLight;\n"\
+"	vec4	FPASkyZenith;\n"\
+"	vec4	FPASkyHorizon;\n"\
+"	vec4	FPAWeather;\n"\
+"	vec4	FPAClouds;\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -397,7 +406,7 @@ NOISE_FUNCTIONS
 "	hit = a;\n"\
 "	nrm = vec3(0.);\n"\
 "	hitcell = cell;\n"\
-"	for (int i = 0; i < 128; i++)\n"\
+"	for (int i = 0; i < 256; i++)\n"\
 "	{\n"\
 "		if (tmax.x < tmax.y && tmax.x < tmax.z) { t = tmax.x; cell.x += stp.x; tmax.x += inv.x; nrm = vec3(-float(stp.x), 0., 0.); }\n"\
 "		else if (tmax.y < tmax.z) { t = tmax.y; cell.y += stp.y; tmax.y += inv.y; nrm = vec3(0., -float(stp.y), 0.); }\n"\
@@ -412,6 +421,37 @@ NOISE_FUNCTIONS
 "			hitcell = cell;\n"\
 "			return true;\n"\
 "		}\n"\
+"	}\n"\
+"	return false;\n"\
+"}\n"\
+"\n"\
+"// fpa: a sky cell of the grid (gl_rlight.c FPA_SKY_ALPHA)\n"\
+"bool FPA_IsSky(ivec3 cell)\n"\
+"{\n"\
+"	float a = texelFetch(FPAGridTex, cell, 0).a;\n"\
+"	return a > 0.6 && a < 0.9;\n"\
+"}\n"\
+"\n"\
+"// fpa: true if the first solid cell from a along the unit direction dir is sky:\n"\
+"// the sky is open that way (the sun, the moon, rain falling)\n"\
+"bool FPA_SkyVisible(vec3 a, vec3 dir)\n"\
+"{\n"\
+"	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	ivec3 cell = ivec3(floor(pa));\n"\
+"	ivec3 stp = ivec3(sign(dir));\n"\
+"	vec3 inv = 1.0 / max(abs(dir), vec3(1e-6));\n"\
+"	vec3 first = mix(pa - vec3(cell), vec3(cell) + 1.0 - pa, greaterThan(dir, vec3(0.)));\n"\
+"	vec3 tmax = mix(vec3(1e30), first * inv, notEqual(dir, vec3(0.)));\n"\
+"	for (int i = 0; i < 640; i++)\n"\
+"	{\n"\
+"		if (tmax.x < tmax.y && tmax.x < tmax.z) { cell.x += stp.x; tmax.x += inv.x; }\n"\
+"		else if (tmax.y < tmax.z) { cell.y += stp.y; tmax.y += inv.y; }\n"\
+"		else { cell.z += stp.z; tmax.z += inv.z; }\n"\
+"		if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"\
+"			return false;\n"\
+"		float s = texelFetch(FPAGridTex, cell, 0).a;\n"\
+"		if (s > 0.5)\n"\
+"			return s < 0.9;\n"\
 "	}\n"\
 "	return false;\n"\
 "}\n"\
@@ -464,6 +504,87 @@ NOISE_FUNCTIONS
 "	vec3 uvw = ((p + n * 4.) - FPAGrid.xyz) / (FPAGrid.w * vec3(FPAGridSize.xyz));\n"\
 "	float occ = texture(FPAOccTex, uvw).r;\n"\
 "	return clamp(1. - (occ - 0.4) * 2., 0., 1.);\n"\
+"}\n"\
+
+////////////////////////////////////////////////////////////////
+
+// fpa: our sky by time of day and weather (gl_rlight.c FPA_SetupSky), drawn in
+// the shader: a placeholder until the painted sky layers exist (DESIGN.md "Day
+// and night, with skies to match")
+#define FPA_SKY_FUNCS \
+"float FPA_Hash(vec3 p)\n"\
+"{\n"\
+"	p = fract(p * vec3(0.1031, 0.1030, 0.0973));\n"\
+"	p += dot(p, p.yzx + 33.33);\n"\
+"	return fract((p.x + p.y) * p.z);\n"\
+"}\n"\
+"\n"\
+"float FPA_Noise(vec2 x)\n"\
+"{\n"\
+"	vec2 i = floor(x), f = fract(x);\n"\
+"	f = f * f * (3. - 2. * f);\n"\
+"	float a = FPA_Hash(vec3(i, 1.)), b = FPA_Hash(vec3(i + vec2(1., 0.), 1.));\n"\
+"	float c = FPA_Hash(vec3(i + vec2(0., 1.), 1.)), d = FPA_Hash(vec3(i + vec2(1., 1.), 1.));\n"\
+"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"\
+"}\n"\
+"\n"\
+"vec3 FPA_SkyColor(vec3 dir)\n"\
+"{\n"\
+"	vec3 d = normalize(vec3(dir.xy, dir.z / 3.)); // the layer shader flattens the sphere\n"\
+"	float h = d.z;\n"\
+"	float cover = FPASkyLight.w, clear = 1. - cover;\n"\
+"	vec3 col = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, sqrt(clamp(h, 0., 1.)));\n"\
+"	if (h < 0.)\n"\
+"		col = FPASkyHorizon.rgb * (1. + h);\n"\
+"\n"\
+"	// stars, more where the night is clear, turning with the night round the pole\n"\
+"	// (fixed to the sun's place round it: the same stars each night of the year)\n"\
+"	const vec3 P = vec3(0., 0.643, 0.766);\n"\
+"	vec3 u = FPASun.xyz - P * dot(FPASun.xyz, P);\n"\
+"	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
+"	vec3 v = cross(P, u);\n"\
+"	float star = FPA_Hash(floor(vec3(dot(d, u), dot(d, v), dot(d, P)) * 420.));\n"\
+"	if (h > 0. && star > 0.9972)\n"\
+"		col += vec3(0.85, 0.87, 1.) * FPAMoonColor.w * (0.35 + 0.65 * fract(star * 977.));\n"\
+"\n"\
+"	// the moon, lit by its phase (waxing lit on the right, waning on the left)\n"\
+"	float cm = dot(d, FPAMoon.xyz);\n"\
+"	if (cm > 0.9992 && h > -0.03)\n"\
+"	{\n"\
+"		vec3 right = normalize(cross(FPAMoon.xyz, vec3(0., 0., 1.)));\n"\
+"		vec3 up = cross(right, FPAMoon.xyz);\n"\
+"		vec2 q = vec2(dot(d, right), dot(d, up)) / 0.04;\n"\
+"		float edge = cos(6.2831853 * FPAMoon.w) * sqrt(max(0., 1. - q.y * q.y));\n"\
+"		bool lit = FPAMoon.w < 0.5 ? q.x > edge : q.x < -edge;\n"\
+"		vec2 g = floor(q * 6.) / 6.;\n"\
+"		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)) : col + vec3(0.015, 0.02, 0.03);\n"\
+"		col = mix(col, face, 1. - cover * 0.5);\n"\
+"	}\n"\
+"\n"\
+"	// the sun: a glow round it and its disc, both hidden by cloud\n"\
+"	float cs = dot(d, FPASun.xyz);\n"\
+"	vec3 suncol = mix(vec3(1., 0.55, 0.25), vec3(1., 0.95, 0.82), clamp(FPASun.z * 4., 0., 1.));\n"\
+"	col += suncol * pow(max(cs, 0.), 24.) * 0.3 * clear * step(-0.1, FPASun.z);\n"\
+"	if (cs > 0.99962)\n"\
+"		col = mix(col, suncol * 1.4, clear);\n"\
+"\n"\
+"	// clouds drifting with the wind, in the sky's own coarse pixels\n"\
+"	if (h > 0.)\n"\
+"	{\n"\
+"		vec2 wind = FPAWeather.yz / max(length(FPAWeather.yz), 1e-3);\n"\
+"		vec2 uv = d.xy / (h + 0.12) * 1.2 + wind * FPASkyZenith.w * 0.0004;\n"\
+"		uv = floor(uv * 40.) / 40.;\n"\
+"		float n = FPA_Noise(uv * 2.) * 0.5 + FPA_Noise(uv * 4.3 + 3.1) * 0.3 + FPA_Noise(uv * 9.7 + 8.3) * 0.2;\n"\
+"		// as much sky as they cover (a few puffs to all of it), as thick as\n"\
+"		// they are (thin enough for the stars and the sun to show through)\n"\
+"		float amount = smoothstep(1.05 - FPAClouds.x * 1.15, 1.25 - FPAClouds.x * 1.15, n + 0.25);\n"\
+"		amount *= mix(0.55, 1., smoothstep(0.3, 0.9, n)) * FPAClouds.y;\n"\
+"		float lum = dot(FPASkyZenith.rgb + FPASkyHorizon.rgb, vec3(0.5 / 3.));\n"\
+"		vec3 cloud = vec3(min(lum * FPAClouds.z, 1.)) * (0.7 + 0.4 * n) * (1. - 0.5 * FPAWeather.w);\n"\
+"		cloud += suncol * pow(max(cs, 0.), 6.) * 0.3 * clear;\n"\
+"		col = mix(col, cloud, amount * smoothstep(0., 0.08, h));\n"\
+"	}\n"\
+"	return col + vec3(0.75, 0.8, 1.) * FPASunColor.w * 0.9;\n"\
 "}\n"\
 
 ////////////////////////////////////////////////////////////////
@@ -866,6 +987,21 @@ OIT_OUTPUT (out_fragcolor)
 "			total_light += max(min(dynamic_light, 1. - total_light), 0.);\n"
 "		}\n"
 "	}\n"
+"	if (FPASun.w != 0. && FPAGridSize.w != 0)\n"
+"	{\n"
+"		// fpa: the sun and the moon, each a light from one direction, where the grid\n"
+"		// is open to the sky toward them; a lightning flash where it is open above\n"
+"		vec3 sky = vec3(0.);\n"
+"		float ds = dot(FPASun.xyz, fpa_front);\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(fpa_pos + fpa_front, FPASun.xyz))\n"
+"			sky += FPASunColor.rgb * ds;\n"
+"		float dm = dot(FPAMoon.xyz, fpa_front);\n"
+"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(fpa_pos + fpa_front, FPAMoon.xyz))\n"
+"			sky += FPAMoonColor.rgb * dm;\n"
+"		if (FPASunColor.w > 0. && FPA_SkyVisible(fpa_pos + fpa_front, normalize(vec3(0.15, -0.1, 1.))))\n"
+"			sky += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(fpa_front.z, 0.));\n"
+"		total_light += max(min(sky, 1. - total_light), 0.);\n"
+"	}\n"
 "	if (FPAProbeSize.w != 0)\n"
 "	{\n"
 "		// fpa: bounce light from the probes, darkened where the texel is shut in\n"
@@ -1061,12 +1197,20 @@ NOISE_FUNCTIONS
 "\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
 "\n"
+FPA_SKY_FUNCS
+"\n"
 "void main()\n"
 "{\n"
 "#if BINDLESS\n"
 "	sampler2D SolidLayer = sampler2D(in_samplers.xy);\n"
 "	sampler2D AlphaLayer = sampler2D(in_samplers.zw);\n"
 "#endif\n"
+"	if (FPASun.w != 0.)\n"
+"	{\n"
+"		out_fragcolor = vec4(FPA_SkyColor(in_dir), 1.);\n"
+"		out_fragcolor.rgb += SUPPRESS_BANDING() * ScreenDither;\n"
+"		return;\n"
+"	}\n"
 "	vec2 uv = normalize(in_dir).xy * (189.0 / 64.0);\n"
 "	vec4 result = texture(SolidLayer, uv + Time / 16.0);\n"
 "	vec4 layer = texture(AlphaLayer, uv + Time / 8.0);\n"
@@ -2141,7 +2285,35 @@ FPA_GRID_FUNCS
 "			continue;\n"
 "		sum += v * l.color;\n"
 "	}\n"
+"	// the sun and the moon where the sky is open toward them\n"
+"	if (FPASun.w != 0.)\n"
+"	{\n"
+"		float ds = dot(FPASun.xyz, n);\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(p + n, FPASun.xyz))\n"
+"			sum += FPASunColor.rgb * ds;\n"
+"		float dm = dot(FPAMoon.xyz, n);\n"
+"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
+"			sum += FPAMoonColor.rgb * dm;\n"
+"	}\n"
 "	return min(sum, vec3(1.));\n"
+"}\n"
+"\n"
+"// the bounce light the probes already hold at a surface point p facing n (the\n"
+"// probe nearest a point half a spacing in front of it): light bounced before,\n"
+"// so it goes on bouncing, a bounce more each time the probes are refreshed\n"
+"vec3 FPA_ProbeLight(vec3 p, vec3 n)\n"
+"{\n"
+"	ivec3 q = ivec3(floor((p + n * (FPAProbe.w * 0.5) - FPAProbe.xyz) / FPAProbe.w + 0.5));\n"
+"	if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, FPAProbeSize.xyz)))\n"
+"		return vec3(0.);\n"
+"	ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"
+"	vec4 bx = imageLoad(FPAProbes, base + ivec3(n.x > 0. ? 0 : 1, 0, 0));\n"
+"	if (bx.a < 0.5)\n"
+"		return vec3(0.);\n"
+"	vec3 by = imageLoad(FPAProbes, base + ivec3(n.y > 0. ? 2 : 3, 0, 0)).rgb;\n"
+"	vec3 bz = imageLoad(FPAProbes, base + ivec3(n.z > 0. ? 4 : 5, 0, 0)).rgb;\n"
+"	vec3 n2 = n * n;\n"
+"	return n2.x * bx.rgb + n2.y * by + n2.z * bz;\n"
 "}\n"
 "\n"
 "void main()\n"
@@ -2176,9 +2348,13 @@ FPA_GRID_FUNCS
 "		vec3 d = vec3(cos(a) * r, sin(a) * r, z);\n"
 "		vec3 hit, nrm;\n"
 "		ivec3 hc;\n"
-"		if (!FPA_Cast(pos, d, 512., hit, nrm, hc))\n"
+"		if (!FPA_Cast(pos, d, 1024., hit, nrm, hc))\n"
 "			continue;\n"
-"		vec3 L = texelFetch(FPAGridTex, hc, 0).rgb * FPA_DirectAt(hit, nrm);\n"
+"		// a ray that reaches the sky brings back the sky's light (gl_rlight.c\n"
+"		// FPA_SetupSky); one that meets a surface, what bounces off it: the\n"
+"		// light falling on it directly and the bounce light already there\n"
+"		vec3 L = FPASun.w != 0. && FPA_IsSky(hc) ? FPASkyLight.rgb :\n"
+"			texelFetch(FPAGridTex, hc, 0).rgb * (FPA_DirectAt(hit, nrm) + FPA_ProbeLight(hit, nrm));\n"
 "		if (d.x > 0.) bins[0] += L * d.x; else bins[1] -= L * d.x;\n"
 "		if (d.y > 0.) bins[2] += L * d.y; else bins[3] -= L * d.y;\n"
 "		if (d.z > 0.) bins[4] += L * d.z; else bins[5] -= L * d.z;\n"
@@ -2191,4 +2367,125 @@ FPA_GRID_FUNCS
 "		vec4 old = imageLoad(FPAProbes, base + ivec3(b, 0, 0));\n"
 "		imageStore(FPAProbes, base + ivec3(b, 0, 0), vec4(mix(old.rgb, bins[b] * (4. / float(RAYS)), blend), 1.));\n"
 "	}\n"
+"}\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: falling rain and snow (gl_rlight.c FPA_DrawWeather)
+//
+////////////////////////////////////////////////////////////////
+
+static const char fpa_weather_vertex_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+"\n"
+"layout(location=0) uniform vec4 Params;	// a pixel in clip space (xy), rain drops, snow flakes\n"
+"layout(location=1) uniform vec4 Params2;	// least light and the flash (rgb), pixels a unit at distance 1\n"
+"layout(binding=4) uniform sampler3D FPAProbeTex;\n"
+"\n"
+"// the light round a point, from all sides: the nearest probe's six directions\n"
+"// (sky, sun on the ground, torches, windows and what bounces off the walls), so\n"
+"// a drop glints near a light and is dark where the street is dark\n"
+"vec3 FPA_LightRound(vec3 p)\n"
+"{\n"
+"	if (FPAProbeSize.w == 0)\n"
+"		return vec3(0.);\n"
+"	ivec3 q = ivec3(floor((p - FPAProbe.xyz) / FPAProbe.w + 0.5));\n"
+"	if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, FPAProbeSize.xyz)))\n"
+"		return vec3(0.);\n"
+"	ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"
+"	vec3 sum = vec3(0.);\n"
+"	for (int i = 0; i < 6; i++)\n"
+"		sum += texelFetch(FPAProbeTex, base + ivec3(i, 0, 0), 0).rgb;\n"
+"	return sum * (FPABounce.x / 6.);\n"
+"}\n"
+"\n"
+"layout(location=0) out vec4 out_color;\n"
+"\n"
+"// a number 0-1 from a drop's number and a salt (an integer hash: sin() hashes\n"
+"// lose their precision at large numbers and bunch the drops together)\n"
+"float FPA_WHash(int id, int salt)\n"
+"{\n"
+"	uint h = uint(id) * 0x9E3779B1u ^ uint(salt) * 0x85EBCA6Bu;\n"
+"	h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;\n"
+"	return float(h >> 8) / 16777216.;\n"
+"}\n"
+"\n"
+"// Each instance is one drop or flake, placed from its number and the time in a box\n"
+"// round the eye (it wraps round as the eye moves), drawn only where the grid\n"
+"// above it is open to the sky\n"
+"void main()\n"
+"{\n"
+"	int id = gl_InstanceID;\n"
+"	bool rain = id < int(Params.z);\n"
+"	float k = float(id) * 1.731 + (rain ? 0. : 5000.);\n"
+"	const float B = 640., H = 512.;\n"
+"	vec3 s = vec3(FPA_WHash(id, 1), FPA_WHash(id, 2), FPA_WHash(id, 3));\n"
+"	vec3 vel = rain ? vec3(FPAWeather.yz, -(560. + 240. * FPA_WHash(id, 4)))\n"
+"		: vec3(FPAWeather.yz * 0.7, -(48. + 30. * FPA_WHash(id, 4)));\n"
+"	vec3 p = vec3(s.xy * 2. * B, s.z * H) + vel * Time;\n"
+"	if (!rain)\n"
+"		p.xy += 12. * vec2(sin(Time * 1.3 + k), cos(Time * 0.9 + k * 1.7));\n"
+"	vec3 lo = EyePos - vec3(B, B, H * 0.45);\n"
+"	p = lo + mod(p - lo, vec3(2. * B, 2. * B, H));\n"
+"	vec3 tail = p - vel * 0.03;\n"
+"\n"
+"	bool open = false;\n"
+"	if (FPAGridSize.w != 0)\n"
+"	{\n"
+"		ivec3 c = ivec3(floor((p - FPAGrid.xyz) / FPAGrid.w));\n"
+"		if (all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, FPAGridSize.xyz)) && texelFetch(FPAGridTex, c, 0).a < 0.5)\n"
+"			for (int i = 0; i < 96; i++)\n"
+"			{\n"
+"				c.z++;\n"
+"				if (c.z >= FPAGridSize.z)\n"
+"					break;\n"
+"				float a = texelFetch(FPAGridTex, c, 0).a;\n"
+"				if (a > 0.5)\n"
+"				{\n"
+"					open = a < 0.9;\n"
+"					break;\n"
+"				}\n"
+"			}\n"
+"	}\n"
+"	// a drop shows the light round it, the sun's through any gap in the cloud\n"
+"	vec3 lit = min(Params2.rgb + FPA_LightRound(p) + FPASunColor.rgb * 0.3, vec3(1.2));\n"
+"	vec4 a = ViewProj * vec4(p, 1.), b = ViewProj * vec4(tail, 1.);\n"
+"	if (!open || a.w < 2. || b.w < 2.)\n"
+"	{\n"
+"		gl_Position = vec4(0., 0., 0., -1.);\n"
+"		out_color = vec4(0.);\n"
+"		return;\n"
+"	}\n"
+"	float fade = 1. - smoothstep(B * 0.55, B * 0.95, length(p.xy - EyePos.xy));\n"
+"	int corner = gl_VertexID & 3;\n"
+"	vec2 sgn = vec2((corner & 1) != 0 ? 1. : -1., (corner & 2) != 0 ? 1. : -1.);\n"
+"	if (rain)\n"
+"	{\n"
+"		// a thin streak from the drop back along its fall\n"
+"		vec2 sa = a.xy / a.w, sb = b.xy / b.w;\n"
+"		vec2 along = (sb - sa) / Params.xy;\n"
+"		vec2 dir2 = length(along) > 0.01 ? normalize(along) : vec2(0., 1.);\n"
+"		vec2 side = vec2(-dir2.y, dir2.x) * Params.xy * 0.75;\n"
+"		gl_Position = sgn.y < 0. ? a : b;\n"
+"		gl_Position.xy += side * sgn.x * gl_Position.w;\n"
+"		out_color = vec4(vec3(0.85, 0.88, 0.95) * min(lit * 2.2, vec3(1.2)), 0.6 * fade);\n"
+"	}\n"
+"	else\n"
+"	{\n"
+"		// a flake: a small square, a pixel or a few\n"
+"		float px = clamp(2.4 * Params2.w / a.w, 1., 6.);\n"
+"		gl_Position = a;\n"
+"		gl_Position.xy += sgn * Params.xy * px * 0.5 * a.w;\n"
+"		out_color = vec4(vec3(0.93, 0.94, 0.96) * min(lit * 3. + 0.08, vec3(1.25)), 0.9 * fade);\n"
+"	}\n"
+"}\n";
+
+static const char fpa_weather_fragment_shader[] =
+"layout(location=0) in vec4 in_color;\n"
+"layout(location=0) out vec4 out_fragcolor;\n"
+"\n"
+"void main()\n"
+"{\n"
+"	out_fragcolor = in_color;\n"
 "}\n";

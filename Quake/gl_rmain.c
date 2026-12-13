@@ -1052,7 +1052,7 @@ void R_SetupView (void)
 		if (r_fullbright.value) r_fullbright_cheatsafe = true;
 		else if (r_lightmap.value) r_lightmap_cheatsafe = true;
 	}
-	if (!cl.worldmodel->lightdata)
+	if (!cl.worldmodel->lightdata && !fpa_light_trace.value) // fpa: an unlit map is lit live, not drawn fullbright
 	{
 		r_fullbright_cheatsafe = true;
 		r_lightmap_cheatsafe = false;
@@ -1940,6 +1940,8 @@ void R_RenderScene (void)
 	R_DrawParticles (true);
 
 	R_EndTranslucency ();
+
+	FPA_DrawWeather (); // fpa: rain and snow
 
 	R_DrawViewModel (); //johnfitz -- moved here from R_RenderView -- il8r -- moved for oit reasons
 

@@ -439,6 +439,15 @@ typedef struct gpuframedata_s {
 	float	fpaprobe[4];		// fpa: first probe's position (xyz), spacing (w)
 	int		fpaprobesize[4];	// fpa: probes along x, y, z; w = 1 when bounce is on
 	float	fpabounce[4];		// fpa: bounce strength, ambient occlusion strength
+	float	fpasun[4];			// fpa: toward the sun (xyz); w = 1 while the sky is ours
+	float	fpasuncolor[4];		// fpa: the sun's direct light (rgb); w = lightning flash, 0-1
+	float	fpamoon[4];			// fpa: toward the moon (xyz); w = phase (0 new, 0.5 full)
+	float	fpamooncolor[4];	// fpa: the moon's direct light (rgb); w = how much the stars show
+	float	fpaskylight[4];		// fpa: light from the open sky, for the probes (rgb); w = cloud cover
+	float	fpaskyzenith[4];	// fpa: the sky overhead (rgb); w = cloud drift, units
+	float	fpaskyhorizon[4];	// fpa: the sky at the horizon (rgb); w = rain, 0-1
+	float	fpaweather[4];		// fpa: snow 0-1, wind x, wind y (units a second), storm 0-1
+	float	fpaclouds[4];		// fpa: how much sky the clouds cover, how thick they are (see-through to solid), how bright, unused
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
@@ -447,6 +456,9 @@ extern cvar_t fpa_ao;
 void FPA_UpdateProbes (void);
 void FPA_BuildLightGrid (void);
 void FPA_SetFrameLightGrid (void);
+void FPA_SkyInit (void);			// fpa: gl_fpasky.c
+void FPA_SetupSky (void);
+void FPA_DrawWeather (void);
 
 extern gpulightbuffer_t r_lightbuffer;
 extern gpuframedata_t r_framedata;
@@ -565,6 +577,7 @@ typedef struct glprogs_s {
 	GLuint		cull_mark;
 	GLuint		cluster_lights;
 	GLuint		fpa_probes;
+	GLuint		fpa_weather;
 	GLuint		palette_init[3];	// [metric:naive/riemersma/oklab]
 	GLuint		palette_postprocess;
 } glprogs_t;
