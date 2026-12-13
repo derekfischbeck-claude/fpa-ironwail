@@ -436,9 +436,15 @@ typedef struct gpuframedata_s {
 	int		_padding2;
 	float	fpagrid[4];		// fpa: blocking grid origin (xyz) and cell size (w)
 	int		fpagridsize[4];	// fpa: cells along x, y, z; w = 1 when lights are traced
+	float	fpaprobe[4];		// fpa: first probe's position (xyz), spacing (w)
+	int		fpaprobesize[4];	// fpa: probes along x, y, z; w = 1 when bounce is on
+	float	fpabounce[4];		// fpa: bounce strength, ambient occlusion strength
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
+extern cvar_t fpa_bounce;
+extern cvar_t fpa_ao;
+void FPA_UpdateProbes (void);
 void FPA_BuildLightGrid (void);
 void FPA_SetFrameLightGrid (void);
 
@@ -558,6 +564,7 @@ typedef struct glprogs_s {
 	GLuint		gather_indirect;
 	GLuint		cull_mark;
 	GLuint		cluster_lights;
+	GLuint		fpa_probes;
 	GLuint		palette_init[3];	// [metric:naive/riemersma/oklab]
 	GLuint		palette_postprocess;
 } glprogs_t;

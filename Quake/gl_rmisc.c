@@ -299,6 +299,8 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_lightmap);
 	Cvar_RegisterVariable (&r_fullbright);
 	Cvar_RegisterVariable (&fpa_light_trace); // fpa
+	Cvar_RegisterVariable (&fpa_bounce); // fpa
+	Cvar_RegisterVariable (&fpa_ao); // fpa
 	Cvar_RegisterVariable (&r_drawentities);
 	Cvar_RegisterVariable (&r_drawviewmodel);
 	Cvar_RegisterVariable (&r_wateralpha);

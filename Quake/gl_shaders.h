@@ -294,6 +294,9 @@ NOISE_FUNCTIONS
 "	uint	NumLights;\n"\
 "	vec4	FPAGrid;\n"\
 "	ivec4	FPAGridSize;\n"\
+"	vec4	FPAProbe;\n"\
+"	ivec4	FPAProbeSize;\n"\
+"	vec4	FPABounce;\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -341,6 +344,127 @@ NOISE_FUNCTIONS
 
 #define LIGHT_CLUSTER_IMAGE(mode) \
 "layout(rg32ui, binding=0) uniform " mode " uimage3D LightClusters;\n"\
+
+////////////////////////////////////////////////////////////////
+
+// fpa: the light grid (gl_rlight.c FPA_BuildLightGrid): rgb the surface's
+// color, a = 1 where solid
+#define FPA_GRID_FUNCS \
+"layout(binding=3) uniform sampler3D FPAGridTex;\n"\
+"\n"\
+"// fpa: true if a solid cell of the grid lies between a and b\n"\
+"// (cell by cell along the segment; the cells holding a and b don't count)\n"\
+"bool FPA_Blocked(vec3 a, vec3 b)\n"\
+"{\n"\
+"	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	vec3 pb = (b - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	vec3 d = pb - pa;\n"\
+"	ivec3 cell = ivec3(floor(pa));\n"\
+"	ivec3 last = ivec3(floor(pb));\n"\
+"	ivec3 stp = ivec3(sign(d));\n"\
+"	vec3 inv = 1.0 / max(abs(d), vec3(1e-6));\n"\
+"	vec3 first = mix(pa - vec3(cell), vec3(cell) + 1.0 - pa, greaterThan(d, vec3(0.)));\n"\
+"	vec3 tmax = mix(vec3(1e30), first * inv, notEqual(d, vec3(0.)));\n"\
+"	for (int i = 0; i < 256; i++)\n"\
+"	{\n"\
+"		float t = min(tmax.x, min(tmax.y, tmax.z));\n"\
+"		if (t >= 1.0)\n"\
+"			return false;\n"\
+"		if (tmax.x == t) { cell.x += stp.x; tmax.x += inv.x; }\n"\
+"		else if (tmax.y == t) { cell.y += stp.y; tmax.y += inv.y; }\n"\
+"		else { cell.z += stp.z; tmax.z += inv.z; }\n"\
+"		if (cell == last)\n"\
+"			return false;\n"\
+"		if (all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) &&\n"\
+"			texelFetch(FPAGridTex, cell, 0).a > 0.5)\n"\
+"			return true;\n"\
+"	}\n"\
+"	return false;\n"\
+"}\n"\
+"\n"\
+"// fpa: steps from a along the unit direction dir, up to maxdist units, to the\n"\
+"// first solid cell: where the ray meets it, the face's outward normal, the cell\n"\
+"bool FPA_Cast(vec3 a, vec3 dir, float maxdist, out vec3 hit, out vec3 nrm, out ivec3 hitcell)\n"\
+"{\n"\
+"	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	ivec3 cell = ivec3(floor(pa));\n"\
+"	ivec3 stp = ivec3(sign(dir));\n"\
+"	vec3 inv = 1.0 / max(abs(dir), vec3(1e-6));\n"\
+"	vec3 first = mix(pa - vec3(cell), vec3(cell) + 1.0 - pa, greaterThan(dir, vec3(0.)));\n"\
+"	vec3 tmax = mix(vec3(1e30), first * inv, notEqual(dir, vec3(0.)));\n"\
+"	float tend = maxdist / FPAGrid.w;\n"\
+"	float t = 0.;\n"\
+"	hit = a;\n"\
+"	nrm = vec3(0.);\n"\
+"	hitcell = cell;\n"\
+"	for (int i = 0; i < 128; i++)\n"\
+"	{\n"\
+"		if (tmax.x < tmax.y && tmax.x < tmax.z) { t = tmax.x; cell.x += stp.x; tmax.x += inv.x; nrm = vec3(-float(stp.x), 0., 0.); }\n"\
+"		else if (tmax.y < tmax.z) { t = tmax.y; cell.y += stp.y; tmax.y += inv.y; nrm = vec3(0., -float(stp.y), 0.); }\n"\
+"		else { t = tmax.z; cell.z += stp.z; tmax.z += inv.z; nrm = vec3(0., 0., -float(stp.z)); }\n"\
+"		if (t > tend)\n"\
+"			return false;\n"\
+"		if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"\
+"			return false;\n"\
+"		if (texelFetch(FPAGridTex, cell, 0).a > 0.5)\n"\
+"		{\n"\
+"			hit = a + dir * (t * FPAGrid.w);\n"\
+"			hitcell = cell;\n"\
+"			return true;\n"\
+"		}\n"\
+"	}\n"\
+"	return false;\n"\
+"}\n"\
+
+#define FPA_PROBE_READ \
+"layout(binding=4) uniform sampler3D FPAProbeTex;\n"\
+"\n"\
+"// fpa: bounce light arriving at a surface at p facing n, from the probes\n"\
+"// around a point half a probe spacing in front of it (each keeps light from six\n"\
+"// directions); probes inside walls or behind the surface are skipped\n"\
+"vec3 FPA_Bounce(vec3 p, vec3 n)\n"\
+"{\n"\
+"	vec3 g = (p + n * (FPAProbe.w * 0.5) - FPAProbe.xyz) / FPAProbe.w;\n"\
+"	ivec3 b = ivec3(floor(g));\n"\
+"	vec3 f = g - vec3(b);\n"\
+"	ivec3 bins = ivec3(n.x > 0. ? 0 : 1, n.y > 0. ? 2 : 3, n.z > 0. ? 4 : 5);\n"\
+"	vec3 n2 = n * n;\n"\
+"	vec3 sum = vec3(0.);\n"\
+"	float wsum = 0.;\n"\
+"	for (int i = 0; i < 8; i++)\n"\
+"	{\n"\
+"		ivec3 c = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);\n"\
+"		ivec3 q = b + c;\n"\
+"		if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, FPAProbeSize.xyz)))\n"\
+"			continue;\n"\
+"		vec3 pp = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"\
+"		if (dot(pp - p, n) < 0.)\n"\
+"			continue;\n"\
+"		vec3 wv = mix(vec3(1.) - f, f, vec3(c));\n"\
+"		float w = wv.x * wv.y * wv.z + 1e-4;\n"\
+"		ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"\
+"		vec4 bx = texelFetch(FPAProbeTex, base + ivec3(bins.x, 0, 0), 0);\n"\
+"		if (bx.a < 0.5)\n"\
+"			continue;\n"\
+"		vec3 by = texelFetch(FPAProbeTex, base + ivec3(bins.y, 0, 0), 0).rgb;\n"\
+"		vec3 bz = texelFetch(FPAProbeTex, base + ivec3(bins.z, 0, 0), 0).rgb;\n"\
+"		sum += w * (n2.x * bx.rgb + n2.y * by + n2.z * bz);\n"\
+"		wsum += w;\n"\
+"	}\n"\
+"	return wsum > 0. ? sum / wsum : vec3(0.);\n"\
+"}\n"\
+"\n"\
+"layout(binding=5) uniform sampler3D FPAOccTex;\n"\
+"\n"\
+"// fpa: how open a texel is, from how much of the grid around a point just in\n"\
+"// front of it is solid (FPA_BuildOpenness: a 5-cell box average, smoothly\n"\
+"// read): 1 on an open flat surface, less in corners and nooks\n"\
+"float FPA_Openness(vec3 p, vec3 n)\n"\
+"{\n"\
+"	vec3 uvw = ((p + n * 4.) - FPAGrid.xyz) / (FPAGrid.w * vec3(FPAGridSize.xyz));\n"\
+"	float occ = texture(FPAOccTex, uvw).r;\n"\
+"	return clamp(1. - (occ - 0.4) * 2., 0., 1.);\n"\
+"}\n"\
 
 ////////////////////////////////////////////////////////////////
 
@@ -568,41 +692,13 @@ static const char world_fragment_shader[] =
 "	layout(binding=1) uniform sampler2D FullbrightTex;\n"
 "#endif\n"
 "layout(binding=2) uniform sampler2D LMTex;\n"
-"layout(binding=3) uniform sampler3D FPAGridTex;\n"
 "\n"
 FRAMEDATA_BUFFER
 LIGHT_BUFFER
 LIGHT_CLUSTER_IMAGE("readonly")
 "\n"
-"// fpa: true if a solid cell of the blocking grid lies between a and b\n"
-"// (cell by cell along the segment; the cells holding a and b don't count)\n"
-"bool FPA_Blocked(vec3 a, vec3 b)\n"
-"{\n"
-"	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"
-"	vec3 pb = (b - FPAGrid.xyz) / FPAGrid.w;\n"
-"	vec3 d = pb - pa;\n"
-"	ivec3 cell = ivec3(floor(pa));\n"
-"	ivec3 last = ivec3(floor(pb));\n"
-"	ivec3 stp = ivec3(sign(d));\n"
-"	vec3 inv = 1.0 / max(abs(d), vec3(1e-6));\n"
-"	vec3 first = mix(pa - vec3(cell), vec3(cell) + 1.0 - pa, greaterThan(d, vec3(0.)));\n"
-"	vec3 tmax = mix(vec3(1e30), first * inv, notEqual(d, vec3(0.)));\n"
-"	for (int i = 0; i < 256; i++)\n"
-"	{\n"
-"		float t = min(tmax.x, min(tmax.y, tmax.z));\n"
-"		if (t >= 1.0)\n"
-"			return false;\n"
-"		if (tmax.x == t) { cell.x += stp.x; tmax.x += inv.x; }\n"
-"		else if (tmax.y == t) { cell.y += stp.y; tmax.y += inv.y; }\n"
-"		else { cell.z += stp.z; tmax.z += inv.z; }\n"
-"		if (cell == last)\n"
-"			return false;\n"
-"		if (all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) &&\n"
-"			texelFetch(FPAGridTex, cell, 0).r > 0.5)\n"
-"			return true;\n"
-"	}\n"
-"	return false;\n"
-"}\n"
+FPA_GRID_FUNCS
+FPA_PROBE_READ
 WORLD_CALLDATA_BUFFER
 WORLD_INSTANCEDATA_BUFFER
 NOISE_FUNCTIONS
@@ -769,6 +865,14 @@ OIT_OUTPUT (out_fragcolor)
 "			}\n"
 "			total_light += max(min(dynamic_light, 1. - total_light), 0.);\n"
 "		}\n"
+"	}\n"
+"	if (FPAProbeSize.w != 0)\n"
+"	{\n"
+"		// fpa: bounce light from the probes, darkened where the texel is shut in\n"
+"		vec3 bounce = FPA_Bounce(fpa_pos, fpa_front) * FPABounce.x;\n"
+"		if (FPABounce.y > 0.)\n"
+"			bounce *= mix(1., FPA_Openness(fpa_pos, fpa_front), FPABounce.y);\n"
+"		total_light += max(min(bounce, 1. - total_light), 0.);\n"
 "	}\n"
 "#if DITHER >= 2\n"
 "	total_light = floor(total_light * 63. + 0.5) * (2./63.);\n"
@@ -1981,4 +2085,110 @@ PALETTE_BUFFER
 "	color = pow(color, vec3(gamma));\n"
 "	uvec3 dst = uvec3(clamp(color, 0., 1.) * 255. + .5);\n"
 "	DstPalette[idx] = dst.r | (dst.g << 8) | (dst.b << 16) | 0xff000000u;\n"
+"}\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: light probes (gl_rlight.c FPA_UpdateProbes)
+//
+////////////////////////////////////////////////////////////////
+
+static const char fpa_probes_compute_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+"layout(local_size_x=64) in;\n"
+"\n"
+"struct FPALight\n"
+"{\n"
+"	vec3	origin;\n"
+"	float	radius;\n"
+"	vec3	color;\n"
+"	float	minlight;\n"
+"};\n"
+"\n"
+"layout(std430, binding=4) restrict readonly buffer FPALightBuffer\n"
+"{\n"
+"	FPALight FPALights[];\n"
+"};\n"
+"\n"
+"layout(rgba16f, binding=1) uniform restrict image3D FPAProbes;\n"
+"\n"
+"layout(std140, binding=1) uniform FPAProbeJobUBO\n"
+"{\n"
+"	ivec4	Job;	// first probe, how many, frame number, number of lights\n"
+"};\n"
+"\n"
+"const int RAYS = 32;\n"
+"\n"
+"// direct light at a surface point p facing n, as the world shader lights it\n"
+"vec3 FPA_DirectAt(vec3 p, vec3 n)\n"
+"{\n"
+"	vec3 sum = vec3(0.);\n"
+"	for (int j = 0; j < Job.w; j++)\n"
+"	{\n"
+"		FPALight l = FPALights[j];\n"
+"		float dist = dot(l.origin - p, n);\n"
+"		if (dist <= 0.)\n"
+"			continue;\n"
+"		float rad = l.radius - dist;\n"
+"		if (rad <= 0.)\n"
+"			continue;\n"
+"		vec3 local = l.origin - n * dist;\n"
+"		float v = max(0., rad - length(p - local)) / 256.;\n"
+"		if (v <= 0.)\n"
+"			continue;\n"
+"		if (FPA_Blocked(l.origin, p + n))\n"
+"			continue;\n"
+"		sum += v * l.color;\n"
+"	}\n"
+"	return min(sum, vec3(1.));\n"
+"}\n"
+"\n"
+"void main()\n"
+"{\n"
+"	int k = int(gl_GlobalInvocationID.x);\n"
+"	if (k >= Job.y)\n"
+"		return;\n"
+"	int total = FPAProbeSize.x * FPAProbeSize.y * FPAProbeSize.z;\n"
+"	int idx = (Job.x + k) % total;\n"
+"	ivec3 q = ivec3(idx % FPAProbeSize.x, (idx / FPAProbeSize.x) % FPAProbeSize.y, idx / (FPAProbeSize.x * FPAProbeSize.y));\n"
+"	ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"
+"	vec3 pos = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"
+"	ivec3 cell = ivec3(floor((pos - FPAGrid.xyz) / FPAGrid.w));\n"
+"	int b;\n"
+"	if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)) ||\n"
+"		texelFetch(FPAGridTex, cell, 0).a > 0.5)\n"
+"	{\n"
+"		for (b = 0; b < 6; b++)\n"
+"			imageStore(FPAProbes, base + ivec3(b, 0, 0), vec4(0.));\n"
+"		return;\n"
+"	}\n"
+"\n"
+"	vec3 bins[6];\n"
+"	for (b = 0; b < 6; b++)\n"
+"		bins[b] = vec3(0.);\n"
+"	float turn = fract(float(Job.z) * 0.6180339 + float(idx) * 0.1234567);\n"
+"	for (int i = 0; i < RAYS; i++)\n"
+"	{\n"
+"		float z = 1. - (2. * float(i) + 1.) / float(RAYS);\n"
+"		float r = sqrt(max(0., 1. - z * z));\n"
+"		float a = (float(i) + turn) * 2.3999632;\n"
+"		vec3 d = vec3(cos(a) * r, sin(a) * r, z);\n"
+"		vec3 hit, nrm;\n"
+"		ivec3 hc;\n"
+"		if (!FPA_Cast(pos, d, 512., hit, nrm, hc))\n"
+"			continue;\n"
+"		vec3 L = texelFetch(FPAGridTex, hc, 0).rgb * FPA_DirectAt(hit, nrm);\n"
+"		if (d.x > 0.) bins[0] += L * d.x; else bins[1] -= L * d.x;\n"
+"		if (d.y > 0.) bins[2] += L * d.y; else bins[3] -= L * d.y;\n"
+"		if (d.z > 0.) bins[4] += L * d.z; else bins[5] -= L * d.z;\n"
+"	}\n"
+"\n"
+"	// blended into what the probe had, so it settles without flicker\n"
+"	float blend = imageLoad(FPAProbes, base).a > 0.5 ? 0.2 : 1.0;\n"
+"	for (b = 0; b < 6; b++)\n"
+"	{\n"
+"		vec4 old = imageLoad(FPAProbes, base + ivec3(b, 0, 0));\n"
+"		imageStore(FPAProbes, base + ivec3(b, 0, 0), vec4(mix(old.rgb, bins[b] * (4. / float(RAYS)), blend), 1.));\n"
+"	}\n"
 "}\n";
