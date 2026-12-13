@@ -54,6 +54,11 @@ cvar_t	cl_mwheelpitch = {"cl_mwheelpitch", "5", CVAR_ARCHIVE};
 cvar_t	cl_startdemos = {"cl_startdemos", "1", CVAR_ARCHIVE};
 cvar_t	cl_confirmquit = {"cl_confirmquit", "2", CVAR_ARCHIVE}; // 0=off; 1=simple; 2=classic
 
+// fpa: the light the player carries, as Angband's light radius in squares
+// (Wooden Torch LIGHT_2, Lantern LIGHT_3: object.txt). Set by hand for now;
+// the Angband server will set it from the player's real light.
+cvar_t	fpa_carried_light = {"fpa_carried_light", "2", CVAR_NONE};
+
 client_static_t	cls;
 client_state_t	cl;
 // FIXME: put these on hunk?
@@ -500,6 +505,38 @@ static void CL_RocketTrail (entity_t *ent, int type)
 
 /*
 ===============
+CL_CarriedLight
+
+fpa: the player's own light, at the eye, warm. It fades to nothing half a
+square past Angband's radius (128 units a square), and is as bright close
+in whatever its radius (a dynamic light's brightness grows with its radius,
+so the color is scaled down). A torch (radius 2 or less) flickers; a
+lantern burns steady.
+===============
+*/
+static void CL_CarriedLight (void)
+{
+	entity_t	*ent;
+	dlight_t	*dl;
+	float		squares = fpa_carried_light.value;
+
+	if (squares <= 0 || cls.signon != SIGNONS || !cl.viewentity)
+		return;
+	ent = &cl_entities[cl.viewentity];
+	dl = CL_AllocDlight (cl.viewentity);
+	VectorCopy (ent->origin, dl->origin);
+	dl->origin[2] += cl.viewheight;
+	dl->radius = (squares + 0.5f) * 128.0f;
+	if (squares <= 2)
+		dl->radius *= 0.93f + 0.035f * sin (cl.time * 7.3) + 0.035f * sin (cl.time * 12.9 + 1.7);
+	dl->die = cl.time + 0.001;
+	dl->color[0] = 0.6f * 320.0f / dl->radius;
+	dl->color[1] = 0.47f * 320.0f / dl->radius;
+	dl->color[2] = 0.3f * 320.0f / dl->radius;
+}
+
+/*
+===============
 CL_RelinkEntities
 ===============
 */
@@ -545,7 +582,7 @@ void CL_RelinkEntities (void)
 // start on the entity after the world
 	for (i=1,ent=cl_entities+1 ; i<cl.num_entities ; i++,ent++)
 	{
-		if (!ent->model)
+		if (!ent->model && i != cl.viewentity) // fpa: the player has no model, but the view still moves with it
 		{	// empty slot
 			
 			// ericw -- efrags are only used for static entities in GLQuake
@@ -605,7 +642,7 @@ void CL_RelinkEntities (void)
 			CL_ResetTrail (ent);
 
 // rotate binary objects locally
-		if (ent->model->flags & EF_ROTATE)
+		if (ent->model && ent->model->flags & EF_ROTATE) // fpa: model-less player
 			ent->angles[1] = bobjrotate;
 
 		if (ent->effects & EF_BRIGHTFIELD)
@@ -671,7 +708,9 @@ void CL_RelinkEntities (void)
 			dl->color[2] = 0.25f;
 		}
 
-		if (ent->model->flags & EF_GIB)
+		if (!ent->model) // fpa: model-less player
+			;
+		else if (ent->model->flags & EF_GIB)
 			CL_RocketTrail (ent, 2);
 		else if (ent->model->flags & EF_ZOMGIB)
 			CL_RocketTrail (ent, 4);
@@ -696,7 +735,7 @@ void CL_RelinkEntities (void)
 
 		ent->forcelink = false;
 
-		if (i == cl.viewentity && !chase_active.value)
+		if (i == cl.viewentity && (!chase_active.value || !ent->model)) // fpa: model-less player
 			continue;
 
 		if (cl_numvisedicts < MAX_VISEDICTS)
@@ -743,6 +782,7 @@ int CL_ReadFromServer (void)
 		Con_Printf ("\n");
 
 	CL_RelinkEntities ();
+	CL_CarriedLight (); // fpa
 	CL_UpdateTEnts ();
 
 //johnfitz -- devstats
@@ -1006,6 +1046,7 @@ void CL_Init (void)
 	CL_InitTEnts ();
 
 	Cvar_RegisterVariable (&cl_name);
+	Cvar_RegisterVariable (&fpa_carried_light); // fpa
 	Cvar_RegisterVariable (&cl_color);
 	Cvar_RegisterVariable (&cl_upspeed);
 	Cvar_RegisterVariable (&cl_forwardspeed);
