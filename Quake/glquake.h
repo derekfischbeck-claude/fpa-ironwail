@@ -434,7 +434,13 @@ typedef struct gpuframedata_s {
 	float	zlogbias;
 	int		numlights;
 	int		_padding2;
+	float	fpagrid[4];		// fpa: blocking grid origin (xyz) and cell size (w)
+	int		fpagridsize[4];	// fpa: cells along x, y, z; w = 1 when lights are traced
 } gpuframedata_t;
+
+extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
+void FPA_BuildLightGrid (void);
+void FPA_SetFrameLightGrid (void);
 
 extern gpulightbuffer_t r_lightbuffer;
 extern gpuframedata_t r_framedata;

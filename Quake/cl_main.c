@@ -54,9 +54,9 @@ cvar_t	cl_mwheelpitch = {"cl_mwheelpitch", "5", CVAR_ARCHIVE};
 cvar_t	cl_startdemos = {"cl_startdemos", "1", CVAR_ARCHIVE};
 cvar_t	cl_confirmquit = {"cl_confirmquit", "2", CVAR_ARCHIVE}; // 0=off; 1=simple; 2=classic
 
-// fpa: the light the player carries, as Angband's light radius in squares
-// (Wooden Torch LIGHT_2, Lantern LIGHT_3: object.txt). Set by hand for now;
-// the Angband server will set it from the player's real light.
+// fpa: the light the player carries, as Angband's light value (Wooden Torch
+// LIGHT_2, Lantern LIGHT_3: object.txt). Set by hand for now; the Angband
+// server will set it from the player's real light.
 cvar_t	fpa_carried_light = {"fpa_carried_light", "2", CVAR_NONE};
 
 client_static_t	cls;
@@ -507,27 +507,34 @@ static void CL_RocketTrail (entity_t *ent, int type)
 ===============
 CL_CarriedLight
 
-fpa: the player's own light, at the eye, warm. It fades to nothing half a
-square past Angband's radius (128 units a square), and is as bright close
-in whatever its radius (a dynamic light's brightness grows with its radius,
-so the color is scaled down). A torch (radius 2 or less) flickers; a
-lantern burns steady.
+fpa: the player's own light, warm, held low in the left hand (a light at
+the eye could never show its shadows). Angband lights squares out to its
+light value minus one (cave-view.c:656 calc_lighting, add_light); this one
+fades to nothing half a square past that (128 units a square), and is as
+bright close in whatever its reach (a dynamic light's brightness grows with
+its radius, so the color is scaled down). A torch (light 2 or less)
+flickers; a lantern burns steady.
 ===============
 */
 static void CL_CarriedLight (void)
 {
 	entity_t	*ent;
 	dlight_t	*dl;
-	float		squares = fpa_carried_light.value;
+	float		light = fpa_carried_light.value;
+	vec3_t		forward, right, up;
 
-	if (squares <= 0 || cls.signon != SIGNONS || !cl.viewentity)
+	if (light <= 0 || cls.signon != SIGNONS || !cl.viewentity)
 		return;
 	ent = &cl_entities[cl.viewentity];
 	dl = CL_AllocDlight (cl.viewentity);
 	VectorCopy (ent->origin, dl->origin);
 	dl->origin[2] += cl.viewheight;
-	dl->radius = (squares + 0.5f) * 128.0f;
-	if (squares <= 2)
+	AngleVectors (cl.viewangles, forward, right, up);
+	VectorMA (dl->origin, 12.0f, forward, dl->origin);
+	VectorMA (dl->origin, -16.0f, right, dl->origin);
+	dl->origin[2] -= 14.0f;
+	dl->radius = (light - 1 + 0.5f) * 128.0f;
+	if (light <= 2)
 		dl->radius *= 0.93f + 0.035f * sin (cl.time * 7.3) + 0.035f * sin (cl.time * 12.9 + 1.7);
 	dl->die = cl.time + 0.001;
 	dl->color[0] = 0.6f * 320.0f / dl->radius;

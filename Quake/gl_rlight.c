@@ -128,6 +128,81 @@ void GLLight_DeleteResources (void)
 
 /*
 =============
+fpa: the blocking grid
+
+A 3D grid of 8-unit cells over the whole map, 1 where the map is solid (or sky),
+built when a map loads and kept on the graphics card for the world shader, which
+steps moving lights' rays through it so they stop at walls. In Angband's
+generated levels the server's grid will fill it instead. fpa_light_trace 0 turns
+tracing off, for comparison.
+=============
+*/
+#define FPA_GRID_CELL	8
+#define FPA_GRID_MAX	512
+
+cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
+static GLuint	fpa_gridtexture;
+static vec3_t	fpa_gridorigin;
+static int		fpa_gridsize[3];
+
+void FPA_BuildLightGrid (void)
+{
+	int		x, y, z, i, n;
+	byte	*cells;
+	vec3_t	p;
+	mleaf_t	*leaf;
+
+	fpa_gridsize[0] = fpa_gridsize[1] = fpa_gridsize[2] = 0;
+	if (!cl.worldmodel)
+		return;
+	for (i = 0; i < 3; i++)
+	{
+		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
+		n = (int) ceil ((cl.worldmodel->maxs[i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
+		fpa_gridsize[i] = CLAMP (1, n, FPA_GRID_MAX);
+	}
+	cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2]);
+	for (z = 0, i = 0; z < fpa_gridsize[2]; z++)
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0]; x++, i++)
+			{
+				p[0] = fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL;
+				p[1] = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL;
+				p[2] = fpa_gridorigin[2] + (z + 0.5f) * FPA_GRID_CELL;
+				leaf = Mod_PointInLeaf (p, cl.worldmodel);
+				cells[i] = (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY) ? 255 : 0;
+			}
+	if (!fpa_gridtexture)
+		glGenTextures (1, &fpa_gridtexture);
+	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_gridtexture, -1, "fpa light grid");
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_R8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RED, GL_UNSIGNED_BYTE, cells);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	free (cells);
+	Con_DPrintf ("fpa light grid: %d x %d x %d cells\n", fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2]);
+}
+
+void FPA_SetFrameLightGrid (void)
+{
+	r_framedata.fpagrid[0] = fpa_gridorigin[0];
+	r_framedata.fpagrid[1] = fpa_gridorigin[1];
+	r_framedata.fpagrid[2] = fpa_gridorigin[2];
+	r_framedata.fpagrid[3] = FPA_GRID_CELL;
+	r_framedata.fpagridsize[0] = fpa_gridsize[0];
+	r_framedata.fpagridsize[1] = fpa_gridsize[1];
+	r_framedata.fpagridsize[2] = fpa_gridsize[2];
+	r_framedata.fpagridsize[3] = fpa_gridtexture && fpa_gridsize[0] && fpa_light_trace.value ? 1 : 0;
+	if (fpa_gridtexture)
+		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+}
+
+/*
+=============
 R_PushDlights
 =============
 */
