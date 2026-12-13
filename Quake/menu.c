@@ -7683,6 +7683,8 @@ static qboolean M_CheckCustomGfx (const char *custompath, const char *basepath, 
 		return false;
 
 	length = COM_OpenFile (basepath, &h, &id_base);
+	if (h == -1)
+		return true; // FPA: no original picture to compare with (no id1), so the custom one wins
 	if (id_custom >= id_base)
 		ret = true;
 	else if (length == knownlength)

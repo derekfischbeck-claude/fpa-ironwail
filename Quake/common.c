@@ -62,27 +62,6 @@ char	com_cmdline[CMDLINE_LENGTH];
 
 qboolean standard_quake = true, rogue, hipnotic, quake64, mg3;
 
-// this graphic needs to be in the pak file to use registered features
-static unsigned short pop[] =
-{
-	0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,0x0000,
-	0x0000,0x0000,0x6600,0x0000,0x0000,0x0000,0x6600,0x0000,
-	0x0000,0x0066,0x0000,0x0000,0x0000,0x0000,0x0067,0x0000,
-	0x0000,0x6665,0x0000,0x0000,0x0000,0x0000,0x0065,0x6600,
-	0x0063,0x6561,0x0000,0x0000,0x0000,0x0000,0x0061,0x6563,
-	0x0064,0x6561,0x0000,0x0000,0x0000,0x0000,0x0061,0x6564,
-	0x0064,0x6564,0x0000,0x6469,0x6969,0x6400,0x0064,0x6564,
-	0x0063,0x6568,0x6200,0x0064,0x6864,0x0000,0x6268,0x6563,
-	0x0000,0x6567,0x6963,0x0064,0x6764,0x0063,0x6967,0x6500,
-	0x0000,0x6266,0x6769,0x6a68,0x6768,0x6a69,0x6766,0x6200,
-	0x0000,0x0062,0x6566,0x6666,0x6666,0x6666,0x6562,0x0000,
-	0x0000,0x0000,0x0062,0x6364,0x6664,0x6362,0x0000,0x0000,
-	0x0000,0x0000,0x0000,0x0062,0x6662,0x0000,0x0000,0x0000,
-	0x0000,0x0000,0x0000,0x0061,0x6661,0x0000,0x0000,0x0000,
-	0x0000,0x0000,0x0000,0x0000,0x6500,0x0000,0x0000,0x0000,
-	0x0000,0x0000,0x0000,0x0000,0x6400,0x0000,0x0000,0x0000
-};
-
 /*
 
 All of Quake's data access is through a hierchal file system, but the contents
@@ -1597,45 +1576,14 @@ int COM_CheckParm (const char *parm)
 ================
 COM_CheckRegistered
 
-Looks for the pop.txt file and verifies it.
 Sets the "registered" cvar.
-Immediately exits out if an alternate game was attempted to be started without
-being registered.
+FPA: our own game has no shareware version, so it is always "registered";
+id's gfx/pop.lmp check is gone.
 ================
 */
 static void COM_CheckRegistered (void)
 {
-	int		h;
-	unsigned short	check[128];
 	int		i;
-
-	COM_OpenFile("gfx/pop.lmp", &h, NULL);
-
-	if (h == -1)
-	{
-		Cvar_SetROM ("registered", "0");
-		Con_Printf ("Playing shareware version.\n");
-		if (com_modified)
-			Sys_Error ("You must have the registered version to use modified games.\n\n"
-				   "Basedir is: %s\n\n"
-				   "Check that this has an " GAMENAME " subdirectory containing pak0.pak and pak1.pak, "
-				   "or use the -basedir command-line option to specify another directory.",
-				   com_basedirs[0]);
-		return;
-	}
-
-	i = Sys_FileRead (h, check, sizeof(check));
-	COM_CloseFile (h);
-	if (i != (int) sizeof(check))
-		goto corrupt;
-
-	for (i = 0; i < 128; i++)
-	{
-		if (pop[i] != (unsigned short)BigShort (check[i]))
-		{ corrupt:
-			Sys_Error ("Corrupted data file.");
-		}
-	}
 
 	for (i = 0; com_cmdline[i]; i++)
 	{
@@ -2829,107 +2777,6 @@ static void COM_AddBaseDir (const char *path)
 
 /*
 =================
-COM_MigrateNightdiveUserFiles
-
-Checks the Nightdive dir for subdirs containing
-an ironwail.cfg file and moves known files over
-to the new dir
-=================
-*/
-static void COM_MigrateNightdiveUserFiles (void)
-{
-	const char	*episodes[] = {"id1", "hipnotic", "rogue", "dopa", "mg1"};
-	const char	*filetypes[] = {"cfg", "txt", "sav", "dem", "png", "jpg"};
-	const char	*game, *ext;
-	char		src[MAX_OSPATH];
-	char		dst[MAX_OSPATH];
-	char		*subdirs = NULL;
-	findfile_t	*moditer, *fileiter;
-	size_t		i;
-
-	// move episode dirs if they contain a config file
-	for (i = 0; i < countof (episodes); i++)
-	{
-		const char *game = episodes[i];
-		if ((size_t) q_snprintf (src, sizeof (src), "%s/%s/%s", com_nightdivedir, game, CONFIG_NAME) >= sizeof (src))
-			continue;
-		if (!Sys_FileExists (src))
-			continue;
-		q_snprintf (src, sizeof (src), "%s/%s", com_nightdivedir, game);
-		q_snprintf (dst, sizeof (dst), "%s/%s", com_userprefdir, game);
-		Sys_rename (src, dst);
-	}
-
-	// iterate through all remaining subdirs
-	for (moditer = Sys_FindFirst (com_nightdivedir, NULL); moditer; moditer = Sys_FindNext (moditer))
-	{
-		char srcmod[MAX_OSPATH];
-		char dstmod[MAX_OSPATH];
-		char *cfg;
-
-		if (!(moditer->attribs & FA_DIRECTORY))
-			continue;
-		if (!strcmp (moditer->name, ".") || !strcmp (moditer->name, ".."))
-			continue;
-
-		for (i = 0; i < countof (episodes); i++)
-			if (!strcmp (moditer->name, episodes[i]))
-				break;
-		if (i != countof (episodes))
-			continue;
-
-		// look for engine config
-		if ((size_t) q_snprintf (src, sizeof (src), "%s/%s/%s", com_nightdivedir, moditer->name, CONFIG_NAME) >= sizeof (src) ||
-			(size_t) q_snprintf (dst, sizeof (dst), "%s/%s/%s", com_userprefdir, moditer->name, CONFIG_NAME) >= sizeof (dst))
-			continue;
-		cfg = (char *) COM_LoadMallocFile_TextMode_OSPath (src, NULL);
-		if (!cfg)
-			continue;
-
-		// write config (and create directory structure as needed)
-		COM_WriteFile_OSPath (dst, cfg, strlen (cfg));
-		free (cfg);
-		Sys_remove (src);
-
-		// move all recognized files
-		q_snprintf (srcmod, sizeof (srcmod), "%s/%s", com_nightdivedir, moditer->name);
-		q_snprintf (dstmod, sizeof (dstmod), "%s/%s", com_userprefdir, moditer->name);
-		for (fileiter = Sys_FindFirst (srcmod, NULL); fileiter; fileiter = Sys_FindNext (fileiter))
-		{
-			if (fileiter->attribs & FA_DIRECTORY)
-				continue;
-
-			ext = COM_FileGetExtension (fileiter->name);
-			for (i = 0; i < countof (filetypes); i++)
-				if (!q_strcasecmp (ext, filetypes[i]))
-					break;
-			if (i == countof (filetypes))
-				continue;
-
-			if ((size_t) q_snprintf (src, sizeof (src), "%s/%s", srcmod, fileiter->name) < sizeof (src) &&
-				(size_t) q_snprintf (dst, sizeof (dst), "%s/%s", dstmod, fileiter->name) < sizeof (dst))
-			{
-				Sys_rename (src, dst);
-			}
-		}
-
-		Vec_Append ((void **)&subdirs, 1, moditer->name, strlen (moditer->name) + 1);
-	}
-
-	VEC_PUSH (subdirs, '\0');
-
-	// remove empty dirs
-	for (game = subdirs; *game; game += strlen (game) + 1)
-	{
-		q_snprintf (src, sizeof (src), "%s/%s", com_nightdivedir, game);
-		Sys_remove (game);
-	}
-
-	VEC_FREE (subdirs);
-}
-
-/*
-=================
 COM_SetBaseDirRec
 
 Looks for a valid basedir in all the ancestors of the supplied path
@@ -3135,11 +2982,7 @@ COM_InitBaseDir
 */
 static void COM_InitBaseDir (void)
 {
-	steamgame_t steamquake;
-	char path[MAX_OSPATH];
-	char original[MAX_OSPATH] = {0};
-	char remastered[MAX_OSPATH] = {0};
-	int i, steam, gog, egs;
+	int i;
 
 	// command-line basedir takes priority over everything else
 	i = COM_CheckParm ("-basedir");
@@ -3174,19 +3017,6 @@ static void COM_InitBaseDir (void)
 		return;
 	}
 
-	// skip default basedir if a store version is requested explicitly
-	steam = COM_CheckParm ("-steam");
-	if (steam)
-		goto try_steam;
-	gog = COM_CheckParm ("-gog");
-	if (gog)
-		goto try_gog;
-	egs = COM_CheckParm ("-egs");
-	if (!egs)
-		egs = COM_CheckParm ("-epic");
-	if (egs)
-		goto try_egs;
-
 	// try current working directory, then its ancestors (in case the executable is in its own subdirectory)
 	if (COM_SetBaseDir (host_parms->basedir))
 		return;
@@ -3200,163 +3030,12 @@ static void COM_InitBaseDir (void)
 		return;
 	}
 
-	if (!COM_CheckParm ("-nosteam"))
-	{
-	try_steam:
-		if (Steam_FindGame (&steamquake, QUAKE_STEAM_APPID) &&
-			Steam_ResolvePath (original, sizeof (original), &steamquake))
-		{
-			if ((size_t) q_snprintf (remastered, sizeof (remastered), "%s/rerelease", original) >= sizeof (remastered))
-				remastered[0] = '\0';
-			else if (!Sys_GetSteamQuakeUserDir (com_nightdivedir, sizeof (com_nightdivedir), steamquake.library))
-				com_nightdivedir[0] = '\0';
-		}
-		else
-		{
-			memset (&steamquake, 0, sizeof (steamquake));
-		}
-		if (steam)
-			goto storesetup;
-	}
-
-	if (!COM_CheckParm ("-nogog"))
-	{
-	try_gog:
-		if (!original[0] && !Sys_GetGOGQuakeDir (original, sizeof (original)))
-			original[0] = '\0';
-		if (!remastered[0])
-		{
-			if (Sys_GetGOGQuakeEnhancedDir (remastered, sizeof (remastered)))
-			{
-				if (!com_nightdivedir[0] && !Sys_GetGOGQuakeEnhancedUserDir (com_nightdivedir, sizeof (com_nightdivedir)))
-					com_nightdivedir[0] = '\0';
-			}
-			else
-				remastered[0] = '\0';
-		}
-		if (gog)
-			goto storesetup;
-	}
-
-	if (!COM_CheckParm ("-noegs") && !COM_CheckParm ("-noepic"))
-	{
-	try_egs:
-		if (!remastered[0])
-		{
-			if (EGS_FindGame (remastered, sizeof (remastered), QUAKE_EGS_NAMESPACE, QUAKE_EGS_ITEM_ID, QUAKE_EGS_APP_NAME))
-			{
-				// same directory as GOG
-				if (!Sys_GetGOGQuakeEnhancedUserDir (com_nightdivedir, sizeof (com_nightdivedir)))
-					com_nightdivedir[0] = '\0';
-			}
-			else
-				remastered[0] = '\0';
-		}
-		if (egs)
-			goto storesetup;
-	}
-
-storesetup:
-	if (original[0] || remastered[0])
-	{
-		quakeflavor_t flavor;
-		if (original[0] && remastered[0])
-		{
-			if (COM_CheckParm ("-prefremaster") || COM_CheckParm ("-remaster") || COM_CheckParm ("-remastered"))
-				flavor = QUAKE_FLAVOR_REMASTERED;
-			else if (COM_CheckParm ("-preforiginal") || COM_CheckParm ("-original"))
-				flavor = QUAKE_FLAVOR_ORIGINAL;
-			else
-				flavor = ChooseQuakeFlavor ();
-		}
-		else
-			flavor = remastered[0] ? QUAKE_FLAVOR_REMASTERED : QUAKE_FLAVOR_ORIGINAL;
-		q_strlcpy (path, flavor == QUAKE_FLAVOR_REMASTERED ? remastered : original, sizeof (path));
-
-		if (steamquake.appid)
-			Steam_Init (&steamquake);
-
-		if (COM_SetBaseDir (path))
-		{
-			if (!Sys_GetAltUserPrefDir (flavor == QUAKE_FLAVOR_REMASTERED, com_userprefdir, sizeof (com_userprefdir)))
-				Sys_Error ("Couldn't set up settings dir");
-
-			if (flavor == QUAKE_FLAVOR_REMASTERED)
-			{
-				if (com_nightdivedir[0])
-				{
-					COM_MigrateNightdiveUserFiles ();
-					COM_AddBaseDir (com_nightdivedir);
-				}
-				else
-					Con_Warning ("Nightdive dir not found\n");
-			}
-			else
-			{
-				com_nightdivedir[0] = '\0';
-			}
-			
-			host_parms->userdir = com_userprefdir;
-
-			return;
-		}
-	}
-
-	if (steam)
-		Sys_Error ("Couldn't find Steam Quake");
-	if (gog)
-		Sys_Error ("Couldn't find GOG Quake");
-	if (egs)
-		Sys_Error ("Couldn't find Epic Games Store Quake");
-
+	// FPA: never look for a Steam, GOG or Epic copy of Quake: the game runs only on its own files
 	Sys_Error (
-		"Couldn't determine where Quake is installed.\n"
+		"Couldn't find the game's files.\n"
 		"Please use the -basedir option to specify a path\n"
 		"(with an " GAMENAME " subdirectory containing pak0.pak)"
 	);
-}
-
-/*
-=================
-COM_ChooseStartArgFlavor
-
-Checks if the supplied path belongs to the user dir
-of a specific Quake flavor (original/remastered)
-and adds the corresponding command-line argument if needed
-=================
-*/
-static void COM_ChooseStartArgFlavor (const char *startarg)
-{
-	steamgame_t steamquake;
-	char steampath[MAX_OSPATH];
-	char userdir[MAX_OSPATH];
-
-	if (Sys_GetAltUserPrefDir (true, userdir, sizeof (userdir)) && COM_MakeRelative (userdir, startarg))
-	{
-		COM_AddArg ("-prefremaster");
-		return;
-	}
-
-	if (Sys_GetAltUserPrefDir (false, userdir, sizeof (userdir)) && COM_MakeRelative (userdir, startarg))
-	{
-		COM_AddArg ("-preforiginal");
-		return;
-	}
-
-	if (Steam_FindGame (&steamquake, QUAKE_STEAM_APPID) &&
-		Steam_ResolvePath (steampath, sizeof (steampath), &steamquake) &&
-		Sys_GetSteamQuakeUserDir (userdir, sizeof (userdir), steamquake.library) &&
-		COM_MakeRelative (userdir, startarg))
-	{
-		COM_AddArg ("-prefremaster");
-		return;
-	}
-
-	if (Sys_GetGOGQuakeEnhancedUserDir (userdir, sizeof (userdir)) && COM_MakeRelative (userdir, startarg))
-	{
-		COM_AddArg ("-prefremaster");
-		return;
-	}
 }
 
 /*
@@ -3375,8 +3054,6 @@ void COM_InitFilesystem (void) //johnfitz -- modified based on topaz's tutorial
 	Cmd_AddCommand ("game", COM_Game_f); //johnfitz
 
 	startarg = (com_argc == 2 && Sys_FileType (com_argv[1]) != FS_ENT_NONE) ? com_argv[1] : NULL;
-	if (startarg)
-		COM_ChooseStartArgFlavor (startarg);
 
 	if (!startarg || !COM_SetBaseDirRec (startarg))
 		COM_InitBaseDir ();
@@ -3732,35 +3409,7 @@ qboolean LOC_LoadFile (const char *file)
 				if (rw)
 					break;
 			}
-			if (!rw)
-			{
-				steamgame_t steamquake;
-				char steampath[MAX_OSPATH];
-				if (Steam_FindGame (&steamquake, QUAKE_STEAM_APPID) &&
-					Steam_ResolvePath (steampath, sizeof (steampath), &steamquake))
-				{
-					q_snprintf(path, sizeof(path), "%s/rerelease/QuakeEX.kpf", steampath);
-					rw = SDL_RWFromFile(path, "rb");
-				}
-			}
-			if (!rw)
-			{
-				char gogpath[MAX_OSPATH];
-				if (Sys_GetGOGQuakeEnhancedDir (gogpath, sizeof (gogpath)))
-				{
-					q_snprintf(path, sizeof(path), "%s/QuakeEX.kpf", gogpath);
-					rw = SDL_RWFromFile(path, "rb");
-				}
-			}
-			if (!rw)
-			{
-				char egspath[MAX_OSPATH];
-				if (EGS_FindGame (egspath, sizeof (egspath), QUAKE_EGS_NAMESPACE, QUAKE_EGS_ITEM_ID, QUAKE_EGS_APP_NAME))
-				{
-					q_snprintf(path, sizeof(path), "%s/QuakeEX.kpf", egspath);
-					rw = SDL_RWFromFile(path, "rb");
-				}
-			}
+			// FPA: no looking in Steam, GOG or Epic copies of Quake
 			if (!rw) goto fail;
 			sz = SDL_RWsize(rw);
 			if (sz <= 0) goto fail;

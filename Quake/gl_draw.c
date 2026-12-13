@@ -414,7 +414,11 @@ qpic_t	*Draw_CachePic (const char *path)
 {
 	qpic_t *pic = Draw_TryCachePic(path, TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_CLAMP | TEXPREF_UNCOMPRESSED);
 	if (!pic)
-		Sys_Error ("Draw_CachePic: failed to load %s", path);
+	{
+		// FPA: a missing picture draws as the placeholder, as missing wad lumps do
+		Con_SafePrintf ("Draw_CachePic: failed to load %s\n", path);
+		return pic_nul;
+	}
 	return pic;
 }
 

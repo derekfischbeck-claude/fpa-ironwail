@@ -1263,11 +1263,8 @@ static void Modlist_FindOnline (void)
 	const char *suffixes[] = {ADDON_MANIFEST_FILE, "index.htm", "index.html"};
 	int i, p, l;
 
-	if (COM_CheckParm ("-noaddons"))
-	{
-		Con_SafePrintf ("\nAdd-on server disabled\n");
-		return;
-	}
+	// FPA: no Quake add-on server; our game never fetches anything online
+	return;
 
 	p = COM_CheckParm ("-addons");
 	if (p && p < com_argc - 1)
