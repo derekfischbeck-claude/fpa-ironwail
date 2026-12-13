@@ -144,6 +144,129 @@ cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
 static GLuint	fpa_gridtexture;
 static vec3_t	fpa_gridorigin;
 static int		fpa_gridsize[3];
+static byte		*fpa_mapcells;		// the map's own cells, without brush entities
+static byte		*fpa_cells;			// what is on the card: the map plus the brush entities shown
+static unsigned	fpa_entsig;			// which brush entities are shown, and where
+
+// fpa: the map's fixed lights (classname fpa_light), traced every frame like
+// the light the player carries, so they follow every change to the grid
+#define FPA_MAX_FIXED	32
+typedef struct {
+	vec3_t	origin;
+	float	radius;
+	vec3_t	color;
+	int		style;
+} fpafixedlight_t;
+static fpafixedlight_t	fpa_fixed[FPA_MAX_FIXED];
+static int				fpa_numfixed;
+
+/*
+=============
+FPA_LoadFixedLights
+
+Reads the map's fpa_light entities: "origin", "light" (its reach in units,
+as Quake's light entities: 300 if not given), "_color", "style".
+=============
+*/
+static void FPA_LoadFixedLights (void)
+{
+	char		key[128], value[128];
+	const char	*data;
+	fpafixedlight_t	l;
+	qboolean	isfixed;
+
+	fpa_numfixed = 0;
+	if (!cl.worldmodel || !cl.worldmodel->entities)
+		return;
+	data = cl.worldmodel->entities;
+	while ((data = COM_Parse (data)) != NULL && com_token[0] == '{')
+	{
+		memset (&l, 0, sizeof (l));
+		l.radius = 300;
+		l.color[0] = l.color[1] = l.color[2] = 1;
+		isfixed = false;
+		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
+		{
+			q_strlcpy (key, com_token, sizeof (key));
+			if ((data = COM_Parse (data)) == NULL)
+				return;
+			q_strlcpy (value, com_token, sizeof (value));
+			if (!strcmp (key, "classname"))
+				isfixed = !strcmp (value, "fpa_light");
+			else if (!strcmp (key, "origin"))
+				sscanf (value, "%f %f %f", &l.origin[0], &l.origin[1], &l.origin[2]);
+			else if (!strcmp (key, "light"))
+				l.radius = atof (value);
+			else if (!strcmp (key, "_color"))
+				sscanf (value, "%f %f %f", &l.color[0], &l.color[1], &l.color[2]);
+			else if (!strcmp (key, "style"))
+				l.style = CLAMP (0, atoi (value), 255);
+		}
+		if (!data)
+			return;
+		if (isfixed && fpa_numfixed < FPA_MAX_FIXED)
+			fpa_fixed[fpa_numfixed++] = l;
+	}
+}
+
+/*
+=============
+FPA_UpdateGridEntities
+
+Adds the brush entities being shown (a shutter, later doors) to the grid as
+solid, and sends the grid again when one appears, goes or moves. Only what the
+client knows of: an entity out of sight counts as gone (the Angband server
+will own the grid in the game).
+=============
+*/
+static void FPA_UpdateGridEntities (void)
+{
+	int			i, k, a, lo[3], hi[3], x, y, z;
+	unsigned	sig = 2166136261u;
+	entity_t	*ent;
+
+	if (!fpa_mapcells)
+		return;
+	for (i = 1; i < cl.num_entities; i++)
+	{
+		ent = &cl_entities[i];
+		if (!ent->model || ent->model->type != mod_brush || ent->model->name[0] != '*')
+			continue;
+		sig = (sig ^ (unsigned) i) * 16777619u;
+		sig = (sig ^ (unsigned) (size_t) ent->model) * 16777619u;
+		for (k = 0; k < 3; k++)
+			sig = (sig ^ (unsigned) (int) ent->origin[k]) * 16777619u;
+	}
+	if (sig == fpa_entsig)
+		return;
+	fpa_entsig = sig;
+
+	memcpy (fpa_cells, fpa_mapcells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2]);
+	for (i = 1; i < cl.num_entities; i++)
+	{
+		ent = &cl_entities[i];
+		if (!ent->model || ent->model->type != mod_brush || ent->model->name[0] != '*')
+			continue;
+		for (k = 0; k < 3; k++)	// every cell the brush overlaps
+		{
+			lo[k] = (int) floor ((ent->origin[k] + ent->model->mins[k] - fpa_gridorigin[k]) / FPA_GRID_CELL);
+			hi[k] = (int) ceil ((ent->origin[k] + ent->model->maxs[k] - fpa_gridorigin[k]) / FPA_GRID_CELL) - 1;
+			lo[k] = q_max (lo[k], 0);
+			hi[k] = q_min (hi[k], fpa_gridsize[k] - 1);
+		}
+		for (z = lo[2]; z <= hi[2]; z++)
+			for (y = lo[1]; y <= hi[1]; y++)
+				for (x = lo[0]; x <= hi[0]; x++)
+				{
+					a = x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z);
+					fpa_cells[a] = 255;
+				}
+	}
+	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_R8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RED, GL_UNSIGNED_BYTE, fpa_cells);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+}
 
 void FPA_BuildLightGrid (void)
 {
@@ -152,6 +275,11 @@ void FPA_BuildLightGrid (void)
 	vec3_t	p;
 	mleaf_t	*leaf;
 
+	FPA_LoadFixedLights ();
+	free (fpa_mapcells);
+	free (fpa_cells);
+	fpa_mapcells = fpa_cells = NULL;
+	fpa_entsig = 0;
 	fpa_gridsize[0] = fpa_gridsize[1] = fpa_gridsize[2] = 0;
 	if (!cl.worldmodel)
 		return;
@@ -183,8 +311,9 @@ void FPA_BuildLightGrid (void)
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	free (cells);
-	Con_DPrintf ("fpa light grid: %d x %d x %d cells\n", fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2]);
+	fpa_mapcells = cells;
+	fpa_cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2]);
+	Con_DPrintf ("fpa light grid: %d x %d x %d cells, %d fixed lights\n", fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfixed);
 }
 
 void FPA_SetFrameLightGrid (void)
@@ -198,7 +327,10 @@ void FPA_SetFrameLightGrid (void)
 	r_framedata.fpagridsize[2] = fpa_gridsize[2];
 	r_framedata.fpagridsize[3] = fpa_gridtexture && fpa_gridsize[0] && fpa_light_trace.value ? 1 : 0;
 	if (fpa_gridtexture)
+	{
+		FPA_UpdateGridEntities ();
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	}
 }
 
 /*
@@ -254,6 +386,31 @@ void R_PushDlights (void)
 			out->color[2] = l->color[2];
 			out->minlight = l->minlight;
 		}
+	}
+
+	// fpa: the map's fixed lights, each with its light style (a torch's flicker)
+	for (i = 0; i < fpa_numfixed && r_framedata.numlights < MAX_DLIGHTS; i++)
+	{
+		fpafixedlight_t *l = &fpa_fixed[i];
+		gpulight_t *out;
+		float scale = d_lightstylevalue[l->style] / 256.f;
+		qboolean cull = false;
+
+		for (j = 0; j < 4; j++)
+			if (DotProduct (frustum[j].normal, l->origin) - frustum[j].dist + l->radius < 0.f)
+			{
+				cull = true;
+				break;
+			}
+		if (cull)
+			continue;
+		out = &r_lightbuffer.lights[r_framedata.numlights++];
+		VectorCopy (l->origin, out->pos);
+		out->radius   = l->radius;
+		out->color[0] = l->color[0] * scale;
+		out->color[1] = l->color[1] * scale;
+		out->color[2] = l->color[2] * scale;
+		out->minlight = 0.f;
 	}
 
 	GL_BeginGroup ("Light clustering");
