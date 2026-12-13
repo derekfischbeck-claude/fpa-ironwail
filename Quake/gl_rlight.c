@@ -144,7 +144,7 @@ tracing off, for comparison.
 #define FPA_GRID_MAX	512
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
-cvar_t	fpa_bounce = {"fpa_bounce", "1", CVAR_NONE};	// bounce light strength (0 off)
+cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 off); 2: twice what Quake's light falloff gives (user's choice, DESIGN.md)
 cvar_t	fpa_ao = {"fpa_ao", "1", CVAR_NONE};			// how much shut-in texels darken bounce (0 off)
 static GLuint	fpa_gridtexture;
 static vec3_t	fpa_gridorigin;
