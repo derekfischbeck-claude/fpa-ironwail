@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_user.c -- server code for moving users
 
 #include "quakedef.h"
+#include "fpa.h"
 
 edict_t	*sv_player;
 
@@ -331,8 +332,8 @@ void SV_AirMove (void)
 
 	AngleVectors (sv_player->v.angles, forward, right, up);
 
-	fmove = cmd.forwardmove;
-	smove = cmd.sidemove;
+	fmove = cmd.forwardmove * FPA_MoveScale (); // fpa: Angband's speed, none while held
+	smove = cmd.sidemove * FPA_MoveScale ();
 
 // hack to not let you back into teleporter
 	if (qcvm->time < sv_player->v.teleport_time && fmove < 0)

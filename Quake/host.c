@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "fpa.h"
 #include "bgmusic.h"
 #include "steam.h"
 #include <setjmp.h>
@@ -361,6 +362,7 @@ void Host_InitLocal (void)
 	Cmd_AddCommand ("writeconfig", Host_WriteConfig_f);
 
 	Host_InitCommands ();
+	FPA_Init (); // fpa
 
 	Cvar_RegisterVariable (&host_framerate);
 	Cvar_RegisterVariable (&host_speeds);
@@ -960,7 +962,10 @@ void Host_ServerFrame (void)
 // move things around and think
 // always pause in single player if in console or menus
 	if (!sv.paused && (svs.maxclients > 1 || key_dest == key_game) )
+	{
 		SV_Physics ();
+		FPA_ServerFrame (); // fpa: Angband's world runs for the same time
+	}
 
 //johnfitz -- devstats
 	if (cls.signon == SIGNONS)

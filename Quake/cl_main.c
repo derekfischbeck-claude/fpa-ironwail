@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_main.c  -- client main loop
 
 #include "quakedef.h"
+#include "fpa.h"
 #include "bgmusic.h"
 
 // we need to declare some mouse variables here, because the menu system
@@ -790,6 +791,7 @@ int CL_ReadFromServer (void)
 
 	CL_RelinkEntities ();
 	CL_CarriedLight (); // fpa
+	FPA_AddThings (); // fpa
 	CL_UpdateTEnts ();
 
 //johnfitz -- devstats

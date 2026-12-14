@@ -1,0 +1,779 @@
+/*
+fpa_link.c: First-Person Angband. The engine and the Angband server
+(fpa-server, a separate program, GPLv2) talk over a local socket, one request
+line out, reply lines back up to a line "done", with the same lines UZDoom
+used (angband-server src/fpa/fpa-server.c, its header lists them). Angband
+decides the rules; the engine moves, aims, animates and draws.
+
+  fpa_connect       connect to 127.0.0.1:47390 and start a new character
+  fpa_use           Interact (E): take the stairs, open or close a door
+  fpa_ask <line>    testing aid: send any request (GYM, JUMP, TUNE, WAKE ...)
+  fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
+
+Every 1/35 s of game time (UZDoom's tic, as the server counts) the player's
+square, exact position and facing go to the server as TICK; Angband runs its
+world for that time and sends what changed. A new level comes as FPA-LEVEL,
+built in memory (fpa_level.c) and loaded as the map "fpa".
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+
+#include "quakedef.h"
+#include "q_stdinc.h"
+#include "arch_def.h"
+#include "net_sys.h"
+#include "fpa.h"
+
+#define FPA_PORT		47390
+#define FPA_TICRATE		35			// the server's tic (UZDoom's)
+#define FPA_MAX_THINGS	1024		// Angband's level-monster-max (constants.txt)
+#define FPA_DAY_TURNS	100000.0	// as gl_rlight.c: 10 x world:day-length (constants.txt)
+#define FPA_MONSTER_SIZE	64		// a monster's letter, units tall
+#define FPA_OBJECT_SIZE		32
+
+extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
+
+fpalevel_t			fpa_level;
+extern int			fpa_builtserial;	// fpa_level.c
+
+static sys_socket_t	fpa_sock = INVALID_SOCKET;
+static char			*fpa_reply;
+static int			fpa_replycap;
+static double		fpa_tickacc;		// game time not yet sent
+static int			fpa_speed = 100;	// walking speed, percent of normal (the server's "speed")
+static int			fpa_held;			// 1 paralysed, 2 knocked out: no walking
+static qboolean		fpa_moved;			// Angband moved the player (a teleport)
+static int			fpa_movedx, fpa_movedy;
+static float		fpa_gotoyaw = -1;	// testing aid fpa_goto: the facing to take, or -1
+static vec3_t		fpa_push;			// a blow's push still to give, units a second
+static qboolean		fpa_piecesdirty;	// a door or block's square changed
+static qboolean		fpa_dead;
+static double		fpa_deadtime;
+
+typedef struct
+{
+	int			id;
+	qboolean	used, seen;
+	int			units;
+	float		pos[2], target[2];
+	float		speed;				// units a second
+	qboolean	placed;
+	char		model[64];
+	entity_t	ent;
+} fpathing_t;
+
+static fpathing_t	fpa_monsters[FPA_MAX_THINGS], fpa_objects[FPA_MAX_THINGS];
+
+/*
+=============
+The socket
+=============
+*/
+static void FPA_Close (void)
+{
+	if (fpa_sock != INVALID_SOCKET)
+		closesocket (fpa_sock);
+	fpa_sock = INVALID_SOCKET;
+}
+
+static qboolean FPA_Connect (void)
+{
+	struct sockaddr_in	addr;
+#ifdef _WIN32
+	static qboolean		started;
+	DWORD				timeout = 10000;	// a reply slower than this means the server is stuck
+	WSADATA				wsa;
+	if (!started && WSAStartup (MAKEWORD (2, 2), &wsa) == 0)
+		started = true;
+#else
+	struct timeval		timeout = { 10, 0 };
+#endif
+	FPA_Close ();
+	fpa_sock = socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (fpa_sock == INVALID_SOCKET)
+		return false;
+	setsockopt (fpa_sock, SOL_SOCKET, SO_RCVTIMEO, (const char *) &timeout, sizeof (timeout));
+	memset (&addr, 0, sizeof (addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+	addr.sin_port = htons (FPA_PORT);
+	if (connect (fpa_sock, (struct sockaddr *) &addr, sizeof (addr)) != 0)
+	{
+		FPA_Close ();
+		return false;
+	}
+	return true;
+}
+
+// one request line; the reply lines before "done", or NULL if the server is gone
+static const char *FPA_Request (const char *line)
+{
+	char	out[1024];
+	int		len, sent, n, have = 0;
+
+	if (fpa_sock == INVALID_SOCKET)
+		return NULL;
+	len = q_snprintf (out, sizeof (out), "%s\n", line);
+	for (sent = 0; sent < len; sent += n)
+		if ((n = send (fpa_sock, out + sent, len - sent, 0)) <= 0)
+			goto gone;
+	for (;;)
+	{
+		// a line that is exactly "done" ends it
+		if (have >= 5 && !memcmp (fpa_reply + have - 5, "done\n", 5) && (have == 5 || fpa_reply[have - 6] == '\n'))
+		{
+			fpa_reply[have - 5] = 0;
+			return fpa_reply;
+		}
+		if (have + 8192 + 1 > fpa_replycap)
+		{
+			fpa_replycap = q_max (fpa_replycap * 2, 65536);
+			fpa_reply = (char *) realloc (fpa_reply, fpa_replycap);
+		}
+		if ((n = recv (fpa_sock, fpa_reply + have, 8192, 0)) <= 0)
+			goto gone;
+		have += n;
+	}
+gone:
+	FPA_Close ();
+	return NULL;
+}
+
+/*
+=============
+Things: the monsters and objects the player knows of, drawn as their letters
+=============
+*/
+static byte FPA_PaletteIndex (const char *hex)
+{
+	int		rgb, i, best = 0, bestd = 1 << 30;
+	byte	*p;
+	if (sscanf (hex, "#%x", &rgb) != 1)
+		return 15;
+	for (i = 0; i < 255; i++)
+	{
+		int dr, dg, db, d;
+		p = (byte *) &d_8to24table[i];
+		dr = p[0] - ((rgb >> 16) & 255); dg = p[1] - ((rgb >> 8) & 255); db = p[2] - (rgb & 255);
+		d = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+		if (d < bestd)
+			bestd = d, best = i;
+	}
+	return (byte) best;
+}
+
+static fpathing_t *FPA_Thing (fpathing_t *list, int id, qboolean make)
+{
+	int i, free = -1;
+	for (i = 0; i < FPA_MAX_THINGS; i++)
+	{
+		if (list[i].used && list[i].id == id)
+			return &list[i];
+		if (!list[i].used && free < 0)
+			free = i;
+	}
+	if (!make || free < 0)
+		return NULL;
+	memset (&list[free], 0, sizeof (list[free]));
+	list[free].used = true;
+	list[free].id = id;
+	return &list[free];
+}
+
+static void FPA_SquareCentre (int x, int y, float *out)
+{
+	out[0] = x * FPA_SQUARE + FPA_SQUARE / 2;
+	out[1] = (fpa_level.h - 1 - y) * FPA_SQUARE + FPA_SQUARE / 2;
+}
+
+static void FPA_SetLetter (fpathing_t *t, char glyph, const char *hex, int units)
+{
+	t->units = units;
+	q_snprintf (t->model, sizeof (t->model), "fpa_glyph_%02x_%d_%d.spr", (byte) glyph, FPA_PaletteIndex (hex), units);
+}
+
+/*
+monster <id> <x> <y> 0
+monster <id> <x> <y> 1 <ms> <glyph> <#rrggbb> <name>
+object <id> <x> <y> <glyph> <#rrggbb> <name>
+body <id> <fx> <fy>
+gone monster|object <id>
+*/
+static void FPA_ThingLine (const char *line)
+{
+	int			id, x, y, seen, ms, fx, fy;
+	char		glyph, hex[16];
+	fpathing_t	*t;
+
+	if (sscanf (line, "monster %d %d %d %d %d %c %15s", &id, &x, &y, &seen, &ms, &glyph, hex) >= 4)
+	{
+		t = FPA_Thing (fpa_monsters, id, true);
+		if (!t)
+			return;
+		t->seen = seen == 1;
+		FPA_SquareCentre (x, y, t->target);
+		if (t->seen)
+		{
+			FPA_SetLetter (t, glyph, hex, FPA_MONSTER_SIZE);
+			// a square in a turn, a little faster so it keeps up
+			t->speed = FPA_SQUARE * 1200.f / q_max (ms, 50);
+		}
+	}
+	else if (sscanf (line, "object %d %d %d %c %15s", &id, &x, &y, &glyph, hex) == 5)
+	{
+		t = FPA_Thing (fpa_objects, id, true);
+		if (!t)
+			return;
+		t->seen = true;
+		FPA_SquareCentre (x, y, t->target);
+		FPA_SetLetter (t, glyph, hex, FPA_OBJECT_SIZE);
+		t->speed = FPA_SQUARE * 4.f;
+	}
+	else if (sscanf (line, "body %d %d %d", &id, &fx, &fy) == 3)
+	{
+		t = FPA_Thing (fpa_monsters, id, false);
+		if (t)
+		{
+			t->target[0] = fx + 0.5f;
+			t->target[1] = fpa_level.h * FPA_SQUARE - fy - 0.5f;
+		}
+	}
+	else if (sscanf (line, "gone monster %d", &id) == 1)
+	{
+		if ((t = FPA_Thing (fpa_monsters, id, false)) != NULL)
+			t->used = false;
+	}
+	else if (sscanf (line, "gone object %d", &id) == 1)
+	{
+		if ((t = FPA_Thing (fpa_objects, id, false)) != NULL)
+			t->used = false;
+	}
+}
+
+static void FPA_DrawList (fpathing_t *list, float dt)
+{
+	int			i;
+	fpathing_t	*t;
+	float		d[2], len, step;
+	qmodel_t	*m;
+
+	for (i = 0, t = list; i < FPA_MAX_THINGS; i++, t++)
+	{
+		if (!t->used || !t->seen || !t->model[0])
+			continue;
+		d[0] = t->target[0] - t->pos[0];
+		d[1] = t->target[1] - t->pos[1];
+		len = sqrt (d[0] * d[0] + d[1] * d[1]);
+		step = t->speed * dt;
+		if (!t->placed || len > 3 * FPA_SQUARE || len <= step)
+		{
+			t->pos[0] = t->target[0];
+			t->pos[1] = t->target[1];
+			t->placed = true;
+		}
+		else
+		{
+			t->pos[0] += d[0] / len * step;
+			t->pos[1] += d[1] / len * step;
+		}
+		m = Mod_ForName (t->model, false);
+		if (!m || cl_numvisedicts >= MAX_VISEDICTS)
+			continue;
+		memset (&t->ent, 0, sizeof (t->ent));
+		t->ent.model = m;
+		t->ent.scale = ENTSCALE_DEFAULT;
+		t->ent.origin[0] = t->pos[0];
+		t->ent.origin[1] = t->pos[1];
+		t->ent.origin[2] = 0.f;
+		cl_visedicts[cl_numvisedicts++] = &t->ent;
+	}
+}
+
+qboolean FPA_IsLevel (const char *modelname)
+{
+	return modelname && !strcmp (modelname, "maps/" FPA_LEVEL_MAP ".bsp");
+}
+
+void FPA_AddThings (void)
+{
+	static double last;
+	float dt = (float) CLAMP (0.0, cl.time - last, 0.1);
+	last = cl.time;
+	if (fpa_sock == INVALID_SOCKET || cls.signon != SIGNONS || !cl.worldmodel || !FPA_IsLevel (cl.worldmodel->name)
+		|| fpa_builtserial != fpa_level.serial)
+		return;
+	FPA_DrawList (fpa_monsters, dt);
+	FPA_DrawList (fpa_objects, dt);
+}
+
+/*
+=============
+Replies
+=============
+*/
+static void FPA_Sky (const char *s)
+{
+	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
+	double	turn;
+	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon, &weather, &was,
+		&blend, &flash, &light, &strength, &wasstrength, &sight) != 12)
+		return;
+	// the engine's clock runs at the server's pace; it is set again only when
+	// it has drifted (the time comes in thousandths of a day, 100 game turns)
+	turn = day * FPA_DAY_TURNS + time * (FPA_DAY_TURNS / 1000.0);
+	if (fabs (turn - fpa_turn.value) > 300.0)
+	{
+		Con_DPrintf ("FPA: clock set to turn %.0f (was %.0f)\n", turn, fpa_turn.value);
+		Cvar_SetValueQuick (&fpa_turn, (float) turn);
+	}
+	if (fpa_weather.value != weather)
+		Cvar_SetValueQuick (&fpa_weather, weather);
+	if (fpa_strength.value != strength)
+		Cvar_SetValueQuick (&fpa_strength, strength);
+}
+
+// the text of a message line, past its style or code
+static void FPA_Message (const char *line)
+{
+	const char *text = NULL;
+	if (!strncmp (line, "msg ", 4))
+		text = line + 4;
+	else if (!strncmp (line, "msgx S ", 7))
+		text = strchr (line + 7, ' ');	// past "<code>|<#rrggbb>|<ending>"
+	else if (!strncmp (line, "msgx ", 5) && strlen (line) > 7)
+		text = line + 7;
+	else if (!strncmp (line, "cmsg ", 5) && strlen (line) > 7)
+		text = line + 7;
+	if (text)
+	{
+		while (*text == ' ')
+			text++;
+		Con_Printf ("%s\n", text);
+	}
+}
+
+static void FPA_ClearThings (void)
+{
+	memset (fpa_monsters, 0, sizeof (fpa_monsters));
+	memset (fpa_objects, 0, sizeof (fpa_objects));
+}
+
+// takes in a reply; true if it held a new level
+static qboolean FPA_Apply (const char *reply)
+{
+	char		line[4096];
+	const char	*p = reply, *end;
+	int			section = 0, row = 0, a, b, c;
+	char		ch;
+	qboolean	newlevel = false;
+
+	while (*p)
+	{
+		end = strchr (p, '\n');
+		if (!end)
+			end = p + strlen (p);
+		a = (int) q_min ((size_t) (end - p), sizeof (line) - 1);
+		memcpy (line, p, a);
+		line[a] = 0;
+		if (a && line[a - 1] == '\r')
+			line[a - 1] = 0;
+		p = *end ? end + 1 : end;
+
+		// the rows of a new level's terrain and glow
+		if (section)
+		{
+			for (a = 0; a < fpa_level.w && line[a]; a++)
+				if (section == 1)
+					fpa_level.terrain[row * fpa_level.w + a] = line[a];
+				else
+					fpa_level.glow[row * fpa_level.w + a] = line[a] == '1';
+			if (++row >= fpa_level.h)
+				section = 0;
+			continue;
+		}
+
+		if (!strcmp (line, "FPA-LEVEL 2"))
+		{
+			newlevel = true;
+			fpa_level.serial++;
+			memset (fpa_level.terrain, 'P', sizeof (fpa_level.terrain));
+			memset (fpa_level.glow, 0, sizeof (fpa_level.glow));
+			FPA_ClearThings ();
+		}
+		else if (sscanf (line, "size %d %d", &a, &b) == 2)
+		{
+			fpa_level.w = CLAMP (1, a, FPA_MAX_W);
+			fpa_level.h = CLAMP (1, b, FPA_MAX_H);
+		}
+		else if (sscanf (line, "depth %d", &a) == 1)
+			fpa_level.depth = a;
+		else if (sscanf (line, "player %d %d", &a, &b) == 2)
+		{
+			fpa_level.px = a;
+			fpa_level.py = b;
+		}
+		else if (!strcmp (line, "terrain"))
+			section = 1, row = 0;
+		else if (!strcmp (line, "glow"))
+			section = 2, row = 0;
+		else if (sscanf (line, "square %d %d %c", &a, &b, &ch) == 3)
+		{
+			if (a >= 0 && b >= 0 && a < fpa_level.w && b < fpa_level.h)
+			{
+				fpa_level.terrain[b * fpa_level.w + a] = ch;
+				fpa_piecesdirty = true;
+			}
+		}
+		else if (!strncmp (line, "monster ", 8) || !strncmp (line, "object ", 7) || !strncmp (line, "body ", 5)
+			|| !strncmp (line, "gone ", 5))
+			FPA_ThingLine (line);
+		else if (!strncmp (line, "sky ", 4))
+			FPA_Sky (line);
+		else if (sscanf (line, "lightrad %d", &a) == 1)
+			Cvar_SetValueQuick (&fpa_carried_light, a);
+		else if (sscanf (line, "speed %d", &a) == 1)
+			fpa_speed = a;
+		else if (sscanf (line, "held %d", &a) == 1)
+			fpa_held = a;
+		else if (sscanf (line, "moved %d %d", &a, &b) == 2)
+		{
+			fpa_moved = true;
+			fpa_movedx = a;
+			fpa_movedy = b;
+		}
+		else if (sscanf (line, "push %d %d %d", &a, &b, &c) == 3 && (a || b))
+		{
+			// squares east and south; the map's y runs north
+			float len = sqrt ((float) (a * a + b * b));
+			fpa_push[0] += a / len * c;
+			fpa_push[1] -= b / len * c;
+		}
+		else if (!strncmp (line, "tomb ", 5))
+		{
+			fpa_dead = true;
+			fpa_deadtime = realtime;
+		}
+		else if (!strncmp (line, "error ", 6))
+			Con_Printf ("FPA: server error: %s\n", line + 6);
+		else
+			FPA_Message (line);
+	}
+	return newlevel;
+}
+
+static void FPA_LoadLevel (void)
+{
+	fpa_tickacc = 0;
+	fpa_moved = false;
+	VectorCopy (vec3_origin, fpa_push);
+	fpa_piecesdirty = true;
+	// "map", not "changelevel": the level is no file, and changelevel to the same
+	// name loads the autosave (host_cmd.c Host_Changelevel_f)
+	Cbuf_InsertText ("map " FPA_LEVEL_MAP "\n");
+}
+
+// a request and its reply taken in; a new level is loaded. False if the server is gone.
+static qboolean FPA_Ask (const char *request)
+{
+	const char *reply = FPA_Request (request);
+	if (!reply)
+	{
+		Host_Error ("FPA: the Angband server has gone (it did not answer \"%s\")", request);
+		return false;
+	}
+	if (FPA_Apply (reply))
+		FPA_LoadLevel ();
+	return true;
+}
+
+/*
+=============
+The game running
+=============
+*/
+static qboolean FPA_Ready (void)
+{
+	return fpa_sock != INVALID_SOCKET && fpa_level.serial && fpa_builtserial == fpa_level.serial
+		&& sv.active && sv.state == ss_active && !strcmp (sv.name, FPA_LEVEL_MAP)
+		&& svs.clients[0].active && svs.clients[0].spawned && svs.clients[0].edict;
+}
+
+float FPA_MoveScale (void)
+{
+	if (!FPA_Ready ())
+		return 1.f;
+	return fpa_held ? 0.f : fpa_speed / 100.f;
+}
+
+static void FPA_PlayerSquare (edict_t *ent, int *x, int *y)
+{
+	*x = CLAMP (0, (int) floor (ent->v.origin[0] / FPA_SQUARE), fpa_level.w - 1);
+	*y = CLAMP (0, fpa_level.h - 1 - (int) floor (ent->v.origin[1] / FPA_SQUARE), fpa_level.h - 1);
+}
+
+// show the doors closed and the blocks standing, hide the rest (server VM)
+static void FPA_SyncPieces (void)
+{
+	int		i, kind, square;
+	edict_t	*ent;
+	for (i = 1; i < qcvm->num_edicts; i++)
+	{
+		qboolean show, shown;
+		ent = EDICT_NUM (i);
+		if (ent->free || strcmp (PR_GetString (ent->v.classname), "fpa_piece"))
+			continue;
+		square = FPA_PieceSquare (atoi (PR_GetString (ent->v.netname) + 1), &kind);
+		if (square < 0)
+			continue;
+		show = kind == FPA_PIECE_PANEL ? fpa_level.terrain[square] == '+'
+			: fpa_level.terrain[square] == 's' || fpa_level.terrain[square] == ':';
+		shown = ent->v.modelindex != 0;
+		if (show == shown)
+			continue;
+		if (show)
+		{
+			ent->v.model = ent->v.netname;
+			ent->v.modelindex = SV_ModelIndex (PR_GetString (ent->v.netname));
+			ent->v.solid = SOLID_BSP;
+		}
+		else
+		{
+			ent->v.model = 0;
+			ent->v.modelindex = 0;
+			ent->v.solid = SOLID_NOT;
+		}
+		SV_LinkEdict (ent, false);
+	}
+}
+
+void FPA_ServerFrame (void)
+{
+	edict_t		*ent;
+	const char	*reply;
+	char		req[128];
+	int			x, y, n, fx, fy, yaw;
+
+	if (fpa_sock == INVALID_SOCKET)
+		return;
+	if (fpa_dead)
+	{
+		// the tombstone's moment, then a new character in the town
+		if (realtime - fpa_deadtime > 8.0)
+		{
+			fpa_dead = false;
+			FPA_Ask ("NEWGAME");
+		}
+		return;
+	}
+	if (!FPA_Ready ())
+	{
+		fpa_tickacc = 0;
+		return;
+	}
+	ent = svs.clients[0].edict;
+
+	if (fpa_piecesdirty)
+	{
+		fpa_piecesdirty = false;
+		FPA_SyncPieces ();
+	}
+	if (fpa_moved)
+	{
+		float c[2];
+		fpa_moved = false;
+		FPA_SquareCentre (fpa_movedx, fpa_movedy, c);
+		ent->v.origin[0] = c[0];
+		ent->v.origin[1] = c[1];
+		if (fpa_gotoyaw >= 0)
+		{
+			ent->v.origin[2] = 24;
+			VectorCopy (vec3_origin, ent->v.velocity);
+			ent->v.angles[0] = ent->v.angles[2] = 0;
+			ent->v.angles[1] = fpa_gotoyaw;
+			ent->v.fixangle = 1;
+			fpa_gotoyaw = -1;
+		}
+		SV_LinkEdict (ent, false);
+	}
+	if (fpa_push[0] || fpa_push[1])
+	{
+		ent->v.velocity[0] += fpa_push[0];
+		ent->v.velocity[1] += fpa_push[1];
+		VectorCopy (vec3_origin, fpa_push);
+	}
+
+	fpa_tickacc += host_frametime;
+	n = (int) (fpa_tickacc * FPA_TICRATE);
+	if (n < 1)
+		return;
+	if (n > FPA_TICRATE / 2)
+	{
+		n = FPA_TICRATE / 2;	// a long stall is not made up
+		fpa_tickacc = 0;
+	}
+	else
+		fpa_tickacc -= (double) n / FPA_TICRATE;
+
+	FPA_PlayerSquare (ent, &x, &y);
+	fx = (int) floor (ent->v.origin[0]);
+	fy = fpa_level.h * FPA_SQUARE - 1 - (int) floor (ent->v.origin[1]);
+	yaw = ((int) floor (ent->v.angles[1] + 360.5)) % 360;
+	if (yaw < 0)
+		yaw += 360;
+	q_snprintf (req, sizeof (req), "TICK %d %d %d %d %d %d 0", x, y, n, fx, fy, yaw);
+	reply = FPA_Request (req);
+	if (!reply)
+	{
+		Host_Error ("FPA: the Angband server has gone");
+		return;
+	}
+	if (FPA_Apply (reply))
+		FPA_LoadLevel ();
+}
+
+/*
+=============
+Commands
+=============
+*/
+static void FPA_Connect_f (void)
+{
+	int tries;
+	for (tries = 0; tries < 50 && !FPA_Connect (); tries++)
+		Sys_Sleep (200);	// the server may still be starting
+	if (fpa_sock == INVALID_SOCKET)
+	{
+		Con_Printf ("FPA: no Angband server on 127.0.0.1:%d\n", FPA_PORT);
+		return;
+	}
+	Cvar_SetValueQuick (&fpa_timespeed, 1);
+	fpa_dead = false;
+	FPA_Ask ("NEWGAME");
+}
+
+static void FPA_Ask_f (void)
+{
+	if (fpa_sock == INVALID_SOCKET)
+	{
+		Con_Printf ("FPA: not connected (fpa_connect)\n");
+		return;
+	}
+	FPA_Ask (Cmd_Args ());
+}
+
+// testing aid: fpa_goto <x> <y> [yaw]: stand on Angband's square x,y (its
+// own coordinates, as the server's gyms give them) facing yaw (0 east, 90 north)
+static void FPA_Goto_f (void)
+{
+	if (Cmd_Argc () < 3)
+	{
+		Con_Printf ("fpa_goto <x> <y> [yaw]\n");
+		return;
+	}
+	fpa_moved = true;
+	fpa_movedx = atoi (Cmd_Argv (1));
+	fpa_movedy = atoi (Cmd_Argv (2));
+	fpa_gotoyaw = Cmd_Argc () > 3 ? (float) atof (Cmd_Argv (3)) : 0.f;
+}
+
+static qboolean FPA_IsDoor (char c)
+{
+	return c == '+' || c == '\'' || c == 'b';
+}
+
+static qboolean FPA_IsWall (int x, int y)
+{
+	char c;
+	if (x < 0 || y < 0 || x >= fpa_level.w || y >= fpa_level.h)
+		return true;
+	c = fpa_level.terrain[y * fpa_level.w + x];
+	return c == '#' || c == 'P' || c == 'm' || c == 'q' || c == 'M' || c == 'Q' || (c >= '1' && c <= '8');
+}
+
+/*
+Open or close the door on square x,y, the player counted as standing on
+px,py. Angband refuses to close a door on someone in it (cmd-cave.c
+do_cmd_close_aux); here the panel stands across the middle of its square, so
+closing is refused while the player's body is where the panel would be.
+*/
+static void FPA_DoorRequest (edict_t *ent, int px, int py, int x, int y)
+{
+	char		req[64];
+	qboolean	closing = fpa_level.terrain[y * fpa_level.w + x] != '+';
+	if (closing && x == (int) floor (ent->v.origin[0] / FPA_SQUARE)
+		&& y == fpa_level.h - 1 - (int) floor (ent->v.origin[1] / FPA_SQUARE))
+	{
+		float c[2];
+		int axis = FPA_IsWall (x - 1, y) && FPA_IsWall (x + 1, y) ? 1 : 0;	// the panel's thin axis
+		FPA_SquareCentre (x, y, c);
+		if (fabs (ent->v.origin[axis] - c[axis]) < 8 + 16)
+		{
+			Con_Printf ("You're standing in that doorway.\n");
+			return;
+		}
+	}
+	q_snprintf (req, sizeof (req), "%s %d %d %d %d", closing ? "CLOSE" : "OPEN", px, py, x, y);
+	FPA_Ask (req);
+}
+
+static void FPA_Use_f (void)
+{
+	edict_t	*ent;
+	int		px, py, dist;
+	char	c, req[64];
+
+	if (!FPA_Ready ())
+		return;
+	ent = svs.clients[0].edict;
+	FPA_PlayerSquare (ent, &px, &py);
+	c = fpa_level.terrain[py * fpa_level.w + px];
+
+	// stairs: Angband's own command from this square makes the next level
+	if (c == '<' || c == '>')
+	{
+		q_snprintf (req, sizeof (req), "%s %d %d", c == '>' ? "GO_DOWN" : "GO_UP", px, py);
+		FPA_Ask (req);
+		return;
+	}
+
+	// in a doorway: the player counts as on the side they are nearer
+	if (FPA_IsDoor (c))
+	{
+		float centre[2];
+		qboolean ns = FPA_IsWall (px - 1, py) && FPA_IsWall (px + 1, py);	// the passage runs north-south
+		FPA_SquareCentre (px, py, centre);
+		if (ns)
+			FPA_DoorRequest (ent, px, ent->v.origin[1] >= centre[1] ? py - 1 : py + 1, px, py);
+		else
+			FPA_DoorRequest (ent, ent->v.origin[0] >= centre[0] ? px + 1 : px - 1, py, px, py);
+		return;
+	}
+
+	// else along the view, to a door on one of the eight squares round the player
+	for (dist = 8; dist <= 2 * FPA_SQUARE; dist += 8)
+	{
+		float a = DEG2RAD (ent->v.angles[1]);
+		int x = (int) floor ((ent->v.origin[0] + cos (a) * dist) / FPA_SQUARE);
+		int y = fpa_level.h - 1 - (int) floor ((ent->v.origin[1] + sin (a) * dist) / FPA_SQUARE);
+		if (x == px && y == py)
+			continue;
+		if (abs (x - px) > 1 || abs (y - py) > 1 || FPA_IsWall (x, y))
+			return;
+		if (FPA_IsDoor (fpa_level.terrain[y * fpa_level.w + x]))
+		{
+			FPA_DoorRequest (ent, px, py, x, y);
+			return;
+		}
+	}
+}
+
+void FPA_Init (void)
+{
+	Cmd_AddCommand ("fpa_connect", FPA_Connect_f);
+	Cmd_AddCommand ("fpa_use", FPA_Use_f);
+	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
+	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
+}

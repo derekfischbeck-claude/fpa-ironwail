@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // on the same machine.
 
 #include "quakedef.h"
+#include "fpa.h"
 static qmodel_t*	loadmodel;
 static char	loadname[32];	// for hunk tags
 
@@ -356,6 +357,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 {
 	byte	*buf;
 	int		mod_type;
+	int		fpasize; // fpa
 
 	if (!mod->needload)
 	{
@@ -379,7 +381,9 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 //
 // load the file
 //
-	buf = COM_LoadMallocFile (mod->name, &mod->path_id);
+	buf = FPA_MakeModel (mod->name, &fpasize); // fpa: Angband's level and letters, made in memory
+	if (!buf)
+		buf = COM_LoadMallocFile (mod->name, &mod->path_id);
 	if (!buf)
 	{
 		if (crash)

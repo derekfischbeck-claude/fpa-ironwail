@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_light.c
 
 #include "quakedef.h"
+#include "fpa.h"
 
 extern cvar_t r_flatlightstyles; //johnfitz
 extern cvar_t r_lerplightstyles;
@@ -139,9 +140,10 @@ generated levels the server's grid will fill it instead. fpa_light_trace 0 turns
 tracing off, for comparison.
 =============
 */
-#define FPA_GRID_CELL	8
+static int fpa_gridcell = 8;	// units a cell: 8, or 32 in Angband's levels, whose walls are whole squares (fpa_level.c)
+#define FPA_GRID_CELL	fpa_gridcell
 #define FPA_PLAIN_COLOR	77		// a solid cell with no surface on it: dull grey
-#define FPA_GRID_MAX	512
+#define FPA_GRID_MAX	1024		// an Angband level, 200 squares of 128 units, is 800 cells of 32
 #define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
@@ -443,7 +445,8 @@ shader refreshes a share of them every frame by tracing rays through the grid
 and lighting where they land with every light nearby (FPA_UpdateProbes).
 =============
 */
-#define FPA_PROBE_SPACING	32
+static int fpa_probespacing = 32;	// units, or one probe a square in Angband's levels
+#define FPA_PROBE_SPACING	fpa_probespacing
 #define FPA_PROBES_PER_FRAME	4096
 #define FPA_PROBE_MAX		340		// x6 texels must fit the card's 2048 limit
 
@@ -553,6 +556,8 @@ void FPA_BuildLightGrid (void)
 	fpa_gridsize[0] = fpa_gridsize[1] = fpa_gridsize[2] = 0;
 	if (!cl.worldmodel)
 		return;
+	fpa_gridcell = FPA_IsLevel (cl.worldmodel->name) ? 32 : 8;
+	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
 	for (i = 0; i < 3; i++)
 	{
 		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
@@ -943,7 +948,6 @@ moon of 7 days.
 #define FPA_DAY_TURNS		100000.0
 #define FPA_GAME_TURN		0.06		// seconds (0.6 s an Angband turn of 10 game turns)
 #define FPA_WEATHER_KINDS	6
-#define FPA_SQUARE			128.f		// units a square
 #define FPA_WEATHER_CHANGE	3000.0		// game turns a change takes (the server's weather-blend)
 
 cvar_t	fpa_sky = {"fpa_sky", "1", CVAR_NONE};				// 0: the map's own sky and baked light

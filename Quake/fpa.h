@@ -1,0 +1,47 @@
+/*
+fpa.h: First-Person Angband. The engine talks to the Angband server
+(fpa-server, a separate program) over a local socket: Angband decides the
+rules, the engine moves, aims, animates and draws (DESIGN.md, "Connecting the
+fork to the server").
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+
+#ifndef FPA_H
+#define FPA_H
+
+#define FPA_SQUARE		128		// map units a square (DESIGN.md Tuning 2)
+#define FPA_HEIGHT		128		// floor to ceiling, as UZDoom's builder (WALL_H)
+#define FPA_MAX_W		256
+#define FPA_MAX_H		128
+#define FPA_LEVEL_MAP	"fpa"	// the map name Angband's levels load under
+
+// the level the server sent last (fpa_link.c)
+typedef struct
+{
+	int		serial;			// counts levels; 0 before the first
+	int		w, h, depth;
+	int		px, py;			// the player's square
+	char	terrain[FPA_MAX_W * FPA_MAX_H];	// row by row from the north, Angband's y
+	byte	glow[FPA_MAX_W * FPA_MAX_H];
+} fpalevel_t;
+
+extern fpalevel_t	fpa_level;
+
+// fpa_link.c
+void		FPA_Init (void);
+void		FPA_ServerFrame (void);		// host.c, after the world moves
+void		FPA_AddThings (void);		// cl_main.c, the monsters' and objects' letters
+float		FPA_MoveScale (void);		// sv_user.c: Angband's walking speed, 0 while held
+qboolean	FPA_IsLevel (const char *modelname);	// a map built from Angband's level
+
+// fpa_level.c
+byte		*FPA_MakeModel (const char *name, int *size);	// gl_model.c: a model made in memory, or NULL
+int			FPA_PieceSquare (int submodel, int *kind);	// the square a door or block piece sits on
+#define FPA_PIECE_PANEL	0		// a door's panel, shown while the door is closed
+#define FPA_PIECE_BLOCK	1		// a secret door's stone or rubble, a whole square
+
+#endif
