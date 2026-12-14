@@ -10,6 +10,13 @@ decides the rules; the engine moves, aims, animates and draws.
   fpa_ask <line>    testing aid: send any request (GYM, JUMP, TUNE, WAKE ...)
   fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
   fpa_checklevel    testing aid: the built map against the level, square by square
+  fpa_testswing     testing aid: swing once, as if the attack button were pressed
+
+Melee (DESIGN.md roadmap 9b/9c, "Connecting the fork to the server" step 2):
+the attack button with a full ring (Angband's energy) swings; at the strike
+the nearest seen monster within reach and a few degrees of the crosshair is
+attacked through Angband (ATTACK), clean if the crosshair is on its body, an
+edge swing if only near it; nothing there is a swing at air (SWING).
 
 Every 1/35 s of game time (UZDoom's tic, as the server counts) the player's
 square, exact position and facing go to the server as TICK; Angband runs its
@@ -53,6 +60,17 @@ static vec3_t		fpa_push;			// a blow's push still to give, units a second
 static qboolean		fpa_piecesdirty;	// a door or block's square changed
 static qboolean		fpa_dead;
 static double		fpa_deadtime;
+
+#define FPA_REACH			160		// units centre to centre: 1 1/4 squares (DESIGN.md 9b)
+#define FPA_SLACK			8		// degrees either side of the crosshair
+#define FPA_BODY_RADIUS		32		// a monster's body, units (UZDoom's FPA_Monster radius)
+static int			fpa_energy = 100;	// the player's energy, 0-100 of a turn: the ring
+static int			fpa_swingms = 360, fpa_strikems = 120;	// the server's "swing" line
+static char			fpa_wielded[64];	// the weapon in hand, "none" after dropping it
+static qboolean		fpa_swinging, fpa_struck;
+static double		fpa_swingt;			// seconds into the swing
+static qboolean		fpa_testswing;		// testing aid: swing once
+static const char	fpa_swordmodel[] = "progs/v_longsword.mdl";	// precached by our QuakeC
 
 typedef struct
 {
@@ -439,6 +457,15 @@ static qboolean FPA_Apply (const char *reply)
 			fpa_speed = a;
 		else if (sscanf (line, "held %d", &a) == 1)
 			fpa_held = a;
+		else if (sscanf (line, "energy %d", &a) == 1)
+			fpa_energy = CLAMP (0, a, 100);
+		else if (sscanf (line, "swing %d %d", &a, &b) == 2)
+		{
+			fpa_swingms = q_max (a, 30);
+			fpa_strikems = CLAMP (1, b, fpa_swingms - 1);
+		}
+		else if (!strncmp (line, "wield ", 6))
+			q_strlcpy (fpa_wielded, line + 6, sizeof (fpa_wielded));
 		else if (sscanf (line, "moved %d %d", &a, &b) == 2)
 		{
 			fpa_moved = true;
@@ -550,6 +577,111 @@ static void FPA_SyncPieces (void)
 	}
 }
 
+/*
+=============
+Melee
+=============
+*/
+// the nearest seen monster within reach whose body the crosshair, give or take
+// FPA_SLACK degrees, falls on; then Angband's attack, or a swing at air
+static void FPA_Strike (edict_t *ent)
+{
+	int			i, x, y, best = -1;
+	float		bestdist = FPA_REACH, yaw = ent->v.angles[1];
+	qboolean	clean = false;
+	char		req[128];
+	fpathing_t	*t;
+
+	for (i = 0, t = fpa_monsters; i < FPA_MAX_THINGS; i++, t++)
+	{
+		float dx, dy, dist, width, off;
+		if (!t->used || !t->seen || !t->placed)
+			continue;
+		dx = t->pos[0] - ent->v.origin[0];
+		dy = t->pos[1] - ent->v.origin[1];
+		dist = sqrt (dx * dx + dy * dy);
+		if (dist > bestdist)
+			continue;
+		width = dist > FPA_BODY_RADIUS ? RAD2DEG (atan (FPA_BODY_RADIUS / dist)) : 90.f;
+		off = fabs (AngleDifference ((float) RAD2DEG (atan2 (dy, dx)), yaw));
+		if (off > FPA_SLACK + width)
+			continue;
+		best = i;
+		bestdist = dist;
+		clean = off <= width;	// on its body: clean; only near it: an edge swing (9c)
+	}
+	FPA_PlayerSquare (ent, &x, &y);
+	if (best >= 0)
+		q_snprintf (req, sizeof (req), "ATTACK %d %d %d %d", x, y, fpa_monsters[best].id, clean ? 1 : 0);
+	else
+		q_snprintf (req, sizeof (req), "SWING %d %d", x, y);
+	FPA_Ask (req);
+	if (developer.value)
+		Con_Printf ("FPA: struck %s; energy now %d\n", best < 0 ? "at air" : clean ? "clean" : "edge", fpa_energy);
+}
+
+// every server frame: start a swing on the attack button with a full ring,
+// strike at the server's strike time; held, a swing stops where it is
+static void FPA_SwingFrame (edict_t *ent)
+{
+	if (fpa_held)
+		return;
+	if (fpa_swinging)
+	{
+		fpa_swingt += host_frametime;
+		if (!fpa_struck && fpa_swingt * 1000.0 >= fpa_strikems)
+		{
+			fpa_struck = true;
+			FPA_Strike (ent);
+		}
+		if (fpa_swingt * 1000.0 >= fpa_swingms)
+			fpa_swinging = false;
+		return;
+	}
+	if ((!ent->v.button0 && !fpa_testswing) || fpa_energy < 100)
+		return;
+	fpa_testswing = false;
+	fpa_swinging = true;
+	fpa_struck = false;
+	fpa_swingt = 0;
+}
+
+// the swing's progress for the weapon in view: -1 at rest, else 0-1, and
+// where in it the strike falls
+float FPA_SwingFraction (float *strike)
+{
+	if (strike)
+		*strike = (float) fpa_strikems / fpa_swingms;
+	return fpa_swinging ? (float) CLAMP (0.0, fpa_swingt * 1000.0 / fpa_swingms, 1.0) : -1.f;
+}
+
+// the ring round the crosshair: two arcs rise together up both sides from the
+// bottom and meet at the top when the energy is full (user, 2026-12-14);
+// radius 1.5% of the screen's height, lines 1/360 of it
+void FPA_DrawRing (void)
+{
+	static const float empty[3] = {60 / 255.f, 60 / 255.f, 60 / 255.f};
+	static const float filling[3] = {200 / 255.f, 200 / 255.f, 200 / 255.f};
+	static const float full[3] = {240 / 255.f, 220 / 255.f, 150 / 255.f};
+	static const float dot[3] = {240 / 255.f, 240 / 255.f, 240 / 255.f};
+	float	s = CLAMP (1.0f, scr_crosshairscale.value, 10.0f);
+	float	r = 0.015f * vid.guiheight / s, th = q_max (2.f, vid.guiheight / 360.f) / s;
+	float	lit = fpa_energy / 100.f;
+	int		i, n;
+
+	if (!FPA_Ready () || fpa_dead || cl.intermission)
+		return;
+	n = (int) ceil (M_PI * r / (th * 0.25f));	// steps up one side
+	for (i = 0; i <= n; i++)
+	{
+		float a = (float) M_PI * i / n, x = r * sin (a), y = r * cos (a);	// a = 0 at the bottom
+		const float *c = a <= lit * M_PI + 1e-4f ? (fpa_energy >= 100 ? full : filling) : empty;
+		Draw_FillEx (-x - th / 2, y - th / 2, th, th, c, 1.f);
+		Draw_FillEx (x - th / 2, y - th / 2, th, th, c, 1.f);
+	}
+	Draw_FillEx (-th / 2, -th / 2, th, th, dot, 1.f);	// the dot in the middle
+}
+
 void FPA_ServerFrame (void)
 {
 	edict_t		*ent;
@@ -605,6 +737,12 @@ void FPA_ServerFrame (void)
 		ent->v.velocity[1] += fpa_push[1];
 		VectorCopy (vec3_origin, fpa_push);
 	}
+	// the weapon in view: the Long Sword's model while anything is wielded
+	// (one model for now), none with empty hands
+	ent->v.weaponmodel = fpa_wielded[0] && strcmp (fpa_wielded, "none") ? PR_SetEngineString (fpa_swordmodel) : 0;
+	FPA_SwingFrame (ent);
+	if (!FPA_Ready ())
+		return;		// the strike brought a new level
 
 	fpa_tickacc += host_frametime;
 	n = (int) (fpa_tickacc * FPA_TICRATE);
@@ -732,6 +870,15 @@ static void FPA_Use_f (void)
 	FPA_PlayerSquare (ent, &px, &py);
 	c = fpa_level.terrain[py * fpa_level.w + px];
 
+	// your dropped weapon on your square: pick it up and wield it (9c)
+	if (!strcmp (fpa_wielded, "none") && !fpa_swinging)
+	{
+		q_snprintf (req, sizeof (req), "WIELD %d %d", px, py);
+		FPA_Ask (req);
+		if (strcmp (fpa_wielded, "none"))
+			return;
+	}
+
 	// stairs: Angband's own command from this square makes the next level
 	if (c == '<' || c == '>')
 	{
@@ -771,6 +918,11 @@ static void FPA_Use_f (void)
 	}
 }
 
+static void FPA_TestSwing_f (void)
+{
+	fpa_testswing = true;
+}
+
 void FPA_Init (void)
 {
 	Cmd_AddCommand ("fpa_connect", FPA_Connect_f);
@@ -778,4 +930,5 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
+	Cmd_AddCommand ("fpa_testswing", FPA_TestSwing_f);
 }

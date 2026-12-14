@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
+#include "fpa.h"
 #include "steam.h"
 #include <time.h>
 
@@ -1192,6 +1193,11 @@ SCR_DrawCrosshair -- johnfitz
 */
 static void SCR_DrawCrosshair (void)
 {
+	if (!cl.intermission && !CL_InCutscene () && scr_viewsize.value < 130) // fpa: the energy ring and its dot, whatever the crosshair setting
+	{
+		GL_SetCanvas (CANVAS_CROSSHAIR);
+		FPA_DrawRing ();
+	}
 	if (cl.intermission || CL_InCutscene () || !crosshair.value || scr_viewsize.value >= 130)
 		return;
 

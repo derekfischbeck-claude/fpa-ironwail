@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //r_alias.c -- alias model rendering
 
 #include "quakedef.h"
+#include "fpa.h"
 
 extern cvar_t gl_overbright_models, gl_fullbrights, r_lerpmodels, r_lerpmove; //johnfitz
 extern cvar_t scr_fov, cl_gun_fovscale, cl_gun_x, cl_gun_y, cl_gun_z;
@@ -147,6 +148,26 @@ void R_SetupAliasFrame (entity_t *e, aliashdr_t *paliashdr, lerpdata_t *lerpdata
 		lerpdata->blend = 1;
 		lerpdata->pose1 = posenum;
 		lerpdata->pose2 = posenum;
+	}
+
+	// fpa: the weapon in view follows the swing's own clock, not the frame
+	// lerp, so the cut lands at the strike. Its frames: 0 rest, 1..n the
+	// swing, with the model's strike at a third (game/tools/longsword_blend.py)
+	if (e == &cl.viewent && paliashdr->numframes > 1)
+	{
+		float strike, f = FPA_SwingFraction (&strike);
+		if (f >= 0.f)
+		{
+			float m = f < strike ? f / strike / 3.f : 1.f / 3.f + (f - strike) / (1.f - strike) * 2.f / 3.f;
+			float p = m * (paliashdr->numframes - 1);
+			int a = q_min ((int) p, paliashdr->numframes - 1);
+			int b = q_min (a + 1, paliashdr->numframes - 1);
+			lerpdata->pose1 = paliashdr->frames[a].firstpose;
+			lerpdata->pose2 = paliashdr->frames[b].firstpose;
+			lerpdata->blend = p - a;
+			e->previouspose = e->currentpose = lerpdata->pose2;
+			e->lerpstart = 0;
+		}
 	}
 }
 
