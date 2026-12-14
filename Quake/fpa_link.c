@@ -9,6 +9,7 @@ decides the rules; the engine moves, aims, animates and draws.
   fpa_use           Interact (E): take the stairs, open or close a door
   fpa_ask <line>    testing aid: send any request (GYM, JUMP, TUNE, WAKE ...)
   fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
+  fpa_checklevel    testing aid: the built map against the level, square by square
 
 Every 1/35 s of game time (UZDoom's tic, as the server counts) the player's
 square, exact position and facing go to the server as TICK; Angband runs its
@@ -776,4 +777,5 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
+	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
 }

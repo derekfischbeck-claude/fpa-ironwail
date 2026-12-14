@@ -832,6 +832,69 @@ static byte *BuildGlyph (const char *name, int *size)
 	return buf;
 }
 
+/*
+=============
+FPA_CheckLevel_f: testing aid. The built map against the level the server
+sent, square by square: solid where Angband has rock and open elsewhere, in
+the drawn hull (hull 0) and the clip hulls (1 the player, 2 the large), a
+clip hull's wall grown by its half width, and the town's sky above.
+=============
+*/
+int SV_HullPointContents (hull_t *hull, int num, vec3_t p);	// world.c
+
+static int CheckPoint (int hull, float x, float y, float z, qboolean solid, int ix, int iy, const char *what)
+{
+	static int shown;
+	vec3_t p;
+	int c;
+	p[0] = x; p[1] = y; p[2] = z;
+	c = SV_HullPointContents (&sv.worldmodel->hulls[hull], sv.worldmodel->hulls[hull].firstclipnode, p);
+	if ((c == CONTENTS_SOLID) == solid)
+		return 0;
+	if (shown++ < 10)
+		Con_Printf ("  square %d,%d '%c': hull %d %s is %s\n", ix, fpa_level.h - 1 - iy,
+			Square (ix, iy), hull, what, solid ? "open" : "solid");
+	return 1;
+}
+
+void FPA_CheckLevel_f (void)
+{
+	static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+	int ix, iy, d, hull, bad = 0, n = 0;
+	if (!sv.active || !sv.worldmodel || !FPA_IsLevel (sv.worldmodel->name) || fpa_builtserial != fpa_level.serial)
+	{
+		Con_Printf ("fpa_checklevel: no Angband level loaded\n");
+		return;
+	}
+	for (iy = 0; iy < fpa_level.h; iy++)
+		for (ix = 0; ix < fpa_level.w; ix++)
+		{
+			float cx = (ix + 0.5f) * FPA_SQUARE, cy = (iy + 0.5f) * FPA_SQUARE;
+			qboolean wall = Solid (ix, iy);
+			n++;
+			bad += CheckPoint (0, cx, cy, FPA_HEIGHT / 2, wall, ix, iy, "centre");
+			for (hull = 1; hull <= 2; hull++)
+				bad += CheckPoint (hull, cx, cy, 24, wall, ix, iy, "centre");
+			if (wall)
+				continue;
+			// the town's sky, the dungeon's rock above the ceiling
+			bad += CheckPoint (0, cx, cy, FPA_HEIGHT + 32, fpa_level.depth > 0, ix, iy, "above");
+			// a clip hull keeps its half width from a wall, no more
+			for (d = 0; d < 4; d++)
+			{
+				if (!Solid (ix + dx[d], iy + dy[d]))
+					continue;
+				for (hull = 1; hull <= 2; hull++)
+				{
+					float e = hull == 1 ? 16 : 32, edge = FPA_SQUARE / 2;
+					bad += CheckPoint (hull, cx + dx[d] * (edge - e - 1), cy + dy[d] * (edge - e - 1), 24, false, ix, iy, "near wall");
+					bad += CheckPoint (hull, cx + dx[d] * (edge - e + 1), cy + dy[d] * (edge - e + 1), 24, true, ix, iy, "at wall");
+				}
+			}
+		}
+	Con_Printf ("fpa_checklevel: %d x %d, depth %d: %d squares, %d wrong\n", fpa_level.w, fpa_level.h, fpa_level.depth, n, bad);
+}
+
 byte *FPA_MakeModel (const char *name, int *size)
 {
 	if (!strcmp (name, "maps/" FPA_LEVEL_MAP ".bsp") && fpa_level.serial)

@@ -41,6 +41,7 @@ qboolean	FPA_IsLevel (const char *modelname);	// a map built from Angband's leve
 // fpa_level.c
 byte		*FPA_MakeModel (const char *name, int *size);	// gl_model.c: a model made in memory, or NULL
 int			FPA_PieceSquare (int submodel, int *kind);	// the square a door or block piece sits on
+void		FPA_CheckLevel_f (void);	// testing aid fpa_checklevel: the built map against the level
 #define FPA_PIECE_PANEL	0		// a door's panel, shown while the door is closed
 #define FPA_PIECE_BLOCK	1		// a secret door's stone or rubble, a whole square
 
