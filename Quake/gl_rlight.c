@@ -1081,6 +1081,7 @@ void FPA_SetupSky (void)
 			r_framedata.fpaclouds[1] += fpa_weathermix[i] * thick[i];
 			r_framedata.fpaclouds[2] += fpa_weathermix[i] * bright[i];
 		}
+		r_framedata.fpaclouds[3] = q_max (fpa_snowdepth.value, 0.f);	// lying snow, cm (the world shader)
 	}
 
 	// the sun and the moon (the moon later each day by its phase, full at midnight)

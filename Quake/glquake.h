@@ -447,7 +447,7 @@ typedef struct gpuframedata_s {
 	float	fpaskyzenith[4];	// fpa: the sky overhead (rgb); w = cloud drift, units
 	float	fpaskyhorizon[4];	// fpa: the sky at the horizon (rgb); w = rain, 0-1
 	float	fpaweather[4];		// fpa: snow 0-1, wind x, wind y (units a second), storm 0-1
-	float	fpaclouds[4];		// fpa: how much sky the clouds cover, how thick they are (see-through to solid), how bright, unused
+	float	fpaclouds[4];		// fpa: how much sky the clouds cover, how thick they are (see-through to solid), how bright, lying snow (cm)
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
