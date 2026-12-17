@@ -43,6 +43,7 @@ of the License, or (at your option) any later version.
 #define FPA_OBJECT_SIZE		32
 
 extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
+extern cvar_t fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice;	// gl_rlight.c
 
 fpalevel_t			fpa_level;
 extern int			fpa_builtserial;	// fpa_level.c
@@ -336,9 +337,10 @@ Replies
 static void FPA_Sky (const char *s)
 {
 	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
+	int		windfrom, wind, temp, snow, ice;
 	double	turn;
-	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon, &weather, &was,
-		&blend, &flash, &light, &strength, &wasstrength, &sight) != 12)
+	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon, &weather, &was,
+		&blend, &flash, &light, &strength, &wasstrength, &sight, &windfrom, &wind, &temp, &snow, &ice) != 17)
 		return;
 	// the engine's clock runs at the server's pace; it is set again only when
 	// it has drifted (the time comes in thousandths of a day, 100 game turns)
@@ -352,6 +354,17 @@ static void FPA_Sky (const char *s)
 		Cvar_SetValueQuick (&fpa_weather, weather);
 	if (fpa_strength.value != strength)
 		Cvar_SetValueQuick (&fpa_strength, strength);
+	// the wind, the temperature (sent in tenths of a degree), lying snow and ice
+	if (fpa_windfrom.value != windfrom)
+		Cvar_SetValueQuick (&fpa_windfrom, windfrom);
+	if (fpa_windspeed.value != wind)
+		Cvar_SetValueQuick (&fpa_windspeed, wind);
+	if (fpa_temp.value != temp / 10.f)
+		Cvar_SetValueQuick (&fpa_temp, temp / 10.f);
+	if (fpa_snowdepth.value != snow)
+		Cvar_SetValueQuick (&fpa_snowdepth, snow);
+	if (fpa_ice.value != ice)
+		Cvar_SetValueQuick (&fpa_ice, ice);
 }
 
 // the text of a message line, past its style or code

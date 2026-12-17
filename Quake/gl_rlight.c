@@ -955,6 +955,16 @@ cvar_t	fpa_turn = {"fpa_turn", "25000", CVAR_NONE};		// game turns (25000: noon 
 cvar_t	fpa_timespeed = {"fpa_timespeed", "1", CVAR_NONE};	// how fast time runs, for testing
 cvar_t	fpa_weather = {"fpa_weather", "0", CVAR_NONE};
 cvar_t	fpa_strength = {"fpa_strength", "50", CVAR_NONE};
+// the server's wind (DESIGN.md "Wind, and snow that drifts with it"): the
+// degrees it blows from (0 from the north, +y, clockwise) and how strong, 0-100
+// (-1: none sent, the engine's own by the weather); the temperature (degrees
+// C), how much snow lies and how thick the lake's ice is (cm), kept for the
+// picture
+cvar_t	fpa_windfrom = {"fpa_windfrom", "247", CVAR_NONE};
+cvar_t	fpa_windspeed = {"fpa_windspeed", "-1", CVAR_NONE};
+cvar_t	fpa_temp = {"fpa_temp", "10", CVAR_NONE};
+cvar_t	fpa_snowdepth = {"fpa_snowdepth", "0", CVAR_NONE};
+cvar_t	fpa_ice = {"fpa_ice", "0", CVAR_NONE};
 
 static double	fpa_skyclock;		// cl.time last frame
 static double	fpa_turnnow;		// game turns, with fractions
@@ -1123,7 +1133,6 @@ void FPA_SetupSky (void)
 	VectorCopy (zen, r_framedata.fpaskyzenith);
 	VectorCopy (hor, r_framedata.fpaskyhorizon);
 	fpa_drift += (float) dt * wind;
-	r_framedata.fpaskyzenith[3] = fpa_drift;
 	r_framedata.fpaskyhorizon[3] = rain;
 	r_framedata.fpamooncolor[3] = 1.f - t;	// the stars (the clouds hide them where they are)
 
@@ -1141,12 +1150,25 @@ void FPA_SetupSky (void)
 		fpa_flash = 0.f;
 	r_framedata.fpasuncolor[3] = fpa_flash;
 
-	// the wind turns slowly round
-	t = (float) (cl.time * 0.01);
+	// the wind: the server's (toward where it blows, units a second: a
+	// storm's 90 about 310, a breeze's 10 about 40), else the engine's own by
+	// the weather, turning slowly round
 	r_framedata.fpaweather[0] = snow;
-	r_framedata.fpaweather[1] = wind * cos (t + 0.6f);
-	r_framedata.fpaweather[2] = wind * sin (t + 0.6f) * 0.5f;
+	if (fpa_windspeed.value >= 0.f)
+	{
+		float a = DEG2RAD (fpa_windfrom.value), v = 4.f + 3.4f * CLAMP (0.f, fpa_windspeed.value, 100.f);
+		fpa_drift += (float) dt * (v - wind);	// the clouds drift with it too
+		r_framedata.fpaweather[1] = -v * sin (a);
+		r_framedata.fpaweather[2] = -v * cos (a);
+	}
+	else
+	{
+		t = (float) (cl.time * 0.01);
+		r_framedata.fpaweather[1] = wind * cos (t + 0.6f);
+		r_framedata.fpaweather[2] = wind * sin (t + 0.6f) * 0.5f;
+	}
 	r_framedata.fpaweather[3] = storm;
+	r_framedata.fpaskyzenith[3] = fpa_drift;
 
 	// fog, and the haze of heavy rain and snow: Quake's fog, a tenth of the way
 	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20
@@ -1204,4 +1226,9 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_timespeed);
 	Cvar_RegisterVariable (&fpa_weather);
 	Cvar_RegisterVariable (&fpa_strength);
+	Cvar_RegisterVariable (&fpa_windfrom);
+	Cvar_RegisterVariable (&fpa_windspeed);
+	Cvar_RegisterVariable (&fpa_temp);
+	Cvar_RegisterVariable (&fpa_snowdepth);
+	Cvar_RegisterVariable (&fpa_ice);
 }
