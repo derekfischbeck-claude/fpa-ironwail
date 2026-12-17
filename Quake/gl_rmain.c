@@ -1925,6 +1925,8 @@ void R_RenderScene (void)
 
 	R_DrawEntitiesOnList (false); //johnfitz -- false means this is the pass for nonalpha entities
 
+	FPA_DrawSnow (); // fpa: lying snow's drifts
+
 	R_DrawParticles (false);
 
 	Sky_DrawSky (); //johnfitz

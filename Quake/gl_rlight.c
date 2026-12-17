@@ -965,6 +965,10 @@ cvar_t	fpa_windspeed = {"fpa_windspeed", "-1", CVAR_NONE};
 cvar_t	fpa_temp = {"fpa_temp", "10", CVAR_NONE};
 cvar_t	fpa_snowdepth = {"fpa_snowdepth", "0", CVAR_NONE};
 cvar_t	fpa_ice = {"fpa_ice", "0", CVAR_NONE};
+// from where the wind that drifted the lying snow came (degrees) and how
+// strongly (0-100)
+cvar_t	fpa_driftfrom = {"fpa_driftfrom", "247", CVAR_NONE};
+cvar_t	fpa_driftstrength = {"fpa_driftstrength", "50", CVAR_NONE};
 
 static double	fpa_skyclock;		// cl.time last frame
 static double	fpa_turnnow;		// game turns, with fractions
@@ -1220,6 +1224,37 @@ void FPA_DrawWeather (void)
 	GL_EndGroup ();
 }
 
+/*
+=============
+FPA_DrawSnow
+
+The lying snow raised where it is deep enough to show, and banked into drifts
+by the wind it fell in (the shader finds the ground and the walls round each
+point in the grid): a square of quads round the eye, fixed to the world, a strip
+for each row.
+=============
+*/
+#define FPA_SNOW_QUADS	160		// a side
+#define FPA_SNOW_QUAD	8.f		// units a quad
+
+void FPA_DrawSnow (void)
+{
+	float depth = r_framedata.fpaclouds[3], a = DEG2RAD (fpa_driftfrom.value);
+
+	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow || !r_framedata.fpagridsize[3])
+		return;
+	GL_BeginGroup ("fpa snow");
+	GL_UseProgram (glprogs.fpa_snow);
+	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	if (fpa_probetexture)
+		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
+	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Uniform4fFunc (0, sin (a), cos (a), CLAMP (0.f, fpa_driftstrength.value, 100.f) / 100.f, depth);
+	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, 0.f, 0.f);
+	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 2 * (FPA_SNOW_QUADS + 1), FPA_SNOW_QUADS);
+	GL_EndGroup ();
+}
+
 void FPA_SkyInit (void)
 {
 	Cvar_RegisterVariable (&fpa_sky);
@@ -1232,4 +1267,6 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_temp);
 	Cvar_RegisterVariable (&fpa_snowdepth);
 	Cvar_RegisterVariable (&fpa_ice);
+	Cvar_RegisterVariable (&fpa_driftfrom);
+	Cvar_RegisterVariable (&fpa_driftstrength);
 }

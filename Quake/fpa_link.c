@@ -43,7 +43,7 @@ of the License, or (at your option) any later version.
 #define FPA_OBJECT_SIZE		32
 
 extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
-extern cvar_t fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice;	// gl_rlight.c
+extern cvar_t fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice, fpa_driftfrom, fpa_driftstrength;	// gl_rlight.c
 
 fpalevel_t			fpa_level;
 extern int			fpa_builtserial;	// fpa_level.c
@@ -337,10 +337,10 @@ Replies
 static void FPA_Sky (const char *s)
 {
 	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
-	int		windfrom, wind, temp, snow, ice;
+	int		windfrom, wind, temp, snow, ice, driftfrom, drift;
 	double	turn;
-	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon, &weather, &was,
-		&blend, &flash, &light, &strength, &wasstrength, &sight, &windfrom, &wind, &temp, &snow, &ice) != 17)
+	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon, &weather, &was,
+		&blend, &flash, &light, &strength, &wasstrength, &sight, &windfrom, &wind, &temp, &snow, &ice, &driftfrom, &drift) != 19)
 		return;
 	// the engine's clock runs at the server's pace; it is set again only when
 	// it has drifted (the time comes in thousandths of a day, 100 game turns)
@@ -365,6 +365,10 @@ static void FPA_Sky (const char *s)
 		Cvar_SetValueQuick (&fpa_snowdepth, snow);
 	if (fpa_ice.value != ice)
 		Cvar_SetValueQuick (&fpa_ice, ice);
+	if (fpa_driftfrom.value != driftfrom)
+		Cvar_SetValueQuick (&fpa_driftfrom, driftfrom);
+	if (fpa_driftstrength.value != drift)
+		Cvar_SetValueQuick (&fpa_driftstrength, drift);
 }
 
 // the text of a message line, past its style or code
