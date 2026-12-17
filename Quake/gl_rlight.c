@@ -541,6 +541,131 @@ void FPA_UpdateProbes (void)
 	GL_EndGroup ();
 }
 
+/*
+=============
+FPA_BuildSnowField
+
+For the lying snow (FPA_DrawSnow), a column of the grid each: the ground (the
+floor of the open space nearest the usual ground level), whether the sky is open over it, under a roof
+or neither, what stands in the snow (solid a little above the usual ground
+level), and, smoothly read in the shader, how far each column is from what
+stands in the snow and from open sky.
+=============
+*/
+static GLuint	fpa_snowtexture;
+#define FPA_SNOW_REACH	160.f	// units: the farthest a drift looks for what it lies behind
+#define FPA_OPEN_REACH	64.f	// units: the farthest snow reaches in under a roof
+
+static void FPA_BuildSnowField (const byte *cells)
+{
+	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
+	int		x, y, z, dx, dy, r, best, zref, zc, *count;
+	float	cell = FPA_GRID_CELL, *field, d, ex, ey;
+	byte	*kind;
+
+#define FPA_CELL(x, y, z) cells[((((z) * ny + (y)) * nx) + (x)) * 4 + 3]
+	field = (float *) calloc (nx * ny * 4, sizeof (float));
+	kind = (byte *) calloc (nx * ny, 1);
+	count = (int *) calloc (nz + 1, sizeof (int));
+	// the usual ground: the commonest height of ground open to the sky
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+			for (z = nz - 1; z >= 0; )
+			{
+				int top;
+				for (; z >= 0 && FPA_CELL (x, y, z); z--)
+					;
+				top = z;
+				for (; z >= 0 && !FPA_CELL (x, y, z); z--)
+					;
+				if (z >= 0 && top + 1 < nz && FPA_CELL (x, y, top + 1) == FPA_SKY_ALPHA)
+					count[z + 1]++;
+			}
+	for (z = best = 0; z <= nz; z++)
+		if (count[z] > count[best])
+			best = z;
+	zref = best;
+	// each column's ground: the floor of the open space nearest the usual
+	// ground (under a roof, the floor below it; a roof's top keeps its snow
+	// in the world shader), open to the sky or under a roof
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+		{
+			int nearest = -1;
+			byte open = 0;
+			for (z = nz - 1; z >= 0; )
+			{
+				int top;
+				for (; z >= 0 && FPA_CELL (x, y, z); z--)
+					;
+				top = z;
+				for (; z >= 0 && !FPA_CELL (x, y, z); z--)
+					;
+				if (top >= 0 && z >= 0 && abs (z + 1 - zref) * cell <= 24.f
+					&& (nearest < 0 || abs (z + 1 - zref) < abs (nearest - zref)))
+				{
+					nearest = z + 1;
+					open = top + 1 < nz && FPA_CELL (x, y, top + 1) == FPA_SKY_ALPHA;
+				}
+			}
+			if (nearest >= 0)
+			{
+				kind[y * nx + x] = open ? 1 : 2;
+				field[(y * nx + x) * 4 + 2] = fpa_gridorigin[2] + nearest * cell;
+			}
+		}
+	// what is solid a little above the usual ground stands in the snow
+	zc = CLAMP (0, zref + (int) (12.f / cell), nz - 1);
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+			if (FPA_CELL (x, y, zc))
+			{
+				kind[y * nx + x] = 3;
+				field[(y * nx + x) * 4 + 2] = fpa_gridorigin[2] + zref * cell;
+			}
+	// distances from each column's middle to the nearest edge of a column of
+	// what stands in the snow (less than none inside it), and of open ground
+	r = (int) ceil (FPA_SNOW_REACH / cell);
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+		{
+			float *f = field + (y * nx + x) * 4, dobs = FPA_SNOW_REACH, dopen = FPA_OPEN_REACH;
+			byte k = kind[y * nx + x];
+			for (dy = -r; dy <= r; dy++)
+				for (dx = -r; dx <= r; dx++)
+				{
+					int qx = x + dx, qy = y + dy;
+					if (qx < 0 || qy < 0 || qx >= nx || qy >= ny)
+						continue;
+					ex = q_max (abs (dx) * cell - cell * 0.5f, 0.f);
+					ey = q_max (abs (dy) * cell - cell * 0.5f, 0.f);
+					d = sqrt (ex * ex + ey * ey);
+					if (kind[qy * nx + qx] == 3 && d < dobs)
+						dobs = d;
+					if (kind[qy * nx + qx] == 1 && d < dopen)
+						dopen = d;
+				}
+			f[0] = k == 3 ? -cell * 0.5f : dobs;
+			f[1] = k == 1 ? 0.f : dopen;
+			f[3] = k;
+		}
+#undef FPA_CELL
+	if (!fpa_snowtexture)
+		glGenTextures (1, &fpa_snowtexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_snowtexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_snowtexture, -1, "fpa snow field");
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA32F, nx, ny, 0, GL_RGBA, GL_FLOAT, field);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	free (count);
+	free (kind);
+	free (field);
+}
+
 void FPA_BuildLightGrid (void)
 {
 	int		x, y, z, i, n;
@@ -583,6 +708,7 @@ void FPA_BuildLightGrid (void)
 			}
 	FPA_PaintSurfaceColors (cells);
 	FPA_BuildOpenness (cells);
+	FPA_BuildSnowField (cells);
 	if (!fpa_gridtexture)
 		glGenTextures (1, &fpa_gridtexture);
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
@@ -1229,8 +1355,8 @@ void FPA_DrawWeather (void)
 FPA_DrawSnow
 
 The lying snow raised where it is deep enough to show, and banked into drifts
-by the wind it fell in (the shader finds the ground and the walls round each
-point in the grid): a square of quads round the eye, fixed to the world, a strip
+by the wind it fell in (the shader reads the ground, what stands in the snow
+and the open sky from FPA_BuildSnowField): a square of quads round the eye, fixed to the world, a strip
 for each row.
 =============
 */
@@ -1241,11 +1367,12 @@ void FPA_DrawSnow (void)
 {
 	float depth = r_framedata.fpaclouds[3], a = DEG2RAD (fpa_driftfrom.value);
 
-	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow || !r_framedata.fpagridsize[3])
+	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow || !r_framedata.fpagridsize[3] || !fpa_snowtexture)
 		return;
 	GL_BeginGroup ("fpa snow");
 	GL_UseProgram (glprogs.fpa_snow);
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_snowtexture);
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
