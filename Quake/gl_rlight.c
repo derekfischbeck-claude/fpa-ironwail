@@ -1095,12 +1095,21 @@ cvar_t	fpa_ice = {"fpa_ice", "0", CVAR_NONE};
 // strongly (0-100)
 cvar_t	fpa_driftfrom = {"fpa_driftfrom", "247", CVAR_NONE};
 cvar_t	fpa_driftstrength = {"fpa_driftstrength", "50", CVAR_NONE};
+// the upper wind (DESIGN.md "Upper and lower winds"): from (degrees) and how
+// strong (0-100; -1: none sent, the engine's own westerly), steering the high clouds
+cvar_t	fpa_upwindfrom = {"fpa_upwindfrom", "260", CVAR_NONE};
+cvar_t	fpa_upwindspeed = {"fpa_upwindspeed", "-1", CVAR_NONE};
+// testing aid: how much sky each kind of cloud covers, 0-1, in the order
+// cumulus, stratocumulus, stratus, nimbostratus, cumulonimbus, altocumulus,
+// altostratus, cirrus, cirrostratus, cirrocumulus (e.g. "0 0 0 0 0 0.8" a
+// mackerel sky); empty: the clouds of the weather
+cvar_t	fpa_cloudtest = {"fpa_cloudtest", "", CVAR_NONE};
 
 static double	fpa_skyclock;		// cl.time last frame
 static double	fpa_turnnow;		// game turns, with fractions
 static float	fpa_weathermix[FPA_WEATHER_KINDS] = {1, 0, 0, 0, 0, 0};
 static float	fpa_strengthnow = 0.5f;	// how strong the weather is (0-1), changing as the kind does
-static float	fpa_cloudpos[2];	// how far the clouds have drifted, units (x, y)
+static float	fpa_cloudpos[4];	// how far the low clouds have drifted, units (x, y), and the high ones (z, w)
 static double	fpa_turnease;		// a correction to the clock still to ease in, game turns
 static float	fpa_flash, fpa_flashtime;	// the lightning flash now (0-1), and when the next starts
 
@@ -1160,7 +1169,7 @@ void FPA_SetupSky (void)
 	int i, season, kind;
 	qboolean jumped;
 
-	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 10);	// fpasun .. fpacloudpos
+	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 13);	// fpasun .. fpacloudsc
 	if (!fpa_sky.value || !cl.worldmodel)
 		return;
 
@@ -1224,20 +1233,39 @@ void FPA_SetupSky (void)
 	snow = fpa_weathermix[4] * (0.1f + 0.9f * st);
 	fog = fpa_weathermix[5] * st;
 
-	// the clouds to see: how much sky they cover, how thick and how bright. A
-	// clear sky has a few fair-weather puffs (more as its strength rises, from
-	// none), thin overcast lets the stars and the sun through, heavy hides them
+	// the clouds to see: how much sky each kind covers (the shader's
+	// FPA_Clouds). Until the server sends its weather situation (DESIGN.md
+	// "Every kind of cloud comes from the weather of the moment"), by the
+	// weather: a clear day's fair-weather cumulus and a little cirrus, overcast's
+	// stratocumulus under altostratus, rain's and snow's nimbostratus, a storm's
+	// cumulonimbus, fog's stratus; fpa_cloudtest sets them by hand
 	{
-		const float cov[FPA_WEATHER_KINDS] = {0.5f * st, 0.5f + 0.5f * st, 1.f, 1.f, 1.f, 0.9f};
-		const float thick[FPA_WEATHER_KINDS] = {0.85f, 0.3f + 0.7f * st, 0.8f + 0.2f * st, 1.f, 0.9f, 0.7f};
-		const float bright[FPA_WEATHER_KINDS] = {1.6f, 1.6f - 0.5f * st, 1.f, 0.8f, 1.15f, 1.1f};
-		memset (r_framedata.fpaclouds, 0, sizeof (r_framedata.fpaclouds));
-		for (i = 0; i < FPA_WEATHER_KINDS; i++)
+		// cumulus, stratocumulus, stratus, nimbostratus, cumulonimbus,
+		// altocumulus, altostratus, cirrus, cirrostratus, cirrocumulus
+		float k[10] = {0}, want[FPA_WEATHER_KINDS][10] = {
+			{0.55f * st, 0, 0, 0, 0, 0, 0, 0.25f, 0, 0},
+			{0, 0.6f + 0.4f * st, 0, 0, 0, 0.3f * (1.f - st), 0.5f * st, 0, 0, 0},
+			{0, 0, 0, 1.f, 0, 0, 0.6f, 0, 0, 0},
+			{0, 0, 0, 0, 1.f, 0, 0, 0, 0, 0},
+			{0, 0, 0.2f, 0.85f, 0, 0, 0.5f, 0, 0, 0},
+			{0, 0, 0.9f, 0, 0, 0, 0, 0, 0, 0}};
+		if (fpa_cloudtest.string[0])
+			sscanf (fpa_cloudtest.string, "%f %f %f %f %f %f %f %f %f %f",
+				&k[0], &k[1], &k[2], &k[3], &k[4], &k[5], &k[6], &k[7], &k[8], &k[9]);
+		else
+			for (i = 0; i < FPA_WEATHER_KINDS; i++)
+			{
+				int j;
+				for (j = 0; j < 10; j++)
+					k[j] += fpa_weathermix[i] * want[i][j];
+			}
+		for (i = 0; i < 4; i++)
 		{
-			r_framedata.fpaclouds[0] += fpa_weathermix[i] * cov[i];
-			r_framedata.fpaclouds[1] += fpa_weathermix[i] * thick[i];
-			r_framedata.fpaclouds[2] += fpa_weathermix[i] * bright[i];
+			r_framedata.fpacloudsa[i] = CLAMP (0.f, k[i], 1.f);
+			r_framedata.fpacloudsb[i] = CLAMP (0.f, k[4 + i], 1.f);
 		}
+		r_framedata.fpacloudsc[0] = CLAMP (0.f, k[8], 1.f);
+		r_framedata.fpacloudsc[1] = CLAMP (0.f, k[9], 1.f);
 		r_framedata.fpaclouds[3] = q_max (fpa_snowdepth.value, 0.f);	// lying snow, cm (the world shader)
 	}
 
@@ -1324,16 +1352,28 @@ void FPA_SetupSky (void)
 		r_framedata.fpaweather[2] = wind * sin (t + 0.6f) * 0.5f;
 	}
 	r_framedata.fpaweather[3] = storm;
-	// the clouds drift with the wind, at its speed; their place runs on from
-	// wherever they are, so a turning wind turns them without a jump
+	// the clouds drift with the wind at their height; their place runs on from
+	// wherever they are, so a turning wind turns them without a jump. Low
+	// clouds ride the wind a few hundred meters up: a third stronger than the
+	// surface's and turned 20 degrees clockwise (the ground's friction slows
+	// and turns the wind below); high clouds the upper wind
 	{
 		float len = sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]);
+		float a = DEG2RAD (fpa_upwindfrom.value), up = 28.f * (5.f + 0.45f * (fpa_upwindspeed.value >= 0.f ? CLAMP (0.f, fpa_upwindspeed.value, 100.f) : 50.f));	// 5-50 m/s, the jet stream's top
 		if (len > 1e-3f)
-			for (i = 0; i < 2; i++)
-				fpa_cloudpos[i] += (float) dt * wind * r_framedata.fpaweather[1 + i] / len;
+		{
+			float c = cos (DEG2RAD (20.f)), s = sin (DEG2RAD (20.f));
+			float x = r_framedata.fpaweather[1] / len, y = r_framedata.fpaweather[2] / len;
+			fpa_cloudpos[0] += (float) dt * wind * 1.33f * (x * c + y * s);
+			fpa_cloudpos[1] += (float) dt * wind * 1.33f * (y * c - x * s);
+		}
+		fpa_cloudpos[2] += (float) dt * up * -sin (a);
+		fpa_cloudpos[3] += (float) dt * up * -cos (a);
+		r_framedata.fpaclouds[0] = -sin (a);
+		r_framedata.fpaclouds[1] = -cos (a);
 	}
-	r_framedata.fpacloudpos[0] = fpa_cloudpos[0];
-	r_framedata.fpacloudpos[1] = fpa_cloudpos[1];
+	for (i = 0; i < 4; i++)
+		r_framedata.fpacloudpos[i] = fpa_cloudpos[i];
 
 	// fog, and the haze of heavy rain and snow: Quake's fog, a tenth of the way
 	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20
@@ -1430,4 +1470,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_ice);
 	Cvar_RegisterVariable (&fpa_driftfrom);
 	Cvar_RegisterVariable (&fpa_driftstrength);
+	Cvar_RegisterVariable (&fpa_upwindfrom);
+	Cvar_RegisterVariable (&fpa_upwindspeed);
+	Cvar_RegisterVariable (&fpa_cloudtest);
 }

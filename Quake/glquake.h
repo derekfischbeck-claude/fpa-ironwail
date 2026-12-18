@@ -447,8 +447,11 @@ typedef struct gpuframedata_s {
 	float	fpaskyzenith[4];	// fpa: the sky overhead (rgb)
 	float	fpaskyhorizon[4];	// fpa: the sky at the horizon (rgb); w = rain, 0-1
 	float	fpaweather[4];		// fpa: snow 0-1, wind x, wind y (units a second), storm 0-1
-	float	fpaclouds[4];		// fpa: how much sky the clouds cover, how thick they are (see-through to solid), how bright, lying snow (cm)
-	float	fpacloudpos[4];		// fpa: how far the clouds have drifted (x, y, units)
+	float	fpaclouds[4];		// fpa: toward where the upper wind blows (x, y, a unit vector), -, lying snow (cm)
+	float	fpacloudpos[4];		// fpa: how far the low clouds have drifted (x, y, units), and the high ones (z, w)
+	float	fpacloudsa[4];		// fpa: how much sky each kind of cloud covers (0-1): cumulus, stratocumulus, stratus, nimbostratus
+	float	fpacloudsb[4];		// fpa: cumulonimbus, altocumulus, altostratus, cirrus
+	float	fpacloudsc[4];		// fpa: cirrostratus, cirrocumulus, -, -
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
