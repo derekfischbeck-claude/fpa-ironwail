@@ -9,6 +9,7 @@ decides the rules; the engine moves, aims, animates and draws.
   fpa_use           Interact (E): take the stairs, open or close a door
   fpa_ask <line>    testing aid: send any request (GYM, JUMP, TUNE, WAKE ...)
   fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
+  fpa_gotoprop <n> [squares] [side]  testing aid: stand beside prop n, facing it
   fpa_checklevel    testing aid: the built map against the level, square by square
   fpa_testswing     testing aid: swing once, as if the attack button were pressed
 
@@ -87,6 +88,22 @@ typedef struct
 } fpathing_t;
 
 static fpathing_t	fpa_monsters[FPA_MAX_THINGS], fpa_objects[FPA_MAX_THINGS];
+
+// props: models the server places in the world (DESIGN.md "Props"), picture only
+#define FPA_MAX_PROPS	256		// the server's FPA_PROPS_MAX
+#define FPA_MAX_POSTS	1024
+typedef struct
+{
+	char		name[32];
+	float		origin[2], yaw;
+	entity_t	ent;
+} fpaprop_t;
+
+static fpaprop_t	fpa_props[FPA_MAX_PROPS];
+static int			fpa_numprops;
+static float		fpa_posts[FPA_MAX_POSTS][4];	// what stands in the snow: x, y, radius, height
+static int			fpa_numposts = -1;			// -1 until worked out for these props
+static void			FPA_DrawProps (void);
 
 /*
 =============
@@ -328,6 +345,7 @@ void FPA_AddThings (void)
 		return;
 	FPA_DrawList (fpa_monsters, dt);
 	FPA_DrawList (fpa_objects, dt);
+	FPA_DrawProps ();
 }
 
 /*
@@ -412,6 +430,108 @@ static void FPA_ClearThings (void)
 {
 	memset (fpa_monsters, 0, sizeof (fpa_monsters));
 	memset (fpa_objects, 0, sizeof (fpa_objects));
+	fpa_numprops = 0;
+	fpa_numposts = -1;
+}
+
+/*
+prop <model> <fx> <fy> <yaw>: the model progs/<model>.mdl (its .md3 in its
+place), its origin in map units as body's (x / 128 the square, y running
+south), its facing in degrees, 0 east, 90 north
+*/
+static void FPA_PropLine (const char *line)
+{
+	char		name[32];
+	int			fx, fy, yaw;
+	fpaprop_t	*p;
+
+	if (sscanf (line, "prop %31s %d %d %d", name, &fx, &fy, &yaw) != 4 || fpa_numprops >= FPA_MAX_PROPS)
+		return;
+	p = &fpa_props[fpa_numprops++];
+	memset (p, 0, sizeof (*p));
+	q_strlcpy (p->name, name, sizeof (p->name));
+	p->origin[0] = fx;
+	p->origin[1] = fpa_level.h * FPA_SQUARE - fy;
+	p->yaw = yaw;
+	fpa_numposts = -1;
+}
+
+// each prop's posts (progs/<model>.posts, made by make_viewmodel.py: a line a
+// post, "x y radius height" in the model's units), turned and placed with it
+static void FPA_FindPosts (void)
+{
+	int		i, n;
+	float	x, y, r, h, c, s;
+	char	path[64], *buf;
+	const char *t;
+
+	fpa_numposts = 0;
+	for (i = 0; i < fpa_numprops; i++)
+	{
+		q_snprintf (path, sizeof (path), "progs/%s.posts", fpa_props[i].name);
+		buf = (char *) COM_LoadMallocFile (path, NULL);
+		if (!buf)
+			continue;
+		c = cos (DEG2RAD (fpa_props[i].yaw));
+		s = sin (DEG2RAD (fpa_props[i].yaw));
+		for (t = buf; *t && fpa_numposts < FPA_MAX_POSTS; )
+		{
+			if (sscanf (t, "%f %f %f %f%n", &x, &y, &r, &h, &n) != 4)
+				break;
+			t += n;
+			fpa_posts[fpa_numposts][0] = fpa_props[i].origin[0] + x * c - y * s;
+			fpa_posts[fpa_numposts][1] = fpa_props[i].origin[1] + x * s + y * c;
+			fpa_posts[fpa_numposts][2] = r;
+			fpa_posts[fpa_numposts][3] = h;
+			fpa_numposts++;
+		}
+		free (buf);
+	}
+}
+
+int FPA_SnowPosts (const vec3_t eye, float range, float *out, int max)
+{
+	int		i, n = 0;
+	float	dx, dy;
+
+	if (fpa_numposts < 0)
+		FPA_FindPosts ();
+	for (i = 0; i < fpa_numposts && n < max; i++)
+	{
+		dx = fpa_posts[i][0] - eye[0];
+		dy = fpa_posts[i][1] - eye[1];
+		if (dx * dx + dy * dy > range * range)
+			continue;
+		memcpy (out + n * 4, fpa_posts[i], 4 * sizeof (float));
+		n++;
+	}
+	return n;
+}
+
+static void FPA_DrawProps (void)
+{
+	int			i;
+	fpaprop_t	*p;
+	char		path[64];
+
+	for (i = 0, p = fpa_props; i < fpa_numprops; i++, p++)
+	{
+		if (!p->ent.model)
+		{
+			q_snprintf (path, sizeof (path), "progs/%s.mdl", p->name);
+			p->ent.model = Mod_ForName (path, false);
+			if (!p->ent.model)
+				continue;
+		}
+		if (cl_numvisedicts >= MAX_VISEDICTS)
+			return;
+		p->ent.scale = ENTSCALE_DEFAULT;
+		p->ent.origin[0] = p->origin[0];
+		p->ent.origin[1] = p->origin[1];
+		p->ent.origin[2] = 0.f;
+		p->ent.angles[1] = p->yaw;
+		cl_visedicts[cl_numvisedicts++] = &p->ent;
+	}
 }
 
 // takes in a reply; true if it held a new level
@@ -483,6 +603,8 @@ static qboolean FPA_Apply (const char *reply)
 		else if (!strncmp (line, "monster ", 8) || !strncmp (line, "object ", 7) || !strncmp (line, "body ", 5)
 			|| !strncmp (line, "gone ", 5))
 			FPA_ThingLine (line);
+		else if (!strncmp (line, "prop ", 5))
+			FPA_PropLine (line);
 		else if (!strncmp (line, "sky ", 4))
 			FPA_Sky (line);
 		else if (!strncmp (line, "clouds ", 7))
@@ -854,6 +976,37 @@ static void FPA_Goto_f (void)
 	fpa_gotoyaw = Cmd_Argc () > 3 ? (float) atof (Cmd_Argv (3)) : 0.f;
 }
 
+// testing aid: fpa_gotoprop <n> [squares] [side]: stand some squares (2) to one
+// side (0 left of the prop's run, 1 right) of the middle of prop n, facing it;
+// with no n, how many props there are
+static void FPA_GotoProp_f (void)
+{
+	int			n = atoi (Cmd_Argv (1)), d = Cmd_Argc () > 2 ? atoi (Cmd_Argv (2)) : 2;
+	float		sgn = Cmd_Argc () > 3 && atoi (Cmd_Argv (3)) ? -1.f : 1.f, c, s, mx, my, sx, sy, off;
+	fpaprop_t	*p;
+
+	if (Cmd_Argc () < 2 || n < 0 || n >= fpa_numprops)
+	{
+		Con_Printf ("fpa_gotoprop <n> [squares] [side 0|1]: %d props\n", fpa_numprops);
+		return;
+	}
+	p = &fpa_props[n];
+	c = cos (DEG2RAD (p->yaw));
+	s = sin (DEG2RAD (p->yaw));
+	mx = p->origin[0] + c * FPA_SQUARE / 2;
+	my = p->origin[1] + s * FPA_SQUARE / 2;
+	off = sgn * (FPA_SQUARE / 2 + (q_max (d, 1) - 1) * FPA_SQUARE);
+	sx = mx - s * off;
+	sy = my + c * off;
+	fpa_moved = true;
+	fpa_movedx = (int) floor (sx / FPA_SQUARE);
+	fpa_movedy = fpa_level.h - 1 - (int) floor (sy / FPA_SQUARE);
+	fpa_gotoyaw = RAD2DEG (atan2 (my - sy, mx - sx));
+	if (fpa_gotoyaw < 0)
+		fpa_gotoyaw += 360;
+	Con_Printf ("prop %d %s: square %d %d\n", n, p->name, fpa_movedx, fpa_movedy);
+}
+
 static qboolean FPA_IsDoor (char c)
 {
 	return c == '+' || c == '\'' || c == 'b';
@@ -965,6 +1118,7 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
+	Cmd_AddCommand ("fpa_gotoprop", FPA_GotoProp_f);
 	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
 	Cmd_AddCommand ("fpa_testswing", FPA_TestSwing_f);
 }

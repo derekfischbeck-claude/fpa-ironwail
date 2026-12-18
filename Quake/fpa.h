@@ -39,6 +39,7 @@ float		FPA_MoveScale (void);		// sv_user.c: Angband's walking speed, 0 while hel
 qboolean	FPA_IsLevel (const char *modelname);	// a map built from Angband's level
 void		FPA_DrawRing (void);		// gl_screen.c, with the crosshair: the energy ring
 float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon in view, -1 at rest
+int			FPA_SnowPosts (const vec3_t eye, float range, float *out, int max);	// gl_rlight.c: the props' posts within range, x y radius height each
 
 // fpa_level.c
 byte		*FPA_MakeModel (const char *name, int *size);	// gl_model.c: a model made in memory, or NULL

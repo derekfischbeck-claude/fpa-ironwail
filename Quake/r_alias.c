@@ -255,6 +255,15 @@ void R_SetupAliasLighting (entity_t	*e)
 	if (!R_LightPoint (e->origin, 0.f, &e->lightcache))
 		R_LightPoint (e->origin, e->model->maxs[2] * 0.5f, &e->lightcache);
 
+	// fpa: on a level whose light is traced, the model shader lights each pixel as
+	// the world is lit (the sun, the moon, torches, the bounce: gl_shaders.h
+	// alias_fragment_shader); only the lightmap under the model comes from here
+	if (r_framedata.fpagridsize[3])
+	{
+		VectorScale (lightcolor, 1.0f / 200.0f, lightcolor);
+		return;
+	}
+
 	//add dlights
 	for (i=0; i<r_framedata.numlights; i++)
 	{

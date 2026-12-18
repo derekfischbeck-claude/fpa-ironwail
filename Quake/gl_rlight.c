@@ -1461,6 +1461,8 @@ for each row.
 void FPA_DrawSnow (void)
 {
 	float depth = r_framedata.fpaclouds[3], a = DEG2RAD (fpa_driftfrom.value);
+	float posts[64 * 4];	// fpa: the props' posts, for their drifts
+	int n;
 
 	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow || !r_framedata.fpagridsize[3] || !fpa_snowtexture)
 		return;
@@ -1472,7 +1474,10 @@ void FPA_DrawSnow (void)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	GL_Uniform4fFunc (0, sin (a), cos (a), CLAMP (0.f, fpa_driftstrength.value, 100.f) / 100.f, depth);
-	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, 0.f, 0.f);
+	n = FPA_SnowPosts (r_refdef.vieworg, FPA_SNOW_QUADS * FPA_SNOW_QUAD, posts, 64);
+	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, (float) n, 0.f);
+	if (n)
+		GL_Uniform4fvFunc (2, n, posts);
 	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 2 * (FPA_SNOW_QUADS + 1), FPA_SNOW_QUADS);
 	GL_EndGroup ();
 }
