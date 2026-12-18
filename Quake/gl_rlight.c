@@ -1104,6 +1104,9 @@ cvar_t	fpa_upwindspeed = {"fpa_upwindspeed", "-1", CVAR_NONE};
 // altostratus, cirrus, cirrostratus, cirrocumulus (e.g. "0 0 0 0 0 0.8" a
 // mackerel sky); empty: the clouds of the weather
 cvar_t	fpa_cloudtest = {"fpa_cloudtest", "", CVAR_NONE};
+// the server's clouds (its `clouds` line): each kind's cover, 0-100, in the
+// same order; empty: none sent, the clouds of the weather
+cvar_t	fpa_clouds = {"fpa_clouds", "", CVAR_NONE};
 
 static double	fpa_skyclock;		// cl.time last frame
 static double	fpa_turnnow;		// game turns, with fractions
@@ -1249,9 +1252,27 @@ void FPA_SetupSky (void)
 			{0, 0, 0, 0, 1.f, 0, 0, 0, 0, 0},
 			{0, 0, 0.2f, 0.85f, 0, 0, 0.5f, 0, 0, 0},
 			{0, 0, 0.9f, 0, 0, 0, 0, 0, 0, 0}};
+		static float eased[10];
+		static qboolean easing;
 		if (fpa_cloudtest.string[0])
+		{
 			sscanf (fpa_cloudtest.string, "%f %f %f %f %f %f %f %f %f %f",
 				&k[0], &k[1], &k[2], &k[3], &k[4], &k[5], &k[6], &k[7], &k[8], &k[9]);
+			easing = false;
+		}
+		else if (fpa_clouds.string[0])
+		{
+			// the server's, eased in over a few seconds so a step never shows
+			sscanf (fpa_clouds.string, "%f %f %f %f %f %f %f %f %f %f",
+				&k[0], &k[1], &k[2], &k[3], &k[4], &k[5], &k[6], &k[7], &k[8], &k[9]);
+			for (i = 0; i < 10; i++)
+			{
+				k[i] *= 0.01f;
+				eased[i] = easing ? eased[i] + (k[i] - eased[i]) * q_min (1.f, (float) dt / 3.f) : k[i];
+				k[i] = eased[i];
+			}
+			easing = true;
+		}
 		else
 			for (i = 0; i < FPA_WEATHER_KINDS; i++)
 			{
@@ -1473,4 +1494,5 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_upwindfrom);
 	Cvar_RegisterVariable (&fpa_upwindspeed);
 	Cvar_RegisterVariable (&fpa_cloudtest);
+	Cvar_RegisterVariable (&fpa_clouds);
 }

@@ -44,6 +44,7 @@ of the License, or (at your option) any later version.
 
 extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
 extern cvar_t fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice, fpa_driftfrom, fpa_driftstrength;	// gl_rlight.c
+extern cvar_t fpa_clouds, fpa_upwindfrom, fpa_upwindspeed;	// gl_rlight.c
 
 fpalevel_t			fpa_level;
 extern int			fpa_builtserial;	// fpa_level.c
@@ -371,6 +372,22 @@ static void FPA_Sky (const char *s)
 		Cvar_SetValueQuick (&fpa_driftstrength, drift);
 }
 
+// the clouds the server's weather makes (each kind's cover, 0-100) and the
+// wind high up (DESIGN.md "Every kind of cloud comes from the weather of the
+// moment"; picture only)
+static void FPA_Clouds (const char *s)
+{
+	int c[10], from, up;
+	if (sscanf (s, "clouds %d %d %d %d %d %d %d %d %d %d %d %d", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5], &c[6],
+		&c[7], &c[8], &c[9], &from, &up) != 12)
+		return;
+	Cvar_Set ("fpa_clouds", va ("%d %d %d %d %d %d %d %d %d %d", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]));
+	if (fpa_upwindfrom.value != from)
+		Cvar_SetValueQuick (&fpa_upwindfrom, from);
+	if (fpa_upwindspeed.value != up)
+		Cvar_SetValueQuick (&fpa_upwindspeed, up);
+}
+
 // the text of a message line, past its style or code
 static void FPA_Message (const char *line)
 {
@@ -468,6 +485,8 @@ static qboolean FPA_Apply (const char *reply)
 			FPA_ThingLine (line);
 		else if (!strncmp (line, "sky ", 4))
 			FPA_Sky (line);
+		else if (!strncmp (line, "clouds ", 7))
+			FPA_Clouds (line);
 		else if (sscanf (line, "lightrad %d", &a) == 1)
 			Cvar_SetValueQuick (&fpa_carried_light, a);
 		else if (sscanf (line, "speed %d", &a) == 1)
