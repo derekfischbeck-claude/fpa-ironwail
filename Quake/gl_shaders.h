@@ -624,8 +624,10 @@ NOISE_FUNCTIONS
 "	// with its 22-degree halo, fine cirrocumulus grains\n"\
 "	if (FPACloudsB.w + FPACloudsC.x + FPACloudsC.y > 0.01)\n"\
 "	{\n"\
-"		vec2 uv = d.xy / (h + 0.08) * 2. - FPACloudPos.zw * 0.0000085;	// about 9 km up\n"\
-"		uv = floor(uv * 60.) / 60.;\n"\
+"		// about 9 km up: six times as far as the low clouds, so its shapes look\n"\
+"		// small and fine, and it drifts slowly across the sky\n"\
+"		vec2 uv = d.xy / (h + 0.08) * 4. - FPACloudPos.zw * 0.0000147;\n"\
+"		uv = floor(uv * 45.) / 45.;\n"\
 "		vec4 sun = FPA_CloudSun(0.06);\n"\
 "		vec3 c = FPA_CloudColor(sun, 1., 0., cs);\n"\
 "		float a = 0.;\n"\
@@ -647,11 +649,12 @@ NOISE_FUNCTIONS
 "		{\n"\
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
 "			float g = clamp(FPA_Fbm(uv * 0.5) * 1.6 - 1.05 + FPACloudsC.y, 0., 1.);\n"\
-"			vec2 sc = FPA_ScaleCloud(q * vec2(14., 20.) + vec2(0., 0.4 * sin(q.x * 2.)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g);\n"\
+"			vec2 sc = FPA_ScaleCloud(q * vec2(7., 10.) + vec2(0., 0.4 * sin(q.x * 2.)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g);\n"\
 "			a = max(a, sc.x * 0.7);\n"\
 "		}\n"\
 "		a = mix(min(FPACloudsB.w * 0.5 + FPACloudsC.x * 0.35 + FPACloudsC.y * 0.4, 1.), a, smoothstep(0.03, 0.3, h));\n"\
-"		col = mix(col, c, a * fade);\n"\
+"		c = mix(c, col, 0.2);\n"\
+"		col = mix(col, c, a * 0.85 * fade);\n"\
 "		float ang = acos(clamp(cs, -1., 1.));\n"\
 "		col += vec3(1., 0.9, 0.8) * exp(-pow((ang - 0.384) / 0.012, 2.)) * FPACloudsC.x * 0.18 * sun.a * fade;\n"\
 "	}\n"\
@@ -696,7 +699,7 @@ NOISE_FUNCTIONS
 "		float lit = clamp(0.6 + (lump - tosun) * 6., 0.25, 1.2);\n"\
 "		if (FPACloudsA.x > 0.01)		// cumulus\n"\
 "		{\n"\
-"			float cu = FPA_Cover(lump * (0.7 + 0.5 * FPA_Fbm(uv * 3.1)), FPACloudsA.x * 0.7, 0.04);\n"\
+"			float cu = FPA_Cover(lump * (0.7 + 0.5 * FPA_Fbm(uv * 3.1)), 0.15 + FPACloudsA.x * 0.75, 0.04);\n"\
 "			a = max(a, cu);\n"\
 "			shade = mix(shade, lit, cu);\n"\
 "			dark = max(dark, 0.12 * cu);\n"\
