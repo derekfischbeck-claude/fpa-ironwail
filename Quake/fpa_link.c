@@ -39,13 +39,14 @@ of the License, or (at your option) any later version.
 #define FPA_PORT		47390
 #define FPA_TICRATE		35			// the server's tic (UZDoom's)
 #define FPA_MAX_THINGS	1024		// Angband's level-monster-max (constants.txt)
-#define FPA_DAY_TURNS	100000.0	// as gl_rlight.c: 10 x world:day-length (constants.txt)
 #define FPA_MONSTER_SIZE	64		// a monster's letter, units tall
 #define FPA_OBJECT_SIZE		32
 
 extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
 extern cvar_t fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice, fpa_driftfrom, fpa_driftstrength;	// gl_rlight.c
 extern cvar_t fpa_clouds, fpa_upwindfrom, fpa_upwindspeed;	// gl_rlight.c
+extern double fpa_dayturns;			// gl_rlight.c: the server's calendar
+extern int fpa_seasondays, fpa_moondays;
 
 fpalevel_t			fpa_level;
 extern int			fpa_builtserial;	// fpa_level.c
@@ -356,14 +357,19 @@ Replies
 static void FPA_Sky (const char *s)
 {
 	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
-	int		windfrom, wind, temp, snow, ice, driftfrom, drift;
+	int		windfrom, wind, temp, snow, ice, driftfrom, drift, dayturns, seasondays, moondays;
 	double	turn;
-	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon, &weather, &was,
-		&blend, &flash, &light, &strength, &wasstrength, &sight, &windfrom, &wind, &temp, &snow, &ice, &driftfrom, &drift) != 19)
+	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon,
+		&weather, &was, &blend, &flash, &light, &strength, &wasstrength, &sight, &windfrom, &wind, &temp, &snow, &ice,
+		&driftfrom, &drift, &dayturns, &seasondays, &moondays) != 22 || dayturns < 1000)
 		return;
+	// the server's calendar: the day's length, the days of a season and of the moon
+	fpa_dayturns = dayturns;
+	fpa_seasondays = q_max (1, seasondays);
+	fpa_moondays = q_max (1, moondays);
 	// the engine's clock runs at the server's pace; it is set again only when
-	// it has drifted (the time comes in thousandths of a day, 100 game turns)
-	turn = day * FPA_DAY_TURNS + time * (FPA_DAY_TURNS / 1000.0);
+	// it has drifted (the time comes in thousandths of a day, 120 game turns)
+	turn = day * fpa_dayturns + time * (fpa_dayturns / 1000.0);
 	if (fabs (turn - fpa_turn.value) > 300.0)
 	{
 		Con_DPrintf ("FPA: clock set to turn %.0f (was %.0f)\n", turn, fpa_turn.value);

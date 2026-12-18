@@ -753,12 +753,14 @@ NOISE_FUNCTIONS
 "		col = FPASkyHorizon.rgb * (1. + h);\n"\
 "\n"\
 "	// stars, more where the night is clear, turning with the night round the pole\n"\
-"	// (fixed to the sun's place round it: the same stars each night of the year);\n"\
+"	// (fixed to the sun's place round it, turned on by FPACloudsC.z: slowly through\n"\
+"	// the night, the rest by day; the same stars each night of the year);\n"\
 "	// by twilight (FPASun.z, the sine of the sun's height): the faintest out\n"\
 "	// from 18 degrees below, the brightest the last at dawn, gone by 3 below\n"\
 "	const vec3 P = vec3(0., 0.643, 0.766);\n"\
 "	vec3 u = FPASun.xyz - P * dot(FPASun.xyz, P);\n"\
 "	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
+"	u = cos(FPACloudsC.z) * u - sin(FPACloudsC.z) * cross(P, u);\n"\
 "	vec3 v = cross(P, u);\n"\
 "	float star = FPA_Hash(floor(vec3(dot(d, u), dot(d, v), dot(d, P)) * 420.));\n"\
 "	if (h > 0. && star > 0.9972)\n"\
