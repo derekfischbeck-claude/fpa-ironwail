@@ -442,12 +442,13 @@ typedef struct gpuframedata_s {
 	float	fpasun[4];			// fpa: toward the sun (xyz); w = 1 while the sky is ours
 	float	fpasuncolor[4];		// fpa: the sun's direct light (rgb); w = lightning flash, 0-1
 	float	fpamoon[4];			// fpa: toward the moon (xyz); w = phase (0 new, 0.5 full)
-	float	fpamooncolor[4];	// fpa: the moon's direct light (rgb); w = how much the stars show
+	float	fpamooncolor[4];	// fpa: the moon's direct light (rgb)
 	float	fpaskylight[4];		// fpa: light from the open sky, for the probes (rgb); w = cloud cover
-	float	fpaskyzenith[4];	// fpa: the sky overhead (rgb); w = cloud drift, units
+	float	fpaskyzenith[4];	// fpa: the sky overhead (rgb)
 	float	fpaskyhorizon[4];	// fpa: the sky at the horizon (rgb); w = rain, 0-1
 	float	fpaweather[4];		// fpa: snow 0-1, wind x, wind y (units a second), storm 0-1
 	float	fpaclouds[4];		// fpa: how much sky the clouds cover, how thick they are (see-through to solid), how bright, lying snow (cm)
+	float	fpacloudpos[4];		// fpa: how far the clouds have drifted (x, y, units)
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c

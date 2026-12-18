@@ -1100,7 +1100,8 @@ static double	fpa_skyclock;		// cl.time last frame
 static double	fpa_turnnow;		// game turns, with fractions
 static float	fpa_weathermix[FPA_WEATHER_KINDS] = {1, 0, 0, 0, 0, 0};
 static float	fpa_strengthnow = 0.5f;	// how strong the weather is (0-1), changing as the kind does
-static float	fpa_drift;			// how far the clouds have drifted, units
+static float	fpa_cloudpos[2];	// how far the clouds have drifted, units (x, y)
+static double	fpa_turnease;		// a correction to the clock still to ease in, game turns
 static float	fpa_flash, fpa_flashtime;	// the lightning flash now (0-1), and when the next starts
 
 // per weather kind at full strength (clear, overcast, rain, storm, snow, fog);
@@ -1109,7 +1110,7 @@ static const float fpa_cover[FPA_WEATHER_KINDS]		= {0.f, 1.f, 1.f, 1.f, 1.f, 0.8
 static const float fpa_diffuse[FPA_WEATHER_KINDS]	= {0.35f, 0.56f, 0.38f, 0.19f, 0.44f, 0.36f};	// sky light on open ground at noon: with the sun, the server's light shares at full strength (clear 100%, overcast 45% ...)
 static const float fpa_wind[FPA_WEATHER_KINDS]		= {20.f, 50.f, 90.f, 320.f, 60.f, 4.f};	// units a second
 static const float fpa_fogsight = 3.f;		// squares seen in the thickest fog (the server's fog-sight)
-static const float fpa_noonheight[4] = {50.f, 70.f, 50.f, 30.f};	// the sun's height at noon by season, degrees
+static const float fpa_noonheight[4] = {50.f, 70.f, 50.f, 30.f};	// the sun's height at noon by season, degrees (mid-season: FPA_NoonHeight)
 static const float fpa_noonlight[4] = {0.85f, 1.f, 0.85f, 0.7f};	// as the server's fpa_noon
 
 // toward a body on its daily round: a = 0 rising in the east (+x), pi/2 due
@@ -1121,6 +1122,15 @@ static void FPA_SkyDirection (float a, float height, vec3_t out)
 	out[1] = -sin (a) * cos (e);
 	out[2] = sin (a) * sin (e);
 	VectorNormalize (out);
+}
+
+// a body's noon height (degrees) a fraction of the year in (0 the start of
+// spring): each season's at its middle, changing smoothly between, so the sun
+// and the moon never step in the sky when a season turns
+static float FPA_NoonHeight (double year)
+{
+	float mid = (fpa_noonheight[0] + fpa_noonheight[2]) * 0.5f, swing = (fpa_noonheight[1] - fpa_noonheight[3]) * 0.5f;
+	return mid + swing * (float) sin (2.0 * M_PI * (year - 0.125));
 }
 
 static float FPA_Smoothstep (float lo, float hi, float x)
@@ -1150,18 +1160,35 @@ void FPA_SetupSky (void)
 	int i, season, kind;
 	qboolean jumped;
 
-	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 9);	// fpasun .. fpaclouds
+	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 10);	// fpasun .. fpacloudpos
 	if (!fpa_sky.value || !cl.worldmodel)
 		return;
 
 	// time runs on at Angband's pace; fpa_turn set by hand jumps to it, with the
-	// weather already settled
+	// weather already settled. The server's small corrections (fpa_link.c
+	// FPA_Sky: when the clocks are 300 turns apart) are eased in over a few
+	// seconds instead, so the sun, moon, stars and clouds never skip
 	dt = CLAMP (0.0, cl.time - fpa_skyclock, 0.25);
 	fpa_skyclock = cl.time;
 	turns = dt * fpa_timespeed.value / FPA_GAME_TURN;
-	jumped = fabs (fpa_turnnow - fpa_turn.value) > 2.0;
-	if (jumped)
-		fpa_turnnow = fpa_turn.value;
+	jumped = false;
+	if (fabs (fpa_turnnow - fpa_turn.value) > 2.0)
+	{
+		double off = fpa_turn.value - fpa_turnnow;
+		if (fabs (off) <= 2000.0)
+			fpa_turnease += off;
+		else
+		{
+			fpa_turnnow = fpa_turn.value;
+			fpa_turnease = 0.0;
+			jumped = true;
+		}
+	}
+	{
+		double ease = fpa_turnease * q_min (1.0, dt / 2.0);
+		fpa_turnnow += ease;
+		fpa_turnease -= ease;
+	}
 	fpa_turnnow += turns;
 	fpa_turn.value = fpa_turnnow;	// shown, not set: the cvar follows the clock
 
@@ -1215,8 +1242,8 @@ void FPA_SetupSky (void)
 	}
 
 	// the sun and the moon (the moon later each day by its phase, full at midnight)
-	FPA_SkyDirection (f * 2.f * M_PI, fpa_noonheight[season], sun);
-	FPA_SkyDirection ((f - phase) * 2.f * M_PI, fpa_noonheight[(season + 2) % 4], moon);
+	FPA_SkyDirection (f * 2.f * M_PI, FPA_NoonHeight (fpa_turnnow / (28.0 * FPA_DAY_TURNS)), sun);
+	FPA_SkyDirection ((f - phase) * 2.f * M_PI, FPA_NoonHeight (fpa_turnnow / (28.0 * FPA_DAY_TURNS) + 0.5), moon);
 	full = (1.f - cos (phase * 2.f * M_PI)) * 0.5f;
 	VectorCopy (sun, r_framedata.fpasun);
 	r_framedata.fpasun[3] = 1.f;
@@ -1263,9 +1290,7 @@ void FPA_SetupSky (void)
 	}
 	VectorCopy (zen, r_framedata.fpaskyzenith);
 	VectorCopy (hor, r_framedata.fpaskyhorizon);
-	fpa_drift += (float) dt * wind;
 	r_framedata.fpaskyhorizon[3] = rain;
-	r_framedata.fpamooncolor[3] = 1.f - t;	// the stars (the clouds hide them where they are)
 
 	// lightning in a storm: 1 in 40 Angband turns (the server's flash-chance), a
 	// flicker of a third of a second
@@ -1288,9 +1313,9 @@ void FPA_SetupSky (void)
 	if (fpa_windspeed.value >= 0.f)
 	{
 		float a = DEG2RAD (fpa_windfrom.value), v = 4.f + 3.4f * CLAMP (0.f, fpa_windspeed.value, 100.f);
-		fpa_drift += (float) dt * (v - wind);	// the clouds drift with it too
 		r_framedata.fpaweather[1] = -v * sin (a);
 		r_framedata.fpaweather[2] = -v * cos (a);
+		wind = v;
 	}
 	else
 	{
@@ -1299,7 +1324,16 @@ void FPA_SetupSky (void)
 		r_framedata.fpaweather[2] = wind * sin (t + 0.6f) * 0.5f;
 	}
 	r_framedata.fpaweather[3] = storm;
-	r_framedata.fpaskyzenith[3] = fpa_drift;
+	// the clouds drift with the wind, at its speed; their place runs on from
+	// wherever they are, so a turning wind turns them without a jump
+	{
+		float len = sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]);
+		if (len > 1e-3f)
+			for (i = 0; i < 2; i++)
+				fpa_cloudpos[i] += (float) dt * wind * r_framedata.fpaweather[1 + i] / len;
+	}
+	r_framedata.fpacloudpos[0] = fpa_cloudpos[0];
+	r_framedata.fpacloudpos[1] = fpa_cloudpos[1];
 
 	// fog, and the haze of heavy rain and snow: Quake's fog, a tenth of the way
 	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20

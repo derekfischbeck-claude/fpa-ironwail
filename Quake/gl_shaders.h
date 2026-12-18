@@ -306,6 +306,7 @@ NOISE_FUNCTIONS
 "	vec4	FPASkyHorizon;\n"\
 "	vec4	FPAWeather;\n"\
 "	vec4	FPAClouds;\n"\
+"	vec4	FPACloudPos;\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -538,26 +539,34 @@ NOISE_FUNCTIONS
 "		col = FPASkyHorizon.rgb * (1. + h);\n"\
 "\n"\
 "	// stars, more where the night is clear, turning with the night round the pole\n"\
-"	// (fixed to the sun's place round it: the same stars each night of the year)\n"\
+"	// (fixed to the sun's place round it: the same stars each night of the year);\n"\
+"	// by twilight (FPASun.z, the sine of the sun's height): the faintest out\n"\
+"	// from 18 degrees below, the brightest the last at dawn, gone by 3 below\n"\
 "	const vec3 P = vec3(0., 0.643, 0.766);\n"\
 "	vec3 u = FPASun.xyz - P * dot(FPASun.xyz, P);\n"\
 "	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
 "	vec3 v = cross(P, u);\n"\
 "	float star = FPA_Hash(floor(vec3(dot(d, u), dot(d, v), dot(d, P)) * 420.));\n"\
 "	if (h > 0. && star > 0.9972)\n"\
-"		col += vec3(0.85, 0.87, 1.) * FPAMoonColor.w * (0.35 + 0.65 * fract(star * 977.));\n"\
+"	{\n"\
+"		float b = fract(star * 977.), gone = mix(-0.24, -0.05, b);\n"\
+"		col += vec3(0.85, 0.87, 1.) * (0.35 + 0.65 * b) * (1. - smoothstep(gone - 0.08, gone, FPASun.z));\n"\
+"	}\n"\
 "\n"\
-"	// the moon, lit by its phase (waxing lit on the right, waning on the left)\n"\
+"	// the moon, lit by its phase on the side toward the sun; its dark side\n"\
+"	// shows only at night, faintly (earthshine), never against the day sky\n"\
 "	float cm = dot(d, FPAMoon.xyz);\n"\
 "	if (cm > 0.9992 && h > -0.03)\n"\
 "	{\n"\
-"		vec3 right = normalize(cross(FPAMoon.xyz, vec3(0., 0., 1.)));\n"\
+"		vec3 tosun = FPASun.xyz - FPAMoon.xyz * dot(FPASun.xyz, FPAMoon.xyz);\n"\
+"		vec3 right = dot(tosun, tosun) > 1e-6 ? normalize(tosun) : normalize(cross(FPAMoon.xyz, vec3(0., 0., 1.)));\n"\
 "		vec3 up = cross(right, FPAMoon.xyz);\n"\
 "		vec2 q = vec2(dot(d, right), dot(d, up)) / 0.04;\n"\
 "		float edge = cos(6.2831853 * FPAMoon.w) * sqrt(max(0., 1. - q.y * q.y));\n"\
-"		bool lit = FPAMoon.w < 0.5 ? q.x > edge : q.x < -edge;\n"\
+"		bool lit = q.x > edge;\n"\
 "		vec2 g = floor(q * 6.) / 6.;\n"\
-"		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)) : col + vec3(0.015, 0.02, 0.03);\n"\
+"		float night = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
+"		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)) : col + vec3(0.015, 0.02, 0.03) * night;\n"\
 "		col = mix(col, face, 1. - cover * 0.5);\n"\
 "	}\n"\
 "\n"\
@@ -571,8 +580,7 @@ NOISE_FUNCTIONS
 "	// clouds drifting with the wind, in the sky's own coarse pixels\n"\
 "	if (h > 0.)\n"\
 "	{\n"\
-"		vec2 wind = FPAWeather.yz / max(length(FPAWeather.yz), 1e-3);\n"\
-"		vec2 uv = d.xy / (h + 0.12) * 1.2 + wind * FPASkyZenith.w * 0.0004;\n"\
+"		vec2 uv = d.xy / (h + 0.12) * 1.2 - FPACloudPos.xy * 0.0004;\n"\
 "		uv = floor(uv * 40.) / 40.;\n"\
 "		float n = FPA_Noise(uv * 2.) * 0.5 + FPA_Noise(uv * 4.3 + 3.1) * 0.3 + FPA_Noise(uv * 9.7 + 8.3) * 0.2;\n"\
 "		// as much sky as they cover (a few puffs to all of it), as thick as\n"\
