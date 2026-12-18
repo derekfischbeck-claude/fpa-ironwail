@@ -786,12 +786,22 @@ NOISE_FUNCTIONS
 "		col = mix(col, face, 1. - cover * 0.5);\n"\
 "	}\n"\
 "\n"\
-"	// the sun: a glow round it and its disc, both hidden by cloud\n"\
+"	// the sun (DESIGN.md \"The sun's disc\"): a crisp disc 1.2 degrees across\n"\
+"	// (twice the real sun), its rim a little darker and redder; warm white and\n"\
+"	// brightest high up, deep orange and dimmer low down; a tight halo (gone by\n"\
+"	// about 2 degrees) and a faint haze (by about 8), the haze spreading along\n"\
+"	// the horizon rather than up when the sun is low; all hidden by cloud\n"\
 "	float cs = dot(d, FPASun.xyz);\n"\
-"	vec3 suncol = mix(vec3(1., 0.55, 0.25), vec3(1., 0.95, 0.82), clamp(FPASun.z * 4., 0., 1.));\n"\
-"	col += suncol * pow(max(cs, 0.), 24.) * 0.3 * clear * step(-0.1, FPASun.z);\n"\
-"	if (cs > 0.99962)\n"\
-"		col = mix(col, suncol * 1.4, clear);\n"\
+"	float low = smoothstep(0., 0.34, FPASun.z);	// 0 on the horizon, 1 from 20 degrees up\n"\
+"	vec3 suncol = mix(vec3(1., 0.4, 0.1), vec3(1., 0.95, 0.84), low);\n"\
+"	float sa = degrees(acos(clamp(cs, -1., 1.)));\n"\
+"	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
+"	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
+"	float up = clear * step(-0.1, FPASun.z);\n"\
+"	col += suncol * (0.45 * exp(-sa / 0.5) + mix(0.07, 0.1, low) * exp(-sh / 3.)) * up;\n"\
+"	float rim = sa / 0.6;\n"\
+"	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
+"	col = mix(col, disc, (1. - smoothstep(0.57, 0.63, sa)) * up);\n"\
 "\n"\
 "	if (h > 0.)\n"\
 "		col = FPA_Clouds(col, d, h, cs);\n"\
