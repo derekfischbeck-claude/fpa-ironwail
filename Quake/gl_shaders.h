@@ -662,7 +662,7 @@ NOISE_FUNCTIONS
 "		float ring = r < 0. ? exp(-r * r / 0.000036) : exp(-r / 0.03);\n"\
 "		vec3 tint = mix(vec3(1., 0.78, 0.62), vec3(0.95, 0.95, 1.), smoothstep(0., 0.03, r));\n"\
 "		float broken = smoothstep(0.35, 0.75, FPA_Fbm(uv * 0.6 + 11.));\n"\
-"		col += tint * ring * broken * smoothstep(0.3, 0.9, FPACloudsC.x) * 0.06 * sun.a * fade;\n"\
+"		col += tint * ring * broken * smoothstep(0.3, 0.9, FPACloudsC.x) * 0.045 * sun.a * fade;\n"\
 "	}\n"\
 "\n"\
 "	// middle: altocumulus in rows of small puffs (a mackerel sky), and the\n"\
