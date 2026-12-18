@@ -656,7 +656,13 @@ NOISE_FUNCTIONS
 "		c = mix(c, col, 0.2);\n"\
 "		col = mix(col, c, a * 0.85 * fade);\n"\
 "		float ang = acos(clamp(cs, -1., 1.));\n"\
-"		col += vec3(1., 0.9, 0.8) * exp(-pow((ang - 0.384) / 0.012, 2.)) * FPACloudsC.x * 0.18 * sun.a * fade;\n"\
+"		// the 22-degree halo: faint, a thin reddish inner edge fading out into\n"\
+"		// the veil, broken where the veil thins; only in a thick enough veil\n"\
+"		float r = ang - 0.384;\n"\
+"		float ring = r < 0. ? exp(-r * r / 0.000036) : exp(-r / 0.03);\n"\
+"		vec3 tint = mix(vec3(1., 0.78, 0.62), vec3(0.95, 0.95, 1.), smoothstep(0., 0.03, r));\n"\
+"		float broken = smoothstep(0.35, 0.75, FPA_Fbm(uv * 0.6 + 11.));\n"\
+"		col += tint * ring * broken * smoothstep(0.3, 0.9, FPACloudsC.x) * 0.06 * sun.a * fade;\n"\
 "	}\n"\
 "\n"\
 "	// middle: altocumulus in rows of small puffs (a mackerel sky), and the\n"\
