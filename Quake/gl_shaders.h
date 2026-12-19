@@ -753,6 +753,8 @@ NOISE_FUNCTIONS
 "	vec2 xy = c > 1e-6 ? a.xy / c : vec2(1., 0.);\n"\
 "	return vec3(xy * cos(radians(t)), sin(radians(t)));\n"\
 "}\n"\
+"vec3 FPA_PixR = vec3(0.), FPA_PixU = vec3(0.);	// a sky pixel's step right and up, from the picture's main()\n"\
+"\n"\
 "vec3 FPA_SkyColor(vec3 dir)\n"\
 "{\n"\
 "	vec3 d = normalize(vec3(dir.xy, dir.z / 3.)); // the layer shader flattens the sphere\n"\
@@ -773,11 +775,30 @@ NOISE_FUNCTIONS
 "	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
 "	u = cos(FPACloudsC.z) * u - sin(FPACloudsC.z) * cross(P, u);\n"\
 "	vec3 v = cross(P, u);\n"\
-"	float star = FPA_Hash(floor(vec3(dot(dt, u), dot(dt, v), dot(dt, P)) * 420.));\n"\
-"	if (h > 0. && star > 0.9972)\n"\
+"	// each star a point in its cell, lighting the one sky pixel it falls in,\n"\
+"	// so it stays one steady pixel as it turns, never blinking in and out as\n"\
+"	// its cell crosses a pixel's middle\n"\
+"	if (h > 0. && FPASun.z < -0.05)\n"\
 "	{\n"\
-"		float b = fract(star * 977.), gone = mix(-0.24, -0.05, b);\n"\
-"		col += vec3(0.85, 0.87, 1.) * (0.35 + 0.65 * b) * (1. - smoothstep(gone - 0.08, gone, FPASun.z));\n"\
+"		vec3 x = vec3(dot(dt, u), dot(dt, v), dot(dt, P)) * 420., fx = floor(x);\n"\
+"		float rr = 1. / max(dot(FPA_PixR, FPA_PixR), 1e-12), ru = 1. / max(dot(FPA_PixU, FPA_PixU), 1e-12);\n"\
+"		for (int k = 0; k < 27; k++)\n"\
+"		{\n"\
+"			vec3 c = fx + vec3(k % 3 - 1, (k / 3) % 3 - 1, k / 9 - 1);\n"\
+"			float star = FPA_Hash(c);\n"\
+"			if (star <= 0.9972)\n"\
+"				continue;\n"\
+"			vec3 q = normalize(c + 0.1 + 0.8 * vec3(fract(star * 131.), fract(star * 353.), fract(star * 571.))) * 420.;\n"\
+"			if (floor(q) != c)\n"\
+"				continue;	// the sphere doesn't pass through it here: no star\n"\
+"			vec3 o = (q.x * u + q.y * v + q.z * P) / 420. - dt;\n"\
+"			vec2 a = vec2(dot(o, FPA_PixR) * rr, dot(o, FPA_PixU) * ru);\n"\
+"			if (all(greaterThanEqual(a, vec2(-0.5))) && all(lessThan(a, vec2(0.5))))\n"\
+"			{\n"\
+"				float b = fract(star * 977.), gone = mix(-0.24, -0.05, b);\n"\
+"				col += vec3(0.85, 0.87, 1.) * (0.35 + 0.65 * b) * (1. - smoothstep(gone - 0.08, gone, FPASun.z));\n"\
+"			}\n"\
+"		}\n"\
 "	}\n"\
 "\n"\
 "	// the moon, lit by its phase on the side toward the sun; its dark side\n"\
@@ -2577,13 +2598,10 @@ FRAMEDATA_BUFFER
 FPA_SKY_FUNCS
 "layout(local_size_x=8, local_size_y=8) in;\n"
 "\n"
-"layout(location=0) uniform vec4 FPAViewDir[3];	// ahead (w: the sky palette's colors, 0 none); right and up, each times the tangent of half the view\n"
+"layout(location=0) uniform vec4 FPAViewDir[3];	// ahead; right and up, each times the tangent of half the view\n"
 "layout(location=3) uniform vec4 FPAPicSize;	// the picture's width and height; the view's, in screen pixels\n"
-"const int FPA_SKYRAMP = 32;\n"
-"layout(location=4) uniform vec4 FPASkyRamp[FPA_SKYRAMP];	// the sky's own ramp in OKLab (FPA_SkyCut), from the horizon's color to the zenith's\n"
 "layout(binding=7) uniform sampler3D FPACloudShape;	// billowed noise, the clouds' shapes\n"
 "layout(binding=8) uniform sampler3D FPACloudDetail;	// finer billows, eating at their edges\n"
-"layout(binding=10) uniform sampler2D FPASkyPalette;	// row 0 each color in OKLab, row 1 as it is\n"
 "layout(rgba8, binding=2) uniform writeonly image2D FPAPicture;\n"
 "\n"
 "// a 4 by 4 ordered pattern (Bayer's), 0-15\n"
@@ -2600,15 +2618,16 @@ FPA_SKY_FUNCS
 "		return 0.;\n"
 "	float h = (p.z - FPA_CU_BASE) / (top - FPA_CU_BASE);\n"
 "	float grow = 0.2 + 0.8 * pow(FPA_Noise(p.xy / 560.), 1.5);\n"
-"	float prof = clamp(h / 0.06, 0., 1.) * clamp((grow - h) / (0.45 * grow), 0., 1.);	// a flat base, rounded tops\n"
+"	float prof = clamp(h / 0.015, 0., 1.) * clamp((grow - h) / (0.45 * grow), 0., 1.);	// a flat base, rounded tops\n"
 "	if (prof <= 0.)\n"
 "		return 0.;\n"
 "	float c = 0.2 + 0.4 * cover;\n"
 "	float d = clamp((texture(FPACloudShape, p / 7000.).r * prof - (1. - c)) / c, 0., 1.);\n"
 "	if (d <= 0.)\n"
 "		return 0.;\n"
-"	float e = texture(FPACloudDetail, p / 700.).r * 0.45 * (0.6 + h);\n"
-"	return pow(clamp((d - e) / (1. - e), 0., 1.), 0.7);\n"
+"	float e = texture(FPACloudDetail, p / 1400.).r * 0.3 * (0.6 + h);	// billows a sky pixel or more across, not fuzz\n"
+"	// thick as soon as it is cloud at all: the sharp outline the WMO gives cumulus\n"
+"	return 1. - exp(-clamp((d - e) / (1. - e), 0., 1.) * 10.);\n"
 "}\n"
 "\n"
 "float FPA_HG(float c, float g)\n"
@@ -2687,50 +2706,24 @@ FPA_SKY_FUNCS
 "		dot(lms, vec3(0.0259040371, 0.7827717662, -0.8086757660)));\n"
 "}\n"
 "\n"
-"// besides the palette, a ramp of the sky's own colors of the moment, from the\n"
-"// horizon's to the zenith's in fine steps, as a 256-color game gave its sky a\n"
-"// ramp of its own: the sky's fade then steps through its own shades, never\n"
-"// jumping to another ramp's hue in rings round the zenith (gl_rlight.c\n"
-"// FPA_DrawSkyPicture works out its OKLab once a frame)\n"
-"vec3 FPA_CutColor(int i, int n)\n"
-"{\n"
-"	if (i < n)\n"
-"		return texelFetch(FPASkyPalette, ivec2(i, 1), 0).rgb;\n"
-"	return clamp(mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, float(i - n) / float(FPA_SKYRAMP - 1)), 0., 1.);\n"
-"}\n"
-"\n"
+"// the cut: an even grid of colors in OKLab (40 steps of lightness, fine\n"
+"// steps of hue), each pixel dithered to its nearest corners by the 4x4\n"
+"// Bayer, as a 256-color game stepped its sky; neighboring colors are always\n"
+"// close, so the sky's fades never jump to another hue in rings\n"
 "vec3 FPA_SkyCut(vec3 c, ivec2 px)\n"
 "{\n"
-"	int n = int(FPAViewDir[0].w);\n"
-"	c = clamp(c, 0., 1.);\n"
-"	if (n <= 0)\n"
-"		return c;\n"
-"	vec3 lab = FPA_OKLab(c);\n"
-"	const vec3 wt = vec3(1.25, 1., 1.5);\n"
-"	float best = 1e9, next = 1e9;\n"
-"	int bi = 0, ni = 0;\n"
-"	for (int i = 0; i < n + FPA_SKYRAMP; i++)\n"
-"	{\n"
-"		vec3 e = ((i < n ? texelFetch(FPASkyPalette, ivec2(i, 0), 0).xyz : FPASkyRamp[i - n].xyz) - lab) * wt;\n"
-"		float dd = dot(e, e);\n"
-"		if (dd < best)\n"
-"		{\n"
-"			next = best;\n"
-"			ni = bi;\n"
-"			best = dd;\n"
-"			bi = i;\n"
-"		}\n"
-"		else if (dd < next)\n"
-"		{\n"
-"			next = dd;\n"
-"			ni = i;\n"
-"		}\n"
-"	}\n"
-"	vec3 a = (bi < n ? texelFetch(FPASkyPalette, ivec2(bi, 0), 0).xyz : FPASkyRamp[bi - n].xyz) * wt;\n"
-"	vec3 b = (ni < n ? texelFetch(FPASkyPalette, ivec2(ni, 0), 0).xyz : FPASkyRamp[ni - n].xyz) * wt;\n"
-"	float t = clamp(dot(lab * wt - a, b - a) / max(dot(b - a, b - a), 1e-9), 0., 1.);\n"
+"	const vec3 S = vec3(1. / 40., 0.02, 0.02);\n"
 "	ivec2 q = px & 3;\n"
-"	return FPA_CutColor(t > (FPA_BAYER[q.y * 4 + q.x] + 0.5) / 16. ? ni : bi, n);\n"
+"	vec3 g = FPA_OKLab(clamp(c, 0., 1.)) / S, f = floor(g);\n"
+"	vec3 k = (f + step(vec3((FPA_BAYER[q.y * 4 + q.x] + 0.5) / 16.), g - f)) * S;\n"
+"	vec3 lms = vec3(k.x + 0.3963377774 * k.y + 0.2158037573 * k.z,\n"
+"		k.x - 0.1055613458 * k.y - 0.0638541728 * k.z,\n"
+"		k.x - 0.0894841775 * k.y - 1.2914855480 * k.z);\n"
+"	lms = lms * lms * lms;\n"
+"	vec3 rgb = clamp(vec3(dot(lms, vec3(4.0767416621, -3.3077115913, 0.2309699292)),\n"
+"		dot(lms, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),\n"
+"		dot(lms, vec3(-0.0041960863, -0.7034186147, 1.7076147010))), 0., 1.);\n"
+"	return mix(rgb * 12.92, 1.055 * pow(rgb, vec3(1. / 2.4)) - 0.055, greaterThan(rgb, vec3(0.0031308)));\n"
 "}\n"
 "\n"
 "void main()\n"
@@ -2740,6 +2733,9 @@ FPA_SKY_FUNCS
 "		return;\n"
 "	vec2 s = (vec2(px) + 0.5) * FPASkyView.w / FPAPicSize.zw * 2. - 1.;\n"
 "	vec3 dir = normalize(FPAViewDir[0].xyz + s.x * FPAViewDir[1].xyz + s.y * FPAViewDir[2].xyz);\n"
+"	vec2 ds = 2. * FPASkyView.w / FPAPicSize.zw;	// one sky pixel, in s\n"
+"	FPA_PixR = normalize(FPAViewDir[0].xyz + (s.x + ds.x) * FPAViewDir[1].xyz + s.y * FPAViewDir[2].xyz) - dir;\n"
+"	FPA_PixU = normalize(FPAViewDir[0].xyz + s.x * FPAViewDir[1].xyz + (s.y + ds.y) * FPAViewDir[2].xyz) - dir;\n"
 "	vec3 c = FPA_SkyColor(vec3(dir.xy, dir.z * 3.));\n"
 "	imageStore(FPAPicture, px, vec4(FPA_SkyCut(c, px), 1.));\n"
 "}\n";
