@@ -1125,38 +1125,33 @@ static const float fpa_cover[FPA_WEATHER_KINDS]		= {0.f, 1.f, 1.f, 1.f, 1.f, 0.8
 static const float fpa_diffuse[FPA_WEATHER_KINDS]	= {0.35f, 0.56f, 0.38f, 0.19f, 0.44f, 0.36f};	// sky light on open ground at noon: with the sun, the server's light shares at full strength (clear 100%, overcast 45% ...)
 static const float fpa_wind[FPA_WEATHER_KINDS]		= {20.f, 50.f, 90.f, 320.f, 60.f, 4.f};	// units a second
 static const float fpa_fogsight = 3.f;		// squares seen in the thickest fog (the server's fog-sight)
-static const float fpa_noonheight[4] = {50.f, 70.f, 50.f, 30.f};	// the sun's height at noon by season, degrees (mid-season: FPA_NoonHeight)
-static const float fpa_noonlight[4] = {0.85f, 1.f, 0.85f, 0.7f};	// as the server's fpa_noon
+// the sun on the Earth's tilt (DESIGN.md "The sun follows the Earth's tilt"),
+// as the server's (game-world.c): the town at Marquette's latitude, the axis
+// tilted 23.44 degrees, the year starting on 1 March with the equinox 19 days in
+#define FPA_LATITUDE	46.5
+#define FPA_TILT		23.44
+#define FPA_EQUINOX		(19.0 / 365.0)
 
-// toward a body on its daily round: a = 0 rising in the east (+x), pi/2 due
-// south (-y) at its highest, pi setting in the west, below the ground after
-static void FPA_SkyDirection (float a, float height, vec3_t out)
+// toward a body at declination dec (radians) and hour h (a fraction of the
+// real day, 0.5 noon): x east, y north, z up
+static void FPA_SkyBody (double dec, double h, vec3_t out)
 {
-	float e = DEG2RAD (height);
-	out[0] = cos (a);
-	out[1] = -sin (a) * cos (e);
-	out[2] = sin (a) * sin (e);
-	VectorNormalize (out);
+	double lat = DEG2RAD (FPA_LATITUDE), a = 2.0 * M_PI * (h - 0.5);
+	out[0] = (float) (-cos (dec) * sin (a));
+	out[1] = (float) (cos (lat) * sin (dec) - sin (lat) * cos (dec) * cos (a));
+	out[2] = (float) (sin (lat) * sin (dec) + cos (lat) * cos (dec) * cos (a));
 }
 
-// a body's noon height (degrees) a fraction of the year in (0 the start of
-// spring): each season's at its middle, changing smoothly between, so the sun
-// and the moon never step in the sky when a season turns
-static float FPA_NoonHeight (double year)
-{
-	float mid = (fpa_noonheight[0] + fpa_noonheight[2]) * 0.5f, swing = (fpa_noonheight[1] - fpa_noonheight[3]) * 0.5f;
-	return mid + swing * (float) sin (2.0 * M_PI * (year - 0.125));
-}
-
-// where the sky stands in its day (0 sunrise, 0.5 sunset) at a fraction p of
-// the day's clock (0 dawn): of the 2-hour day dawn 15 minutes round sunrise,
-// day 60, dusk 15, night 30, the sky's speed in each (vt in dawn and dusk, vd
-// by day, vn by night; 1 the day's average) eased from one to the next over 5
-// minutes; as the server's fpa_sky_warp (game-world.c)
-static double FPA_SkyWarp (double p, double vt, double vd, double vn)
+// how far the sky has turned through its day at a fraction p of the day's
+// clock (0 sunrise): dawn the clock's first and last sixteenth, the day dp of
+// it, dusk an eighth, the night the rest; the sky's speed in each (vt in dawn
+// and dusk, vd by day, vn by night; 1 the day's average) eased from one to the
+// next over 5 minutes; as the server's fpa_sky_warp (game-world.c)
+static double FPA_SkyWarp (double p, double dp, double vt, double vd, double vn)
 {
 	static const double h = 1.0 / 48.0;
-	const double x[10] = {0, 1 / 16.0 - h, 1 / 16.0 + h, 9 / 16.0 - h, 9 / 16.0 + h, 11 / 16.0 - h, 11 / 16.0 + h,
+	const double b = 1.0 / 16.0 + dp;
+	const double x[10] = {0, 1 / 16.0 - h, 1 / 16.0 + h, b - h, b + h, b + 1 / 8.0 - h, b + 1 / 8.0 + h,
 		15 / 16.0 - h, 15 / 16.0 + h, 1};
 	const double v[10] = {vt, vt, vd, vd, vt, vt, vn, vn, vt, vt};
 	double s = 0.0;
@@ -1193,10 +1188,10 @@ void FPA_SetupSky (void)
 	static const float clearsky[3] = {0.75f, 0.85f, 1.f}, greysky[3] = {0.9f, 0.92f, 0.95f};
 	static const float moonsky[3] = {0.55f, 0.65f, 1.f};
 	double dt, turns, clock;
-	float f, phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight;
+	float phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight;
 	float zen[3], hor[3], c[3], sunc[3], skyc[3];
 	vec3_t sun, moon;
-	int i, season, kind;
+	int i, kind;
 	qboolean jumped;
 
 	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 13);	// fpasun .. fpacloudsc
@@ -1231,16 +1226,31 @@ void FPA_SetupSky (void)
 	fpa_turnnow += turns;
 	fpa_turn.value = fpa_turnnow;	// shown, not set: the cvar follows the clock
 
-	// the sun lingers at dawn and dusk and hurries through the night; the
-	// stars turn slowly through the night (6 times real) and make up the rest
-	// by day, when they can't be seen: the night sky turns that much from the
+	// the sun on its path for the day of the year (its declination); the
+	// day's clock starts at sunrise, dawn and dusk (1.5 real hours each) take
+	// 15 minutes, the other 90 shared so an hour of real day counts twice an
+	// hour of night (the server's fpa_sun_time). The stars turn slowly
+	// through dawn, dusk and the night (6 times real) and make up the rest by
+	// day, when they can't be seen: the night sky turns that much from the
 	// sun's place round the pole (the sky shader); the moon keeps its true
-	// place, rising and setting on time
-	clock = fmod (fpa_turnnow, fpa_dayturns) / fpa_dayturns;
-	f = (float) FPA_SkyWarp (clock, 0.5, 0.875, 1.75);
-	r_framedata.fpacloudsc[2] = (float) (2.0 * M_PI * (FPA_SkyWarp (clock, 0.5, 1.5, 0.5) - f));
-	season = (int) (fpa_turnnow / fpa_dayturns / fpa_seasondays) % 4;
-	phase = (float) (fmod (fpa_turnnow, fpa_moondays * fpa_dayturns) / (fpa_moondays * fpa_dayturns));
+	// place, rising and setting on time.
+	{
+		double year = 4.0 * fpa_seasondays * fpa_dayturns;
+		double dec = DEG2RAD (FPA_TILT) * sin (2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX));
+		double light = acos (CLAMP (-1.0, -tan (DEG2RAD (FPA_LATITUDE)) * tan (dec), 1.0)) * 48.0 / (2.0 * M_PI);
+		double dd = q_max (0.0, light - 1.5) / 24.0, nn = q_max (0.0, 22.5 - light) / 24.0;
+		double dp = 0.75 * 2.0 * dd / (2.0 * dd + nn), np = 0.75 - dp;
+		double s, g, hour, mdec;
+		clock = fmod (fpa_turnnow, fpa_dayturns) / fpa_dayturns;
+		s = FPA_SkyWarp (clock, dp, 0.5, dd / q_max (dp, 1e-6), nn / q_max (np, 1e-6));
+		g = FPA_SkyWarp (clock, dp, 0.5, (1.0 - 0.5 * (0.25 + np)) / q_max (dp, 1e-6), 0.5);
+		r_framedata.fpacloudsc[2] = (float) (2.0 * M_PI * (g - s));
+		hour = 0.5 - light / 48.0 + s;
+		phase = (float) (fmod (fpa_turnnow, fpa_moondays * fpa_dayturns) / (fpa_moondays * fpa_dayturns));
+		mdec = DEG2RAD (FPA_TILT) * sin (2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX + phase));
+		FPA_SkyBody (dec, hour, sun);
+		FPA_SkyBody (mdec, hour - phase, moon);
+	}
 
 	// the weather changes over FPA_WEATHER_CHANGE game turns
 	kind = CLAMP (0, (int) fpa_weather.value, FPA_WEATHER_KINDS - 1);
@@ -1325,8 +1335,6 @@ void FPA_SetupSky (void)
 	}
 
 	// the sun and the moon (the moon later each day by its phase, full at midnight)
-	FPA_SkyDirection (f * 2.f * M_PI, FPA_NoonHeight (fpa_turnnow / (4.0 * fpa_seasondays * fpa_dayturns)), sun);
-	FPA_SkyDirection ((f - phase) * 2.f * M_PI, FPA_NoonHeight (fpa_turnnow / (4.0 * fpa_seasondays * fpa_dayturns) + 0.5), moon);
 	full = (1.f - cos (phase * 2.f * M_PI)) * 0.5f;
 	VectorCopy (sun, r_framedata.fpasun);
 	r_framedata.fpasun[3] = 1.f;
@@ -1336,7 +1344,7 @@ void FPA_SetupSky (void)
 	// the sun's direct light: warm when low, a clear noon's sun 0.9; through cloud
 	t = FPA_Smoothstep (0.f, 0.45f, sun[2]);
 	sunc[0] = 1.f; sunc[1] = 0.6f + 0.33f * t; sunc[2] = 0.35f + 0.5f * t;
-	VectorScale (sunc, 0.9f * fpa_noonlight[season] * FPA_Smoothstep (-0.01f, 0.1f, sun[2]) * (1.f - cover), r_framedata.fpasuncolor);
+	VectorScale (sunc, 0.9f * FPA_Smoothstep (-0.01f, 0.1f, sun[2]) * (1.f - cover), r_framedata.fpasuncolor);
 	// the moon's: a full moon overhead a tenth of a clear noon (the server's
 	// moon-light); none while the sun is up, when it would not show (and cost a trace)
 	for (i = 0; i < 3; i++)
@@ -1345,7 +1353,7 @@ void FPA_SetupSky (void)
 
 	// the sky's light on the ground: day by the sun's height with twilight (the
 	// server's curve), and moonlight and starlight at night
-	day = FPA_Smoothstep (-0.2f, 0.6f, sin (f * 2.f * M_PI)) * fpa_noonlight[season];
+	day = FPA_Smoothstep (-0.2f, 0.6f, sun[2]);
 	dusk = exp (-(sun[2] / 0.18f) * (sun[2] / 0.18f));
 	FPA_Mix (clearsky, greysky, CLAMP (0.f, cover, 1.f), skyc);
 	FPA_Mix (skyc, duskhor, dusk * 0.5f * (1.f - cover), skyc);

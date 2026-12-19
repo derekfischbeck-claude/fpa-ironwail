@@ -757,7 +757,7 @@ NOISE_FUNCTIONS
 "	// the night, the rest by day; the same stars each night of the year);\n"\
 "	// by twilight (FPASun.z, the sine of the sun's height): the faintest out\n"\
 "	// from 18 degrees below, the brightest the last at dawn, gone by 3 below\n"\
-"	const vec3 P = vec3(0., 0.643, 0.766);\n"\
+"	const vec3 P = vec3(0., 0.6884, 0.7254);	// the pole, 46.5 degrees up in the north\n"\
 "	vec3 u = FPASun.xyz - P * dot(FPASun.xyz, P);\n"\
 "	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
 "	u = cos(FPACloudsC.z) * u - sin(FPACloudsC.z) * cross(P, u);\n"\
