@@ -452,6 +452,7 @@ typedef struct gpuframedata_s {
 	float	fpacloudsa[4];		// fpa: how much sky each kind of cloud covers (0-1): cumulus, stratocumulus, stratus, nimbostratus
 	float	fpacloudsb[4];		// fpa: cumulonimbus, altocumulus, altostratus, cirrus
 	float	fpacloudsc[4];		// fpa: cirrostratus, cirrocumulus, -, -
+	float	fpaskyview[4];		// fpa: the view's corner in its framebuffer (x, y), -, the sky picture's pixel in screen pixels (w)
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
@@ -464,6 +465,7 @@ void FPA_SkyInit (void);			// fpa: gl_fpasky.c
 void FPA_SetupSky (void);
 void FPA_DrawWeather (void);
 void FPA_DrawSnow (void);
+void FPA_DrawSkyPicture (void);
 
 extern gpulightbuffer_t r_lightbuffer;
 extern gpuframedata_t r_framedata;
@@ -584,6 +586,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_probes;
 	GLuint		fpa_weather;
 	GLuint		fpa_snow;
+	GLuint		fpa_sky;
 	GLuint		palette_init[3];	// [metric:naive/riemersma/oklab]
 	GLuint		palette_postprocess;
 } glprogs_t;

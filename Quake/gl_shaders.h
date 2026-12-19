@@ -310,6 +310,7 @@ NOISE_FUNCTIONS
 "	vec4	FPACloudsA;\n"\
 "	vec4	FPACloudsB;\n"\
 "	vec4	FPACloudsC;\n"\
+"	vec4	FPASkyView;\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -614,6 +615,7 @@ NOISE_FUNCTIONS
 "// sky: FPACloudsA (cumulus, stratocumulus, stratus, nimbostratus), FPACloudsB\n"\
 "// (cumulonimbus, altocumulus, altostratus, cirrus), FPACloudsC\n"\
 "// (cirrostratus, cirrocumulus); FPAClouds.xy the upper wind's direction\n"\
+"vec3 FPA_Cumulus(vec3 col, vec3 d);\n"\
 "vec3 FPA_Clouds(vec3 col, vec3 d, float h, float cs)\n"\
 "{\n"\
 "	vec2 sd = length(FPASun.xy) > 1e-3 ? normalize(FPASun.xy) : vec2(1., 0.);\n"\
@@ -627,7 +629,6 @@ NOISE_FUNCTIONS
 "		// about 9 km up: six times as far as the low clouds, so its shapes look\n"\
 "		// small and fine, and it drifts slowly across the sky\n"\
 "		vec2 uv = d.xy / (h + 0.08) * 4. - FPACloudPos.zw * 0.0000147;\n"\
-"		uv = floor(uv * 45.) / 45.;\n"\
 "		vec4 sun = FPA_CloudSun(0.06);\n"\
 "		vec3 c = FPA_CloudColor(sun, 1., 0., cs);\n"\
 "		float a = 0.;\n"\
@@ -649,7 +650,7 @@ NOISE_FUNCTIONS
 "		{\n"\
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
 "			float g = clamp(FPA_Fbm(uv * 0.5) * 1.6 - 1.05 + FPACloudsC.y, 0., 1.);\n"\
-"			vec2 sc = FPA_ScaleCloud(q * vec2(7., 10.) + vec2(0., 0.4 * sin(q.x * 2.)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g);\n"\
+"			vec2 sc = FPA_ScaleCloud(q * vec2(16., 22.) + vec2(0., 0.9 * sin(q.x * 4.5)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g);	// grains under a degree (WMO)\n"\
 "			a = max(a, sc.x * 0.7);\n"\
 "		}\n"\
 "		a = mix(min(FPACloudsB.w * 0.5 + FPACloudsC.x * 0.35 + FPACloudsC.y * 0.4, 1.), a, smoothstep(0.03, 0.3, h));\n"\
@@ -670,7 +671,6 @@ NOISE_FUNCTIONS
 "	if (FPACloudsB.y + FPACloudsB.z > 0.01)\n"\
 "	{\n"\
 "		vec2 uv = d.xy / (h + 0.1) * 2.2 - (FPACloudPos.xy + FPACloudPos.zw) * 0.5 * 0.000021;	// about 4 km up\n"\
-"		uv = floor(uv * 60.) / 60.;\n"\
 "		vec4 sun = FPA_CloudSun(0.035);\n"\
 "		float a = 0., shade = 1., dark = 0.;\n"\
 "		if (FPACloudsB.z > 0.01)\n"\
@@ -691,25 +691,20 @@ NOISE_FUNCTIONS
 "		col = mix(col, FPA_CloudColor(sun, shade, dark, cs), a * fade);\n"\
 "	}\n"\
 "\n"\
-"	// low: cumulus puffs, the lumpy stratocumulus sheet, flat gray stratus,\n"\
-"	// dark nimbostratus with ragged scud, and the cumulonimbus's dark base\n"\
-"	if (dot(FPACloudsA, vec4(1.)) + FPACloudsB.x > 0.01)\n"\
+"	// cumulus, as volumes (the sky picture's compute shader)\n"\
+"	col = FPA_Cumulus(col, d);\n"\
+"\n"\
+"	// low: the lumpy stratocumulus sheet, flat gray stratus, dark\n"\
+"	// nimbostratus with ragged scud, and the cumulonimbus's dark base\n"\
+"	if (FPACloudsA.y + FPACloudsA.z + FPACloudsA.w + FPACloudsB.x > 0.01)\n"\
 "	{\n"\
 "		vec2 uv = d.xy / (h + 0.12) * 1.2 - FPACloudPos.xy * 0.000032;	// about 1.5 km up\n"\
-"		uv = floor(uv * 40.) / 40.;\n"\
 "		vec4 sun = FPA_CloudSun(0.015);\n"\
 "		float a = 0., shade = 1., dark = 0.;\n"\
 "		float big = FPA_Fbm(uv * 0.7), puff = 1. - FPA_Cells(uv * 1.6);\n"\
 "		float tosun = FPA_Fbm((uv + sd * 0.06) * 0.7) * 0.5 + (1. - FPA_Cells((uv + sd * 0.06) * 1.6)) * 0.5;\n"\
 "		float lump = big * 0.5 + puff * 0.5;\n"\
 "		float lit = clamp(0.6 + (lump - tosun) * 6., 0.25, 1.2);\n"\
-"		if (FPACloudsA.x > 0.01)		// cumulus\n"\
-"		{\n"\
-"			float cu = FPA_Cover(lump * (0.7 + 0.5 * FPA_Fbm(uv * 3.1)), 0.15 + FPACloudsA.x * 0.75, 0.04);\n"\
-"			a = max(a, cu);\n"\
-"			shade = mix(shade, lit, cu);\n"\
-"			dark = max(dark, 0.12 * cu);\n"\
-"		}\n"\
 "		if (FPACloudsA.y > 0.01)		// stratocumulus\n"\
 "		{\n"\
 "			float n = big * 0.6 + (1. - FPA_Cells(uv * 2.4)) * 0.4;\n"\
@@ -737,7 +732,7 @@ NOISE_FUNCTIONS
 "			a = max(a, cb);\n"\
 "			dark = max(dark, (0.7 + 0.1 * puff) * cb);\n"\
 "		}\n"\
-"		a = mix(max(max(FPACloudsA.x * 0.6, FPACloudsA.y), max(max(FPACloudsA.z, FPACloudsA.w), FPACloudsB.x)), a, smoothstep(0.03, 0.3, h));\n"\
+"		a = mix(max(FPACloudsA.y, max(max(FPACloudsA.z, FPACloudsA.w), FPACloudsB.x)), a, smoothstep(0.03, 0.3, h));\n"\
 "		col = mix(col, FPA_CloudColor(sun, shade, dark, cs), a * fade);\n"\
 "	}\n"\
 "\n"\
@@ -1472,8 +1467,7 @@ NOISE_FUNCTIONS
 "#endif\n"
 "\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
-"\n"
-FPA_SKY_FUNCS
+"layout(binding=9) uniform sampler2D FPASkyPicture;	// fpa: the sky, drawn coarse (gl_rlight.c FPA_DrawSkyPicture)\n"
 "\n"
 "void main()\n"
 "{\n"
@@ -1483,8 +1477,8 @@ FPA_SKY_FUNCS
 "#endif\n"
 "	if (FPASun.w != 0.)\n"
 "	{\n"
-"		out_fragcolor = vec4(FPA_SkyColor(in_dir), 1.);\n"
-"		out_fragcolor.rgb += SUPPRESS_BANDING() * ScreenDither;\n"
+"		ivec2 q = ivec2(floor((gl_FragCoord.xy - FPASkyView.xy) / FPASkyView.w));\n"
+"		out_fragcolor = vec4(texelFetch(FPASkyPicture, clamp(q, ivec2(0), textureSize(FPASkyPicture, 0) - 1), 0).rgb, 1.);\n"
 "		return;\n"
 "	}\n"
 "	vec2 uv = normalize(in_dir).xy * (189.0 / 64.0);\n"
@@ -2570,6 +2564,169 @@ PALETTE_BUFFER
 "	color = pow(color, vec3(gamma));\n"
 "	uvec3 dst = uvec3(clamp(color, 0., 1.) * 255. + .5);\n"
 "	DstPalette[idx] = dst.r | (dst.g << 8) | (dst.b << 16) | 0xff000000u;\n"
+"}\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: the sky, drawn coarse and cut to its palette (gl_rlight.c FPA_DrawSkyPicture)
+//
+////////////////////////////////////////////////////////////////
+
+static const char fpa_sky_compute_shader[] =
+FRAMEDATA_BUFFER
+FPA_SKY_FUNCS
+"layout(local_size_x=8, local_size_y=8) in;\n"
+"\n"
+"layout(location=0) uniform vec4 FPAViewDir[3];	// ahead (w: the sky palette's colors, 0 none); right and up, each times the tangent of half the view\n"
+"layout(location=3) uniform vec4 FPAPicSize;	// the picture's width and height; the view's, in screen pixels\n"
+"layout(binding=7) uniform sampler3D FPACloudShape;	// billowed noise, the clouds' shapes\n"
+"layout(binding=8) uniform sampler3D FPACloudDetail;	// finer billows, eating at their edges\n"
+"layout(binding=10) uniform sampler2D FPASkyPalette;	// row 0 each color in OKLab, row 1 as it is\n"
+"layout(rgba8, binding=2) uniform writeonly image2D FPAPicture;\n"
+"\n"
+"// a 4 by 4 ordered pattern (Bayer's), 0-15\n"
+"const float FPA_BAYER[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);\n"
+"\n"
+"// Cumulus as volumes (DESIGN.md \"3D cumulus, in the pixel look\"), meters: a\n"
+"// flat base, the tops higher the more cumulus there is (humilis to mediocris),\n"
+"// each cloud's own top set by a slow field over the ground\n"
+"const float FPA_CU_BASE = 1100.;\n"
+"\n"
+"float FPA_CuDensity(vec3 p, float top, float cover)\n"
+"{\n"
+"	if (p.z <= FPA_CU_BASE || p.z >= top)\n"
+"		return 0.;\n"
+"	float h = (p.z - FPA_CU_BASE) / (top - FPA_CU_BASE);\n"
+"	float grow = 0.2 + 0.8 * pow(FPA_Noise(p.xy / 560.), 1.5);\n"
+"	float prof = clamp(h / 0.06, 0., 1.) * clamp((grow - h) / (0.45 * grow), 0., 1.);	// a flat base, rounded tops\n"
+"	if (prof <= 0.)\n"
+"		return 0.;\n"
+"	float c = 0.2 + 0.4 * cover;\n"
+"	float d = clamp((texture(FPACloudShape, p / 7000.).r * prof - (1. - c)) / c, 0., 1.);\n"
+"	if (d <= 0.)\n"
+"		return 0.;\n"
+"	float e = texture(FPACloudDetail, p / 700.).r * 0.45 * (0.6 + h);\n"
+"	return pow(clamp((d - e) / (1. - e), 0., 1.), 0.7);\n"
+"}\n"
+"\n"
+"float FPA_HG(float c, float g)\n"
+"{\n"
+"	return (1. - g * g) / (12.566 * pow(1. + g * g - 2. * g * c, 1.5));\n"
+"}\n"
+"\n"
+"// the sky behind (col) seen through the cumulus along d: sunlight marched\n"
+"// through the cloud to each point (dark flat bases, bright tops, a bright rim\n"
+"// toward the sun), the sky's light from above and less from below, far clouds\n"
+"// fading into the horizon's haze\n"
+"vec3 FPA_Cumulus(vec3 col, vec3 d)\n"
+"{\n"
+"	float cover = FPACloudsA.x;\n"
+"	if (cover < 0.01 || d.z < 0.015)\n"
+"		return col;\n"
+"	float top = FPA_CU_BASE + 700. + 2300. * cover;\n"
+"	float t0 = FPA_CU_BASE / d.z, t1 = min(top / d.z, 40000.);\n"
+"	vec3 o = vec3(FPACloudPos.xy / 28., 0.);	// the wind's drift, units to meters\n"
+"	vec4 sun = FPA_CloudSun(0.015);\n"
+"	vec3 sunc = sun.rgb * sun.a * 5. * (1. - 0.4 * FPAWeather.w);\n"
+"	vec3 amb = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.6);\n"
+"	amb = mix(vec3(dot(amb, vec3(0.333))), amb, 0.45) * 0.85 + FPAMoonColor.rgb * 3.;	// the sky's light, grayer than the sky\n"
+"	float cs = dot(d, FPASun.xyz);\n"
+"	float phase = (0.7 * FPA_HG(cs, 0.6) + 0.3 * FPA_HG(cs, -0.2)) * 12.566;\n"
+"	// each ray starts a little further in by a 4 by 4 pattern (Bayer's), so\n"
+"	// the steps through the cloud show as an even dither, not as speckle\n"
+"	ivec2 b = ivec2(gl_GlobalInvocationID.xy) & 3;\n"
+"	float jit = (FPA_BAYER[b.y * 4 + b.x] + 0.5) / 16.;\n"
+"	const int STEPS = 56;\n"
+"	const float SIG = 0.035;\n"
+"	float dt = (t1 - t0) / float(STEPS), trans = 1.;\n"
+"	vec3 acc = vec3(0.);\n"
+"	for (int i = 0; i < STEPS && trans > 0.03; i++)\n"
+"	{\n"
+"		vec3 p = o + d * (t0 + (float(i) + jit) * dt);\n"
+"		float rho = FPA_CuDensity(p, top, cover);\n"
+"		if (rho < 0.003)\n"
+"			continue;\n"
+"		float od = 0., st = 80.;\n"
+"		for (int l = 0; l < 5; l++)\n"
+"		{\n"
+"			od += FPA_CuDensity(p + FPASun.xyz * st * (float(l) + 0.5), top, cover) * st;\n"
+"			st *= 1.6;\n"
+"		}\n"
+"		float tl = exp(-od * SIG * 0.55) * 0.7 + exp(-od * SIG * 0.15) * 0.3;\n"
+"		float powder = 1. - exp(-rho * 16.);\n"
+"		float h = clamp((p.z - FPA_CU_BASE) / (top - FPA_CU_BASE), 0., 1.);\n"
+"		vec3 lit = sunc * tl * powder * phase * 0.3 + amb * mix(0.36, 0.8, h);\n"
+"		// the brightest eased toward a little over white, keeping their color (a\n"
+"		// gold edge stays gold)\n"
+"		float m = max(lit.r, max(lit.g, lit.b));\n"
+"		if (m > 0.8)\n"
+"			lit *= (0.8 + 0.35 * (1. - exp(-(m - 0.8) / 0.35))) / m;\n"
+"		float a = 1. - exp(-rho * SIG * dt);\n"
+"		acc += trans * a * lit;\n"
+"		trans *= 1. - a;\n"
+"	}\n"
+"	float fade = exp(-max(0., t0 - 6000.) / 14000.);\n"
+"	return acc * fade + col * (1. - (1. - trans) * fade);\n"
+"}\n"
+"\n"
+"// the sky's colors cut to its palette, the nearest by eye (OKLab, as the\n"
+"// palette's software look does), no smoothing; between the nearest two\n"
+"// colors by an ordered 4 by 4 pattern (Bayer's), so a gradient steps in\n"
+"// dithered bands as 256-color skies did\n"
+"vec3 FPA_OKLab(vec3 c)\n"
+"{\n"
+"	c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));\n"
+"	vec3 lms = vec3(dot(c, vec3(0.4122214708, 0.5363325363, 0.0514459929)),\n"
+"		dot(c, vec3(0.2119034982, 0.6806995451, 0.1073969566)),\n"
+"		dot(c, vec3(0.0883024619, 0.2817188376, 0.6299787005)));\n"
+"	lms = pow(lms, vec3(1. / 3.));\n"
+"	return vec3(dot(lms, vec3(0.2104542553, 0.7936177850, -0.0040720468)),\n"
+"		dot(lms, vec3(1.9779984951, -2.4285922050, 0.4505937099)),\n"
+"		dot(lms, vec3(0.0259040371, 0.7827717662, -0.8086757660)));\n"
+"}\n"
+"\n"
+"vec3 FPA_SkyCut(vec3 c, ivec2 px)\n"
+"{\n"
+"	int n = int(FPAViewDir[0].w);\n"
+"	c = clamp(c, 0., 1.);\n"
+"	if (n <= 0)\n"
+"		return c;\n"
+"	vec3 lab = FPA_OKLab(c);\n"
+"	const vec3 wt = vec3(1.25, 1., 1.5);\n"
+"	float best = 1e9, next = 1e9;\n"
+"	int bi = 0, ni = 0;\n"
+"	for (int i = 0; i < n; i++)\n"
+"	{\n"
+"		vec3 e = (texelFetch(FPASkyPalette, ivec2(i, 0), 0).xyz - lab) * wt;\n"
+"		float dd = dot(e, e);\n"
+"		if (dd < best)\n"
+"		{\n"
+"			next = best;\n"
+"			ni = bi;\n"
+"			best = dd;\n"
+"			bi = i;\n"
+"		}\n"
+"		else if (dd < next)\n"
+"		{\n"
+"			next = dd;\n"
+"			ni = i;\n"
+"		}\n"
+"	}\n"
+"	vec3 a = texelFetch(FPASkyPalette, ivec2(bi, 0), 0).xyz * wt, b = texelFetch(FPASkyPalette, ivec2(ni, 0), 0).xyz * wt;\n"
+"	float t = clamp(dot(lab * wt - a, b - a) / max(dot(b - a, b - a), 1e-9), 0., 1.);\n"
+"	ivec2 q = px & 3;\n"
+"	return texelFetch(FPASkyPalette, ivec2(t > (FPA_BAYER[q.y * 4 + q.x] + 0.5) / 16. ? ni : bi, 1), 0).rgb;\n"
+"}\n"
+"\n"
+"void main()\n"
+"{\n"
+"	ivec2 px = ivec2(gl_GlobalInvocationID.xy);\n"
+"	if (px.x >= int(FPAPicSize.x) || px.y >= int(FPAPicSize.y))\n"
+"		return;\n"
+"	vec2 s = (vec2(px) + 0.5) * FPASkyView.w / FPAPicSize.zw * 2. - 1.;\n"
+"	vec3 dir = normalize(FPAViewDir[0].xyz + s.x * FPAViewDir[1].xyz + s.y * FPAViewDir[2].xyz);\n"
+"	vec3 c = FPA_SkyColor(vec3(dir.xy, dir.z * 3.));\n"
+"	imageStore(FPAPicture, px, vec4(FPA_SkyCut(c, px), 1.));\n"
 "}\n";
 
 ////////////////////////////////////////////////////////////////

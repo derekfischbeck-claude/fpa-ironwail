@@ -1929,6 +1929,8 @@ void R_RenderScene (void)
 
 	R_DrawParticles (false);
 
+	FPA_DrawSkyPicture (); // fpa: the sky, drawn coarse
+
 	Sky_DrawSky (); //johnfitz
 
 	R_DrawWater (false);

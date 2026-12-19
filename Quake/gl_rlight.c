@@ -726,9 +726,19 @@ void FPA_BuildLightGrid (void)
 	Con_DPrintf ("fpa light grid: %d x %d x %d cells, %d fixed lights\n", fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfixed);
 }
 
+static void FPA_SkyViewport (int *x, int *y, int *w, int *h);
+#define FPA_SKY_PIXEL	4		// screen pixels a side of one of the sky's
+
 void FPA_SetFrameLightGrid (void)
 {
+	int vx, vy, vw, vh;
+
 	FPA_SetupSky ();
+	FPA_SkyViewport (&vx, &vy, &vw, &vh);
+	r_framedata.fpaskyview[0] = (float) vx;
+	r_framedata.fpaskyview[1] = (float) vy;
+	r_framedata.fpaskyview[2] = 0.f;
+	r_framedata.fpaskyview[3] = (float) FPA_SKY_PIXEL;
 	r_framedata.fpagrid[0] = fpa_gridorigin[0];
 	r_framedata.fpagrid[1] = fpa_gridorigin[1];
 	r_framedata.fpagrid[2] = fpa_gridorigin[2];
@@ -1546,6 +1556,252 @@ void FPA_DrawSnow (void)
 	if (n)
 		GL_Uniform4fvFunc (2, n, posts);
 	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 2 * (FPA_SNOW_QUADS + 1), FPA_SNOW_QUADS);
+	GL_EndGroup ();
+}
+
+/*
+=============
+The sky picture (DESIGN.md "3D cumulus, in the pixel look")
+
+The whole sky (its colors, the sun, the moon, the stars, the flat cloud layers
+and the cumulus as volumes) drawn by a compute shader into a picture a quarter
+of the view each way, cut to the sky's palette (gfx/skypalette.lmp, made by
+game/tools/make_base.py) with no smoothing; the sky's surfaces show it square
+pixel by pixel. The cumulus read two tiling noise textures made here.
+=============
+*/
+extern float	r_fovx, r_fovy;	// gl_rmain.c
+
+static GLuint	fpa_cloudshape, fpa_clouddetail, fpa_skypalette, fpa_skypicture;
+static int		fpa_skypicw, fpa_skypich, fpa_skycolors = -1;
+static unsigned	fpa_noiseseed;
+
+static float FPA_NoiseRand (void)
+{
+	fpa_noiseseed = fpa_noiseseed * 1664525u + 1013904223u;
+	return (fpa_noiseseed >> 8) / 16777216.f;
+}
+
+// tiling 3D Worley noise over n^3 voxels, cells a side, inverted (1 at the points)
+static void FPA_Worley (float *out, int n, int cells, float weight)
+{
+	float	*pts = (float *) malloc (cells * cells * cells * 3 * sizeof (float));
+	int		x, y, z, i, j, k;
+
+	for (i = 0; i < cells * cells * cells * 3; i++)
+		pts[i] = FPA_NoiseRand ();
+	for (z = 0; z < n; z++)
+		for (y = 0; y < n; y++)
+			for (x = 0; x < n; x++)
+			{
+				float px = (x + 0.5f) / n * cells, py = (y + 0.5f) / n * cells, pz = (z + 0.5f) / n * cells, best = 9.f;
+				int cx = (int) px, cy = (int) py, cz = (int) pz;
+				for (k = -1; k <= 1; k++)
+					for (j = -1; j <= 1; j++)
+						for (i = -1; i <= 1; i++)
+						{
+							int a = cx + i, b = cy + j, c = cz + k;
+							float *p = pts + ((((c + cells) % cells) * cells + (b + cells) % cells) * cells + (a + cells) % cells) * 3;
+							float dx = a + p[0] - px, dy = b + p[1] - py, dz = c + p[2] - pz;
+							best = q_min (best, dx * dx + dy * dy + dz * dz);
+						}
+				out[(z * n + y) * n + x] += weight * (1.f - q_min (1.f, sqrtf (best)));
+			}
+	free (pts);
+}
+
+// tiling 3D value noise over n^3 voxels, cells a side, smoothly between
+static void FPA_ValueNoise (float *out, int n, int cells, float weight)
+{
+	float	*v = (float *) malloc (cells * cells * cells * sizeof (float));
+	int		x, y, z, i;
+
+	for (i = 0; i < cells * cells * cells; i++)
+		v[i] = FPA_NoiseRand ();
+	for (z = 0; z < n; z++)
+		for (y = 0; y < n; y++)
+			for (x = 0; x < n; x++)
+			{
+				float g[3] = {(float) x / n * cells, (float) y / n * cells, (float) z / n * cells}, f[3], s = 0.f;
+				int c[3], a, b, d;
+				for (i = 0; i < 3; i++)
+				{
+					c[i] = (int) g[i];
+					f[i] = g[i] - c[i];
+					f[i] = f[i] * f[i] * (3.f - 2.f * f[i]);
+				}
+				for (d = 0; d < 2; d++)
+					for (b = 0; b < 2; b++)
+						for (a = 0; a < 2; a++)
+							s += (a ? f[0] : 1.f - f[0]) * (b ? f[1] : 1.f - f[1]) * (d ? f[2] : 1.f - f[2])
+								* v[(((c[2] + d) % cells) * cells + (c[1] + b) % cells) * cells + (c[0] + a) % cells];
+				out[(z * n + y) * n + x] += weight * s;
+			}
+	free (v);
+}
+
+static GLuint FPA_NoiseTexture (const float *v, int n, const char *name)
+{
+	byte	*b = (byte *) malloc (n * n * n);
+	GLuint	tex;
+	int		i;
+
+	for (i = 0; i < n * n * n; i++)
+		b[i] = (byte) (CLAMP (0.f, v[i], 1.f) * 255.f + 0.5f);
+	glGenTextures (1, &tex);
+	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_3D, tex);
+	GL_ObjectLabelFunc (GL_TEXTURE, tex, -1, name);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_R8, n, n, n, 0, GL_RED, GL_UNSIGNED_BYTE, b);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
+	free (b);
+	return tex;
+}
+
+// the clouds' noise: the shapes from smooth noise carved by billows (64 a
+// side), the edges' finer billows (32 a side); the same every run
+static void FPA_MakeCloudNoise (void)
+{
+	const int	n = 64, m = 32;
+	float		*pw = (float *) calloc (n * n * n, sizeof (float));
+	float		*wf = (float *) calloc (n * n * n, sizeof (float));
+	float		*det = (float *) calloc (m * m * m, sizeof (float));
+	int			i;
+
+	fpa_noiseseed = 7u;
+	FPA_ValueNoise (pw, n, 4, 0.55f);
+	FPA_ValueNoise (pw, n, 8, 0.25f);
+	FPA_ValueNoise (pw, n, 16, 0.2f);
+	FPA_Worley (wf, n, 4, 0.625f);
+	FPA_Worley (wf, n, 8, 0.25f);
+	FPA_Worley (wf, n, 16, 0.125f);
+	for (i = 0; i < n * n * n; i++)
+		pw[i] = 0.15f + (pw[i] - (1.f - wf[i]) * 0.55f) / 0.85f * 1.1f;
+	FPA_Worley (det, m, 4, 0.625f);
+	FPA_Worley (det, m, 8, 0.25f);
+	FPA_Worley (det, m, 16, 0.125f);
+	fpa_cloudshape = FPA_NoiseTexture (pw, n, "fpa cloud shapes");
+	fpa_clouddetail = FPA_NoiseTexture (det, m, "fpa cloud detail");
+	free (pw);
+	free (wf);
+	free (det);
+}
+
+// the sky's palette: row 0 each color in OKLab, row 1 the color itself
+static void FPA_LoadSkyPalette (void)
+{
+	byte	*data = COM_LoadMallocFile ("gfx/skypalette.lmp", NULL);
+	float	*t;
+	int		i, j, n;
+
+	fpa_skycolors = 0;
+	if (!data)
+		return;
+	n = (int) (com_filesize / 3);
+	t = (float *) malloc (n * 2 * 4 * sizeof (float));
+	for (i = 0; i < n; i++)
+	{
+		float c[3], l, m, s;
+		for (j = 0; j < 3; j++)
+		{
+			float v = data[i * 3 + j] / 255.f;
+			t[(n + i) * 4 + j] = v;
+			c[j] = v > 0.04045f ? powf ((v + 0.055f) / 1.055f, 2.4f) : v / 12.92f;
+		}
+		l = cbrtf (0.4122214708f * c[0] + 0.5363325363f * c[1] + 0.0514459929f * c[2]);
+		m = cbrtf (0.2119034982f * c[0] + 0.6806995451f * c[1] + 0.1073969566f * c[2]);
+		s = cbrtf (0.0883024619f * c[0] + 0.2817188376f * c[1] + 0.6299787005f * c[2]);
+		t[i * 4 + 0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
+		t[i * 4 + 1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+		t[i * 4 + 2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+		t[i * 4 + 3] = t[(n + i) * 4 + 3] = 1.f;
+	}
+	glGenTextures (1, &fpa_skypalette);
+	GL_BindNative (GL_TEXTURE10, GL_TEXTURE_2D, fpa_skypalette);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_skypalette, -1, "fpa sky palette");
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA32F, n, 2, 0, GL_RGBA, GL_FLOAT, t);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	free (t);
+	free (data);
+	fpa_skycolors = n;
+}
+
+// where the view is in its framebuffer, as R_SetupGL sets the viewport
+static void FPA_SkyViewport (int *x, int *y, int *w, int *h)
+{
+	if (!GL_NeedsSceneEffects ())
+	{
+		*x = glx + r_refdef.vrect.x;
+		*y = gly + glheight - r_refdef.vrect.y - r_refdef.vrect.height;
+		*w = r_refdef.vrect.width;
+		*h = r_refdef.vrect.height;
+	}
+	else
+	{
+		*x = *y = 0;
+		*w = (int) (r_refdef.vrect.width / r_refdef.scale);
+		*h = (int) (r_refdef.vrect.height / r_refdef.scale);
+	}
+}
+
+/*
+=============
+FPA_DrawSkyPicture
+=============
+*/
+void FPA_DrawSkyPicture (void)
+{
+	int		x, y, w, h, pw, ph;
+	float	tx = tanf (DEG2RAD (r_fovx) * 0.5f), ty = tanf (DEG2RAD (r_fovy) * 0.5f), v[12];
+
+	if (!r_framedata.fpasun[3] || !glprogs.fpa_sky)
+		return;
+	if (!fpa_cloudshape)
+		FPA_MakeCloudNoise ();
+	if (fpa_skycolors < 0)
+		FPA_LoadSkyPalette ();
+	FPA_SkyViewport (&x, &y, &w, &h);
+	pw = (w + FPA_SKY_PIXEL - 1) / FPA_SKY_PIXEL;
+	ph = (h + FPA_SKY_PIXEL - 1) / FPA_SKY_PIXEL;
+	if (!fpa_skypicture || pw != fpa_skypicw || ph != fpa_skypich)
+	{
+		if (!fpa_skypicture)
+			glGenTextures (1, &fpa_skypicture);
+		GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_skypicture);
+		GL_ObjectLabelFunc (GL_TEXTURE, fpa_skypicture, -1, "fpa sky picture");
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		fpa_skypicw = pw;
+		fpa_skypich = ph;
+	}
+
+	v[0] = vpn[0];		v[1] = vpn[1];		v[2] = vpn[2];		v[3] = (float) fpa_skycolors;
+	v[4] = vright[0] * tx;	v[5] = vright[1] * tx;	v[6] = vright[2] * tx;	v[7] = 0.f;
+	v[8] = vup[0] * ty;		v[9] = vup[1] * ty;		v[10] = vup[2] * ty;	v[11] = 0.f;
+
+	GL_BeginGroup ("fpa sky");
+	GL_UseProgram (glprogs.fpa_sky);
+	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_3D, fpa_cloudshape);
+	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_3D, fpa_clouddetail);
+	if (fpa_skypalette)
+		GL_BindNative (GL_TEXTURE10, GL_TEXTURE_2D, fpa_skypalette);
+	GL_Uniform4fvFunc (0, 3, v);
+	GL_Uniform4fFunc (3, (float) pw, (float) ph, (float) w, (float) h);
+	GL_BindImageTextureFunc (2, fpa_skypicture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+	GL_DispatchComputeFunc ((pw + 7) / 8, (ph + 7) / 8, 1);
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_skypicture);
 	GL_EndGroup ();
 }
 
