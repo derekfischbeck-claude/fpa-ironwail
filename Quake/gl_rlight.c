@@ -1142,6 +1142,28 @@ static void FPA_SkyBody (double dec, double h, vec3_t out)
 	out[2] = (float) (sin (lat) * sin (dec) + cos (lat) * cos (dec) * cos (a));
 }
 
+// a body seen through the air: its light bent down to us, lifting it 34
+// arcminutes on the horizon, 5 at 10 degrees up, nearly none overhead
+// (Saemundsson's formula, from the true height), easing off below the horizon
+// and gone 3 degrees down; as the server's fpa_refract (game-world.c). The sky
+// shader undoes it per pixel (FPA_Unrefract), so a low sun shows squashed.
+static void FPA_Refract (vec3_t v)
+{
+	double h = RAD2DEG (asin (CLAMP (-1.0, (double) v[2], 1.0)));
+	double k = q_max (h, -1.0), lift, a, c;
+	lift = 1.02 / tan (DEG2RAD (k + 10.3 / (k + 5.11))) / 60.0;
+	if (h < -1.0)
+		lift *= q_max (0.0, (h + 3.0) / 2.0);
+	a = DEG2RAD (q_min (90.0, h + lift));
+	c = sqrt (v[0] * v[0] + v[1] * v[1]);
+	if (c > 1e-6)
+	{
+		v[0] = (float) (v[0] / c * cos (a));
+		v[1] = (float) (v[1] / c * cos (a));
+	}
+	v[2] = (float) sin (a);
+}
+
 // how far the sky has turned through its day at a fraction p of the day's
 // clock (0 sunrise): dawn the clock's first and last sixteenth, the day dp of
 // it, dusk an eighth, the night the rest; the sky's speed in each (vt in dawn
@@ -1237,7 +1259,8 @@ void FPA_SetupSky (void)
 	{
 		double year = 4.0 * fpa_seasondays * fpa_dayturns;
 		double dec = DEG2RAD (FPA_TILT) * sin (2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX));
-		double light = acos (CLAMP (-1.0, -tan (DEG2RAD (FPA_LATITUDE)) * tan (dec), 1.0)) * 48.0 / (2.0 * M_PI);
+		double lat = DEG2RAD (FPA_LATITUDE);	// sunrise and sunset: the sun's top edge on the horizon (its middle 0.833 degrees below)
+		double light = acos (CLAMP (-1.0, (sin (DEG2RAD (-0.833)) - sin (lat) * sin (dec)) / (cos (lat) * cos (dec)), 1.0)) * 48.0 / (2.0 * M_PI);
 		double dd = q_max (0.0, light - 1.5) / 24.0, nn = q_max (0.0, 22.5 - light) / 24.0;
 		double dp = 0.75 * 2.0 * dd / (2.0 * dd + nn), np = 0.75 - dp;
 		double s, g, hour, mdec;
@@ -1250,6 +1273,8 @@ void FPA_SetupSky (void)
 		mdec = DEG2RAD (FPA_TILT) * sin (2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX + phase));
 		FPA_SkyBody (dec, hour, sun);
 		FPA_SkyBody (mdec, hour - phase, moon);
+		FPA_Refract (sun);
+		FPA_Refract (moon);
 	}
 
 	// the weather changes over FPA_WEATHER_CHANGE game turns

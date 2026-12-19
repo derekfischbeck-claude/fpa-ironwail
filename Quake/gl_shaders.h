@@ -743,11 +743,27 @@ NOISE_FUNCTIONS
 "\n"\
 "	return col;\n"\
 "}\n"\
+"// where a direction seen through the air truly points: the bending undone\n"\
+"// (Bennett's formula, from the seen height), as gl_rlight.c FPA_Refract lifts\n"\
+"// the sun and moon; so the stars, the moon and a low sun's disc are drawn where\n"\
+"// the bent light puts them, the sun squashed on the horizon\n"\
+"vec3 FPA_Unrefract(vec3 a)\n"\
+"{\n"\
+"	float e = degrees(asin(clamp(a.z, -1., 1.))), t;\n"\
+"	if (e > -0.353)\n"\
+"		t = e - 1. / (60. * tan(radians(e + 7.31 / (e + 4.4))));\n"\
+"	else\n"\
+"		t = min(e, (e - 0.9705) / 1.3235);	// the lift easing off, gone 3 degrees down\n"\
+"	float c = length(a.xy);\n"\
+"	vec2 xy = c > 1e-6 ? a.xy / c : vec2(1., 0.);\n"\
+"	return vec3(xy * cos(radians(t)), sin(radians(t)));\n"\
+"}\n"\
 "vec3 FPA_SkyColor(vec3 dir)\n"\
 "{\n"\
 "	vec3 d = normalize(vec3(dir.xy, dir.z / 3.)); // the layer shader flattens the sphere\n"\
 "	float h = d.z;\n"\
 "	float cover = FPASkyLight.w, clear = 1. - cover;\n"\
+"	vec3 dt = FPA_Unrefract(d), st = FPA_Unrefract(FPASun.xyz), mt = FPA_Unrefract(FPAMoon.xyz);	// where they truly point\n"\
 "	vec3 col = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, sqrt(clamp(h, 0., 1.)));\n"\
 "	if (h < 0.)\n"\
 "		col = FPASkyHorizon.rgb * (1. + h);\n"\
@@ -758,11 +774,11 @@ NOISE_FUNCTIONS
 "	// by twilight (FPASun.z, the sine of the sun's height): the faintest out\n"\
 "	// from 18 degrees below, the brightest the last at dawn, gone by 3 below\n"\
 "	const vec3 P = vec3(0., 0.6884, 0.7254);	// the pole, 46.5 degrees up in the north\n"\
-"	vec3 u = FPASun.xyz - P * dot(FPASun.xyz, P);\n"\
+"	vec3 u = st - P * dot(st, P);\n"\
 "	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
 "	u = cos(FPACloudsC.z) * u - sin(FPACloudsC.z) * cross(P, u);\n"\
 "	vec3 v = cross(P, u);\n"\
-"	float star = FPA_Hash(floor(vec3(dot(d, u), dot(d, v), dot(d, P)) * 420.));\n"\
+"	float star = FPA_Hash(floor(vec3(dot(dt, u), dot(dt, v), dot(dt, P)) * 420.));\n"\
 "	if (h > 0. && star > 0.9972)\n"\
 "	{\n"\
 "		float b = fract(star * 977.), gone = mix(-0.24, -0.05, b);\n"\
@@ -771,13 +787,13 @@ NOISE_FUNCTIONS
 "\n"\
 "	// the moon, lit by its phase on the side toward the sun; its dark side\n"\
 "	// shows only at night, faintly (earthshine), never against the day sky\n"\
-"	float cm = dot(d, FPAMoon.xyz);\n"\
+"	float cm = dot(dt, mt);\n"\
 "	if (cm > 0.9992 && h > -0.03)\n"\
 "	{\n"\
-"		vec3 tosun = FPASun.xyz - FPAMoon.xyz * dot(FPASun.xyz, FPAMoon.xyz);\n"\
-"		vec3 right = dot(tosun, tosun) > 1e-6 ? normalize(tosun) : normalize(cross(FPAMoon.xyz, vec3(0., 0., 1.)));\n"\
-"		vec3 up = cross(right, FPAMoon.xyz);\n"\
-"		vec2 q = vec2(dot(d, right), dot(d, up)) / 0.04;\n"\
+"		vec3 tosun = st - mt * dot(st, mt);\n"\
+"		vec3 right = dot(tosun, tosun) > 1e-6 ? normalize(tosun) : normalize(cross(mt, vec3(0., 0., 1.)));\n"\
+"		vec3 up = cross(right, mt);\n"\
+"		vec2 q = vec2(dot(dt, right), dot(dt, up)) / 0.04;\n"\
 "		float edge = cos(6.2831853 * FPAMoon.w) * sqrt(max(0., 1. - q.y * q.y));\n"\
 "		bool lit = q.x > edge;\n"\
 "		vec2 g = floor(q * 6.) / 6.;\n"\
@@ -794,7 +810,7 @@ NOISE_FUNCTIONS
 "	float cs = dot(d, FPASun.xyz);\n"\
 "	float low = smoothstep(0., 0.34, FPASun.z);	// 0 on the horizon, 1 from 20 degrees up\n"\
 "	vec3 suncol = mix(vec3(1., 0.4, 0.1), vec3(1., 0.95, 0.84), low);\n"\
-"	float sa = degrees(acos(clamp(cs, -1., 1.)));\n"\
+"	float sa = degrees(acos(clamp(dot(dt, st), -1., 1.)));\n"\
 "	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
 "	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
 "	float up = clear * step(-0.1, FPASun.z);\n"\
