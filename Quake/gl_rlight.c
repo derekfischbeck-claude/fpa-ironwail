@@ -1574,6 +1574,7 @@ extern float	r_fovx, r_fovy;	// gl_rmain.c
 
 static GLuint	fpa_cloudshape, fpa_clouddetail, fpa_skypalette, fpa_skypicture;
 static int		fpa_skypicw, fpa_skypich, fpa_skycolors = -1;
+#define FPA_SKY_RAMP	32	// the sky's own ramp: the shader's FPA_SKYRAMP
 static unsigned	fpa_noiseseed;
 
 static float FPA_NoiseRand (void)
@@ -1694,6 +1695,22 @@ static void FPA_MakeCloudNoise (void)
 	free (det);
 }
 
+// a color (sRGB, 0-1) in OKLab, as the sky shader's FPA_OKLab
+static void FPA_OKLab (const float *rgb, float *lab)
+{
+	float	c[3], l, m, s;
+	int		j;
+
+	for (j = 0; j < 3; j++)
+		c[j] = rgb[j] > 0.04045f ? powf ((rgb[j] + 0.055f) / 1.055f, 2.4f) : rgb[j] / 12.92f;
+	l = cbrtf (0.4122214708f * c[0] + 0.5363325363f * c[1] + 0.0514459929f * c[2]);
+	m = cbrtf (0.2119034982f * c[0] + 0.6806995451f * c[1] + 0.1073969566f * c[2]);
+	s = cbrtf (0.0883024619f * c[0] + 0.2817188376f * c[1] + 0.6299787005f * c[2]);
+	lab[0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
+	lab[1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+	lab[2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+}
+
 // the sky's palette: row 0 each color in OKLab, row 1 the color itself
 static void FPA_LoadSkyPalette (void)
 {
@@ -1708,19 +1725,9 @@ static void FPA_LoadSkyPalette (void)
 	t = (float *) malloc (n * 2 * 4 * sizeof (float));
 	for (i = 0; i < n; i++)
 	{
-		float c[3], l, m, s;
 		for (j = 0; j < 3; j++)
-		{
-			float v = data[i * 3 + j] / 255.f;
-			t[(n + i) * 4 + j] = v;
-			c[j] = v > 0.04045f ? powf ((v + 0.055f) / 1.055f, 2.4f) : v / 12.92f;
-		}
-		l = cbrtf (0.4122214708f * c[0] + 0.5363325363f * c[1] + 0.0514459929f * c[2]);
-		m = cbrtf (0.2119034982f * c[0] + 0.6806995451f * c[1] + 0.1073969566f * c[2]);
-		s = cbrtf (0.0883024619f * c[0] + 0.2817188376f * c[1] + 0.6299787005f * c[2]);
-		t[i * 4 + 0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
-		t[i * 4 + 1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
-		t[i * 4 + 2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+			t[(n + i) * 4 + j] = data[i * 3 + j] / 255.f;
+		FPA_OKLab (&t[(n + i) * 4], &t[i * 4]);
 		t[i * 4 + 3] = t[(n + i) * 4 + 3] = 1.f;
 	}
 	glGenTextures (1, &fpa_skypalette);
@@ -1760,8 +1767,9 @@ FPA_DrawSkyPicture
 */
 void FPA_DrawSkyPicture (void)
 {
-	int		x, y, w, h, pw, ph;
+	int		x, y, w, h, pw, ph, i, j;
 	float	tx = tanf (DEG2RAD (r_fovx) * 0.5f), ty = tanf (DEG2RAD (r_fovy) * 0.5f), v[12];
+	float	ramp[FPA_SKY_RAMP * 4], c[3];
 
 	if (!r_framedata.fpasun[3] || !glprogs.fpa_sky)
 		return;
@@ -1798,6 +1806,17 @@ void FPA_DrawSkyPicture (void)
 		GL_BindNative (GL_TEXTURE10, GL_TEXTURE_2D, fpa_skypalette);
 	GL_Uniform4fvFunc (0, 3, v);
 	GL_Uniform4fFunc (3, (float) pw, (float) ph, (float) w, (float) h);
+	// the sky's own ramp, from the horizon's color to the zenith's, in OKLab
+	// (the shader's FPA_SkyCut)
+	for (i = 0; i < FPA_SKY_RAMP; i++)
+	{
+		for (j = 0; j < 3; j++)
+			c[j] = CLAMP (0.f, r_framedata.fpaskyhorizon[j] + (r_framedata.fpaskyzenith[j] - r_framedata.fpaskyhorizon[j])
+				* i / (float) (FPA_SKY_RAMP - 1), 1.f);
+		FPA_OKLab (c, &ramp[i * 4]);
+		ramp[i * 4 + 3] = 1.f;
+	}
+	GL_Uniform4fvFunc (4, FPA_SKY_RAMP, ramp);
 	GL_BindImageTextureFunc (2, fpa_skypicture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
 	GL_DispatchComputeFunc ((pw + 7) / 8, (ph + 7) / 8, 1);
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
