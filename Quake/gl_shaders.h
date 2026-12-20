@@ -781,7 +781,11 @@ NOISE_FUNCTIONS
 "	if (h > 0. && FPASun.z < -0.05)\n"\
 "	{\n"\
 "		vec3 x = vec3(dot(dt, u), dot(dt, v), dot(dt, P)) * 420., fx = floor(x);\n"\
-"		float rr = 1. / max(dot(FPA_PixR, FPA_PixR), 1e-12), ru = 1. / max(dot(FPA_PixU, FPA_PixU), 1e-12);\n"\
+"		// the pixel's steps where the stars truly are, the bending undone as for\n"\
+"		// them: near the horizon a seen pixel spans more true sky, and measured\n"\
+"		// as seen it left gaps a star could fall through and blink out\n"\
+"		vec3 pr = FPA_Unrefract(normalize(d + FPA_PixR)) - dt, pu = FPA_Unrefract(normalize(d + FPA_PixU)) - dt;\n"\
+"		float rr = 1. / max(dot(pr, pr), 1e-12), ru = 1. / max(dot(pu, pu), 1e-12);\n"\
 "		for (int k = 0; k < 27; k++)\n"\
 "		{\n"\
 "			vec3 c = fx + vec3(k % 3 - 1, (k / 3) % 3 - 1, k / 9 - 1);\n"\
@@ -792,7 +796,7 @@ NOISE_FUNCTIONS
 "			if (floor(q) != c)\n"\
 "				continue;	// the sphere doesn't pass through it here: no star\n"\
 "			vec3 o = (q.x * u + q.y * v + q.z * P) / 420. - dt;\n"\
-"			vec2 a = vec2(dot(o, FPA_PixR) * rr, dot(o, FPA_PixU) * ru);\n"\
+"			vec2 a = vec2(dot(o, pr) * rr, dot(o, pu) * ru);\n"\
 "			if (all(greaterThanEqual(a, vec2(-0.5))) && all(lessThan(a, vec2(0.5))))\n"\
 "			{\n"\
 "				float b = fract(star * 977.), gone = mix(-0.24, -0.05, b);\n"\
