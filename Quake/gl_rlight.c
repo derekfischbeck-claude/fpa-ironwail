@@ -668,7 +668,8 @@ static void FPA_BuildSnowField (const byte *cells)
 
 void FPA_BuildLightGrid (void)
 {
-	int		x, y, z, i, n;
+	int		x, y, z, i, requested[3];
+	qboolean	clamped = false;
 	byte	*cells;
 	vec3_t	p;
 	mleaf_t	*leaf;
@@ -686,8 +687,10 @@ void FPA_BuildLightGrid (void)
 	for (i = 0; i < 3; i++)
 	{
 		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
-		n = (int) ceil ((cl.worldmodel->maxs[i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
-		fpa_gridsize[i] = CLAMP (1, n, FPA_GRID_MAX);
+		requested[i] = (int) ceil ((cl.worldmodel->maxs[i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
+		fpa_gridsize[i] = CLAMP (1, requested[i], FPA_GRID_MAX);
+		if (requested[i] != fpa_gridsize[i])
+			clamped = true;
 	}
 	cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
 	for (z = 0, i = 0; z < fpa_gridsize[2]; z++)
@@ -723,7 +726,9 @@ void FPA_BuildLightGrid (void)
 	fpa_mapcells = cells;
 	fpa_cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
 	FPA_BuildProbes ();
-	Con_DPrintf ("fpa light grid: %d x %d x %d cells, %d fixed lights\n", fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfixed);
+	(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d fixed lights\n",
+		requested[0], requested[1], requested[2], clamped ? "clamped to" : "built",
+		fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfixed);
 }
 
 static void FPA_SkyViewport (int *x, int *y, int *w, int *h);

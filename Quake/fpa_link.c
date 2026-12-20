@@ -586,6 +586,10 @@ static qboolean FPA_Apply (const char *reply)
 		{
 			fpa_level.w = CLAMP (1, a, FPA_MAX_W);
 			fpa_level.h = CLAMP (1, b, FPA_MAX_H);
+			if (a != fpa_level.w || b != fpa_level.h)
+				Con_Warning ("FPA: level sent %d x %d, clamped to %d x %d\n", a, b, fpa_level.w, fpa_level.h);
+			else
+				Con_DPrintf ("FPA: level sent %d x %d, accepted %d x %d\n", a, b, fpa_level.w, fpa_level.h);
 		}
 		else if (sscanf (line, "depth %d", &a) == 1)
 			fpa_level.depth = a;
