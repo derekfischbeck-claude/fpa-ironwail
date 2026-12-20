@@ -734,6 +734,15 @@ static void SCR_DrawFPS (void)
 	double	elapsed_time;
 	int	frames;
 
+	// Sample at the FPS counter's cadence without printing over the game.
+	static double previous, longest;
+	double now = Sys_DoubleTime ();
+	if (previous && !con_forcedup)
+		longest = q_max (longest, now - previous);
+	else
+		longest = 0;
+	previous = now;
+
 	if (con_forcedup)
 	{
 		oldtime = realtime;
@@ -755,6 +764,11 @@ static void SCR_DrawFPS (void)
 	if (elapsed_time > 0.75)
 	{
 		lastfps = frames / elapsed_time;
+		if (developer.value && scr_showfps.value && cl.worldmodel && FPA_IsLevel (cl.worldmodel->name))
+			Con_DebugLog (va ("FPA: %.1f fps, worst %.1f ms, xy %.1f %.1f, yaw %.0f pitch %.0f\n",
+				lastfps, longest * 1000, r_refdef.vieworg[0] / FPA_SQUARE, r_refdef.vieworg[1] / FPA_SQUARE,
+				r_refdef.viewangles[YAW], r_refdef.viewangles[PITCH]));
+		longest = 0;
 		oldtime = realtime;
 		oldframecount = r_framecount;
 	}
