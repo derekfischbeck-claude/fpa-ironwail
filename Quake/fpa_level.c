@@ -620,7 +620,7 @@ static byte *BuildLevel (int *size)
 {
 	int			w = fpa_level.w, h = fpa_level.h, ix, iy, c, ceilcount, hull, i, sharedleaf, skyleaf = 0;
 	qboolean	town = fpa_level.depth == 0;
-	qboolean	open_edge = town && COM_CheckParm ("-fpa_openedge");
+	qboolean	open_edge = town;
 	int		edge_faces = 0;
 	float		top = town ? FPA_SKY_TOP : FPA_HEIGHT - FPA_BELOW, lo[3], hi[3];
 	fpaslabs_t	slabs;
@@ -676,7 +676,7 @@ static byte *BuildLevel (int *size)
 					lo[axis] = hi[axis];
 				// the wall faces into this square, away from the wall
 				tex = WallTexture (Square (nx, ny));
-				// Keep the permanent collision boundary behind the test town's sky.
+				// Keep the permanent collision boundary behind the town's sky: no wall is drawn at its edge (user, 2026-12-20).
 				if (open_edge && tex == TX_PERM && (nx == 0 || ny == 0 || nx == w - 1 || ny == h - 1))
 				{
 					tex = TX_SKY;
