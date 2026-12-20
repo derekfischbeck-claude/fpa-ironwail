@@ -620,6 +620,8 @@ static byte *BuildLevel (int *size)
 {
 	int			w = fpa_level.w, h = fpa_level.h, ix, iy, c, ceilcount, hull, i, sharedleaf, skyleaf = 0;
 	qboolean	town = fpa_level.depth == 0;
+	qboolean	open_edge = town && COM_CheckParm ("-fpa_openedge");
+	int		edge_faces = 0;
 	float		top = town ? FPA_SKY_TOP : FPA_HEIGHT - FPA_BELOW, lo[3], hi[3];
 	fpaslabs_t	slabs;
 	dmodel_t	*world;
@@ -663,6 +665,7 @@ static byte *BuildLevel (int *size)
 			for (d = 0; d < 4; d++)
 			{
 				int nx = ix + dir[d][0], ny = iy + dir[d][1], axis = dir[d][0] ? 0 : 1;
+				int tex;
 				if (!Solid (nx, ny))
 					continue;
 				lo[0] = ix * FPA_SQUARE; lo[1] = iy * FPA_SQUARE; lo[2] = 0;
@@ -672,10 +675,20 @@ static byte *BuildLevel (int *size)
 				else
 					lo[axis] = hi[axis];
 				// the wall faces into this square, away from the wall
-				AddFace (axis, -dir[d][axis], lo, hi, WallTexture (Square (nx, ny)), Light (ix, iy));
+				tex = WallTexture (Square (nx, ny));
+				// Keep the permanent collision boundary behind the test town's sky.
+				if (open_edge && tex == TX_PERM && (nx == 0 || ny == 0 || nx == w - 1 || ny == h - 1))
+				{
+					tex = TX_SKY;
+					edge_faces++;
+				}
+				AddFace (axis, -dir[d][axis], lo, hi, tex, Light (ix, iy));
 				numwalls[iy * w + ix]++;
 			}
 		}
+
+	if (open_edge)
+		Con_DPrintf ("FPA: town perimeter, %d faces replaced by sky\n", edge_faces);
 
 	// the tree: under the floor solid, over the ceiling solid (or the town's
 	// sky), between them the k-d split of the grid
