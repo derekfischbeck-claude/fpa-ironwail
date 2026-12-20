@@ -330,6 +330,44 @@ static int SolidCount (const fpaslabs_t *s, int i0, int i1, int j0, int j1)
 // the faces of each open square, found again for the leaves
 static int	*floorface, *ceilface, *firstwall, *numwalls;
 
+// Town floors have uniform baked light and world-aligned textures. Join matching
+// squares in rectangles small enough for a 57 x 57 lightmap (7 x 128 units).
+// Dungeons keep per-square glow. The sky can span different floor textures.
+static void AddHorizontalFaces (int *indices, qboolean ceiling)
+{
+	int w = fpa_level.w, h = fpa_level.h, x, y, i, j;
+	qboolean town = fpa_level.depth == 0;
+	int limit = town ? 7 : 1;
+	float z = ceiling ? FPA_HEIGHT : 0;
+
+	memset (indices, 0xff, w * h * sizeof (*indices));
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+		{
+			int tex, face, width = limit;
+			float lo[3], hi[3];
+			if (indices[y * w + x] >= 0 || Solid (x, y))
+				continue;
+			tex = ceiling ? (town ? TX_SKY : TX_CEILING) : FloorTexture (Square (x, y));
+			for (j = y; j < h && j < y + limit; j++)
+			{
+				for (i = x; i < w && i < x + width; i++)
+					if (indices[j * w + i] >= 0 || Solid (i, j) || (!ceiling && FloorTexture (Square (i, j)) != tex))
+						break;
+				if (j == y)
+					width = i - x;
+				else if (i < x + width)
+					break;
+			}
+			VectorSet (lo, x * FPA_SQUARE, y * FPA_SQUARE, z);
+			VectorSet (hi, (x + width) * FPA_SQUARE, j * FPA_SQUARE, z);
+			face = AddFace (2, ceiling ? -1 : 1, lo, hi, tex, Light (x, y));
+			for (; j > y; j--)
+				for (i = x; i < x + width; i++)
+					indices[(j - 1) * w + i] = face;
+		}
+}
+
 static int NewLeaf (int contents, const float lo[3], const float hi[3])
 {
 	dl2leaf_t *l = (dl2leaf_t *) Arr_Add (&leafs, sizeof (dl2leaf_t));
@@ -368,8 +406,12 @@ static int Split (const fpaslabs_t *s, int hull, int i0, int i1, int j0, int j1,
 			for (ix = s->x[i0] / FPA_SQUARE; ix < s->x[i1] / FPA_SQUARE; ix++)
 			{
 				int c = iy * fpa_level.w + ix;
-				Mark (floorface[c]);
-				Mark (ceilface[c]);
+				// Mark each rectangle once per leaf, at the first square they share.
+				int left = ix > s->x[i0] / FPA_SQUARE, below = iy > s->y[j0] / FPA_SQUARE;
+				if ((!left || floorface[c - 1] != floorface[c]) && (!below || floorface[c - fpa_level.w] != floorface[c]))
+					Mark (floorface[c]);
+				if ((!left || ceilface[c - 1] != ceilface[c]) && (!below || ceilface[c - fpa_level.w] != ceilface[c]))
+					Mark (ceilface[c]);
 				for (k = 0; k < numwalls[c]; k++)
 					Mark (firstwall[c] + k);
 			}
@@ -576,7 +618,7 @@ static void FreeArrays (void)
 
 static byte *BuildLevel (int *size)
 {
-	int			w = fpa_level.w, h = fpa_level.h, ix, iy, c, hull, i, sharedleaf, skyleaf = 0;
+	int			w = fpa_level.w, h = fpa_level.h, ix, iy, c, ceilcount, hull, i, sharedleaf, skyleaf = 0;
 	qboolean	town = fpa_level.depth == 0;
 	float		top = town ? FPA_SKY_TOP : FPA_HEIGHT - FPA_BELOW, lo[3], hi[3];
 	fpaslabs_t	slabs;
@@ -606,23 +648,10 @@ static byte *BuildLevel (int *size)
 	// floors, then ceilings (or sky), then walls: floors and ceilings are kept
 	// on the two level planes' nodes, where the engine looks for the light
 	// under a point (gl_rlight.c RecursiveLightPoint)
-	for (iy = 0; iy < h; iy++)
-		for (ix = 0; ix < w; ix++)
-			if (!Solid (ix, iy))
-			{
-				lo[0] = ix * FPA_SQUARE; lo[1] = iy * FPA_SQUARE; lo[2] = 0;
-				hi[0] = lo[0] + FPA_SQUARE; hi[1] = lo[1] + FPA_SQUARE; hi[2] = 0;
-				floorface[iy * w + ix] = AddFace (2, 1, lo, hi, FloorTexture (Square (ix, iy)), Light (ix, iy));
-			}
+	AddHorizontalFaces (floorface, false);
 	c = ARR_N (faces, dlface_t);
-	for (iy = 0; iy < h; iy++)
-		for (ix = 0; ix < w; ix++)
-			if (!Solid (ix, iy))
-			{
-				lo[0] = ix * FPA_SQUARE; lo[1] = iy * FPA_SQUARE; lo[2] = FPA_HEIGHT;
-				hi[0] = lo[0] + FPA_SQUARE; hi[1] = lo[1] + FPA_SQUARE; hi[2] = FPA_HEIGHT;
-				ceilface[iy * w + ix] = AddFace (2, -1, lo, hi, town ? TX_SKY : TX_CEILING, Light (ix, iy));
-			}
+	AddHorizontalFaces (ceilface, true);
+	ceilcount = ARR_N (faces, dlface_t) - c;
 	for (iy = 0; iy < h; iy++)
 		for (ix = 0; ix < w; ix++)
 		{
@@ -673,7 +702,7 @@ static byte *BuildLevel (int *size)
 	n1->planenum = Plane (2, FPA_HEIGHT);
 	n1->children[0] = town ? -(skyleaf + 1) : -1;
 	n1->firstface = c;
-	n1->numfaces = c;
+	n1->numfaces = ceilcount;
 	for (i = 0; i < 2; i++)
 	{
 		dl2node_t *d = ARR_AT (nodes, dl2node_t, i);
