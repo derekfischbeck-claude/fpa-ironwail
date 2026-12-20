@@ -354,6 +354,10 @@ void FPA_AddThings (void)
 Replies
 =============
 */
+// testing aid: fpa_holdsky 1 keeps the sky set by hand (fpa_turn, fpa_weather,
+// fpa_snowdepth and the rest), not the server's
+static cvar_t fpa_holdsky = {"fpa_holdsky", "0", CVAR_NONE};
+
 static void FPA_Sky (const char *s)
 {
 	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
@@ -370,6 +374,8 @@ static void FPA_Sky (const char *s)
 	// the engine's clock runs at the server's pace; it is set again only when
 	// it has drifted (the time comes in thousandths of a day, 120 game turns)
 	turn = day * fpa_dayturns + time * (fpa_dayturns / 1000.0);
+	if (fpa_holdsky.value)
+		return;
 	if (fabs (turn - fpa_turn.value) > 300.0)
 	{
 		Con_DPrintf ("FPA: clock set to turn %.0f (was %.0f)\n", turn, fpa_turn.value);
@@ -1017,6 +1023,31 @@ static void FPA_GotoProp_f (void)
 	Con_Printf ("prop %d %s: square %d %d\n", n, p->name, fpa_movedx, fpa_movedy);
 }
 
+// testing aid: fpa_testprop <model> [ahead] [left] [turn]: the model
+// progs/<model>.mdl stood on the floor ahead units (96) in front of you and
+// left units (0) to your left, facing you, turned by turn degrees (0); gone
+// with the level's props
+static void FPA_TestProp_f (void)
+{
+	float		yaw = DEG2RAD (cl.viewangles[YAW]), ahead, left;
+	fpaprop_t	*p;
+
+	if (Cmd_Argc () < 2 || fpa_numprops >= FPA_MAX_PROPS)
+	{
+		Con_Printf ("fpa_testprop <model> [ahead] [left] [turn]\n");
+		return;
+	}
+	ahead = Cmd_Argc () > 2 ? (float) atof (Cmd_Argv (2)) : 96.f;
+	left = Cmd_Argc () > 3 ? (float) atof (Cmd_Argv (3)) : 0.f;
+	p = &fpa_props[fpa_numprops++];
+	memset (p, 0, sizeof (*p));
+	q_strlcpy (p->name, Cmd_Argv (1), sizeof (p->name));
+	p->origin[0] = r_refdef.vieworg[0] + cos (yaw) * ahead - sin (yaw) * left;
+	p->origin[1] = r_refdef.vieworg[1] + sin (yaw) * ahead + cos (yaw) * left;
+	p->yaw = cl.viewangles[YAW] + 180.f + (Cmd_Argc () > 4 ? (float) atof (Cmd_Argv (4)) : 0.f);
+	fpa_numposts = -1;
+}
+
 static qboolean FPA_IsDoor (char c)
 {
 	return c == '+' || c == '\'' || c == 'b';
@@ -1129,6 +1160,8 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_gotoprop", FPA_GotoProp_f);
+	Cmd_AddCommand ("fpa_testprop", FPA_TestProp_f);
+	Cvar_RegisterVariable (&fpa_holdsky);
 	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
 	Cmd_AddCommand ("fpa_testswing", FPA_TestSwing_f);
 }
