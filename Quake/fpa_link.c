@@ -85,6 +85,8 @@ typedef struct
 	float		speed;				// units a second
 	qboolean	placed;
 	char		model[64];
+	int			skin;				// a model's skin; a letter has none
+	float		yaw;				// a model's facing, degrees
 	entity_t	ent;
 } fpathing_t;
 
@@ -228,6 +230,46 @@ static void FPA_SquareCentre (int x, int y, float *out)
 	out[1] = (fpa_level.h - 1 - y) * FPA_SQUARE + FPA_SQUARE / 2;
 }
 
+/*
+The monsters drawn as models (by Angband's race name): each one a model and a skin of its
+own, picked from its id, so it looks the same every time it's seen (user, 2026-12-21:
+"picking a style, outfit and head at random when a mercenary appears"). The rest are
+their letters.
+*/
+static const struct
+{
+	const char	*race;
+	const char	*models[8];
+	int			skins;
+} fpa_looks[] =
+{
+	{"mean-looking mercenary", {"mercenary", "mercenary_cap", "mercenary_hat", "mercenary_hood",
+		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28},
+};
+
+static unsigned FPA_Mix (unsigned h)
+{
+	h ^= h >> 16; h *= 0x7feb352d; h ^= h >> 15; h *= 0x846ca68b; h ^= h >> 16;
+	return h;
+}
+
+// true if race is drawn as a model: t's model and skin set from its id
+static qboolean FPA_SetLook (fpathing_t *t, const char *race)
+{
+	int i, n;
+	for (i = 0; i < (int) countof (fpa_looks); i++)
+	{
+		if (strcmp (race, fpa_looks[i].race))
+			continue;
+		for (n = 0; fpa_looks[i].models[n]; n++)
+			;
+		q_snprintf (t->model, sizeof (t->model), "progs/%s.mdl", fpa_looks[i].models[FPA_Mix (t->id) % n]);
+		t->skin = FPA_Mix (t->id * 2654435761u + 1) % fpa_looks[i].skins;
+		return true;
+	}
+	return false;
+}
+
 static void FPA_SetLetter (fpathing_t *t, char glyph, const char *hex, int units)
 {
 	t->units = units;
@@ -243,11 +285,11 @@ gone monster|object <id>
 */
 static void FPA_ThingLine (const char *line)
 {
-	int			id, x, y, seen, ms, fx, fy;
+	int			id, x, y, seen, ms, fx, fy, n = 0;
 	char		glyph, hex[16];
 	fpathing_t	*t;
 
-	if (sscanf (line, "monster %d %d %d %d %d %c %15s", &id, &x, &y, &seen, &ms, &glyph, hex) >= 4)
+	if (sscanf (line, "monster %d %d %d %d %d %c %15s %n", &id, &x, &y, &seen, &ms, &glyph, hex, &n) >= 4)
 	{
 		t = FPA_Thing (fpa_monsters, id, true);
 		if (!t)
@@ -256,7 +298,8 @@ static void FPA_ThingLine (const char *line)
 		FPA_SquareCentre (x, y, t->target);
 		if (t->seen)
 		{
-			FPA_SetLetter (t, glyph, hex, FPA_MONSTER_SIZE);
+			if (!n || !FPA_SetLook (t, line + n))
+				FPA_SetLetter (t, glyph, hex, FPA_MONSTER_SIZE);
 			// a square in a turn, a little faster so it keeps up
 			t->speed = FPA_SQUARE * 1200.f / q_max (ms, 50);
 		}
@@ -318,6 +361,11 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 			t->pos[0] += d[0] / len * step;
 			t->pos[1] += d[1] / len * step;
 		}
+		// a model faces the way it walks; standing, it turns to you
+		if (len > step && len <= 3 * FPA_SQUARE)
+			t->yaw = RAD2DEG (atan2 (d[1], d[0]));
+		else
+			t->yaw = RAD2DEG (atan2 (r_refdef.vieworg[1] - t->pos[1], r_refdef.vieworg[0] - t->pos[0]));
 		m = Mod_ForName (t->model, false);
 		if (!m || cl_numvisedicts >= MAX_VISEDICTS)
 			continue;
@@ -327,6 +375,11 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 		t->ent.origin[0] = t->pos[0];
 		t->ent.origin[1] = t->pos[1];
 		t->ent.origin[2] = 0.f;
+		if (m->type == mod_alias)
+		{
+			t->ent.skinnum = t->skin;
+			t->ent.angles[1] = t->yaw;
+		}
 		cl_visedicts[cl_numvisedicts++] = &t->ent;
 	}
 }
