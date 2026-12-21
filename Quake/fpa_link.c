@@ -1023,10 +1023,10 @@ static void FPA_GotoProp_f (void)
 	Con_Printf ("prop %d %s: square %d %d\n", n, p->name, fpa_movedx, fpa_movedy);
 }
 
-// testing aid: fpa_testprop <model> [ahead] [left] [turn]: the model
+// testing aid: fpa_testprop <model> [ahead] [left] [turn] [skin]: the model
 // progs/<model>.mdl stood on the floor ahead units (96) in front of you and
-// left units (0) to your left, facing you, turned by turn degrees (0); gone
-// with the level's props
+// left units (0) to your left, facing you, turned by turn degrees (0), in its
+// skin number skin (0); gone with the level's props
 static void FPA_TestProp_f (void)
 {
 	float		yaw = DEG2RAD (cl.viewangles[YAW]), ahead, left;
@@ -1034,7 +1034,7 @@ static void FPA_TestProp_f (void)
 
 	if (Cmd_Argc () < 2 || fpa_numprops >= FPA_MAX_PROPS)
 	{
-		Con_Printf ("fpa_testprop <model> [ahead] [left] [turn]\n");
+		Con_Printf ("fpa_testprop <model> [ahead] [left] [turn] [skin]\n");
 		return;
 	}
 	ahead = Cmd_Argc () > 2 ? (float) atof (Cmd_Argv (2)) : 96.f;
@@ -1045,6 +1045,7 @@ static void FPA_TestProp_f (void)
 	p->origin[0] = r_refdef.vieworg[0] + cos (yaw) * ahead - sin (yaw) * left;
 	p->origin[1] = r_refdef.vieworg[1] + sin (yaw) * ahead + cos (yaw) * left;
 	p->yaw = cl.viewangles[YAW] + 180.f + (Cmd_Argc () > 4 ? (float) atof (Cmd_Argv (4)) : 0.f);
+	p->ent.skinnum = Cmd_Argc () > 5 ? atoi (Cmd_Argv (5)) : 0;
 	fpa_numposts = -1;
 }
 
