@@ -169,6 +169,19 @@ void R_SetupAliasFrame (entity_t *e, aliashdr_t *paliashdr, lerpdata_t *lerpdata
 			e->lerpstart = 0;
 		}
 	}
+	// fpa: a monster's model plays its own animations on its own clock (fpa_link.c)
+	{
+		int a, b;
+		float blend;
+		if (FPA_ThingPose (e, paliashdr->numframes, &a, &b, &blend))
+		{
+			lerpdata->pose1 = paliashdr->frames[a].firstpose;
+			lerpdata->pose2 = paliashdr->frames[b].firstpose;
+			lerpdata->blend = blend;
+			e->previouspose = e->currentpose = lerpdata->pose2;
+			e->lerpstart = 0;
+		}
+	}
 }
 
 /*

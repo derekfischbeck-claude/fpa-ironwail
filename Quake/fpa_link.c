@@ -87,6 +87,13 @@ typedef struct
 	char		model[64];
 	int			skin;				// a model's skin; a letter has none
 	float		yaw;				// a model's facing, degrees
+	const struct fpaanims_s *anims;	// a model's animations, or NULL
+	double		movetime;			// when it last moved
+	float		phase;				// how far through its walk or run, 0-1
+	double		atk_start, atk_strike;	// its attack: begun, and when the blow lands
+	int			anim, frame;		// what it last showed: which animation, nearest frame
+	int			fromframe;			// and the frame it is blending from
+	double		switchtime;			// since a change of animation
 	entity_t	ent;
 } fpathing_t;
 
@@ -236,15 +243,41 @@ own, picked from its id, so it looks the same every time it's seen (user, 2026-1
 "picking a style, outfit and head at random when a mercenary appears"). The rest are
 their letters.
 */
+/*
+A model family's animations, frames baked into the model (game/tools/human_anim.py, its
+FRAMES: keep the two in step): each a first frame and a count; the walk and the run loop
+over one cycle (two steps) whose length, in map units, keeps the planted foot still on the
+floor; the attack's blow lands at its strike frame
+*/
+typedef struct fpaanims_s
+{
+	int		idle[2], walk[2], run[2], attack[2];
+	float	idle_seconds, walk_cycle, run_cycle;
+	int		strike;
+	float	recover;			// seconds from the blow to the end
+	float	run_above;			// map units a second: faster than this, a run
+} fpaanims_t;
+
+static const fpaanims_t fpa_human_anims =
+{
+	{0, 24}, {24, 16}, {40, 12}, {52, 12},
+	4.f, 1.00f * 28.f, 2.22f * 28.f,
+	6, 0.45f,
+	3.f * 28.f,
+};
+
+enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK};
+
 static const struct
 {
 	const char	*race;
 	const char	*models[8];
 	int			skins;
+	const fpaanims_t *anims;
 } fpa_looks[] =
 {
 	{"mean-looking mercenary", {"mercenary", "mercenary_cap", "mercenary_hat", "mercenary_hood",
-		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28},
+		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, &fpa_human_anims},
 };
 
 static unsigned FPA_Mix (unsigned h)
@@ -265,6 +298,7 @@ static qboolean FPA_SetLook (fpathing_t *t, const char *race)
 			;
 		q_snprintf (t->model, sizeof (t->model), "progs/%s.mdl", fpa_looks[i].models[FPA_Mix (t->id) % n]);
 		t->skin = FPA_Mix (t->id * 2654435761u + 1) % fpa_looks[i].skins;
+		t->anims = fpa_looks[i].anims;
 		return true;
 	}
 	return false;
@@ -299,7 +333,10 @@ static void FPA_ThingLine (const char *line)
 		if (t->seen)
 		{
 			if (!n || !FPA_SetLook (t, line + n))
+			{
 				FPA_SetLetter (t, glyph, hex, FPA_MONSTER_SIZE);
+				t->anims = NULL;
+			}
 			// a square in a turn, a little faster so it keeps up
 			t->speed = FPA_SQUARE * 1200.f / q_max (ms, 50);
 		}
@@ -321,6 +358,15 @@ static void FPA_ThingLine (const char *line)
 		{
 			t->target[0] = fx + 0.5f;
 			t->target[1] = fpa_level.h * FPA_SQUARE - fy - 0.5f;
+		}
+	}
+	else if (sscanf (line, "windup %d %d", &id, &ms) == 2)
+	{
+		// its blows land ms from now: the attack's wind-up, timed to them
+		if ((t = FPA_Thing (fpa_monsters, id, false)) != NULL)
+		{
+			t->atk_start = cl.time;
+			t->atk_strike = cl.time + q_max (ms, 50) / 1000.0;
 		}
 	}
 	else if (sscanf (line, "gone monster %d", &id) == 1)
@@ -362,6 +408,16 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 			t->pos[1] += d[1] / len * step;
 		}
 		// a model faces the way it walks; standing, it turns to you
+		if (len > 0.5f && len <= 3 * FPA_SQUARE)
+			t->movetime = cl.time;
+		if (t->anims && cl.time - t->movetime < 0.3)
+		{
+			// the gait's cycle at its pace over a turn (it moves a little faster than
+			// that, then waits), so the feet keep step with the ground it covers
+			float pace = t->speed / 1.2f;
+			t->phase = fmodf (t->phase + pace * dt / (pace > t->anims->run_above ?
+				t->anims->run_cycle : t->anims->walk_cycle), 1.f);
+		}
 		if (len > step && len <= 3 * FPA_SQUARE)
 			t->yaw = RAD2DEG (atan2 (d[1], d[0]));
 		else
@@ -382,6 +438,73 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 		}
 		cl_visedicts[cl_numvisedicts++] = &t->ent;
 	}
+}
+
+/*
+A monster model's pose for the renderer (r_alias.c): two frames and the blend between them,
+from its own clock: the attack while it winds up and recovers, else the walk or run while
+it moves, else the idle; a change of animation blends over a moment
+*/
+qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend)
+{
+	const fpaanims_t *an;
+	fpathing_t	*t;
+	int			i, anim, first, count, f0;
+	float		f;
+	qboolean	loop = true;
+
+	i = (int) (((byte *) e - (byte *) &fpa_monsters[0].ent) / (ptrdiff_t) sizeof (fpathing_t));
+	if (i < 0 || i >= FPA_MAX_THINGS || &fpa_monsters[i].ent != e || !(an = fpa_monsters[i].anims)
+		|| numframes < an->attack[0] + an->attack[1])
+		return false;
+	t = &fpa_monsters[i];
+
+	if (t->atk_start > 0 && cl.time >= t->atk_start)
+	{
+		float wind = q_max ((float) (t->atk_strike - t->atk_start), 0.05f), el = (float) (cl.time - t->atk_start);
+		anim = FPA_ANIM_ATTACK, first = an->attack[0], count = an->attack[1], loop = false;
+		if (el < wind)
+			f = el / wind * an->strike;
+		else
+			f = an->strike + (el - wind) / an->recover * (count - 1 - an->strike);
+		if (f >= count - 1)
+		{
+			t->atk_start = 0;
+			return FPA_ThingPose (e, numframes, a, b, blend);
+		}
+	}
+	else if (cl.time - t->movetime < 0.3)
+	{
+		qboolean run = t->speed / 1.2f > an->run_above;
+		anim = run ? FPA_ANIM_RUN : FPA_ANIM_WALK;
+		first = run ? an->run[0] : an->walk[0];
+		count = run ? an->run[1] : an->walk[1];
+		f = t->phase * count;
+	}
+	else
+	{
+		anim = FPA_ANIM_IDLE, first = an->idle[0], count = an->idle[1];
+		f = fmodf ((float) cl.time / an->idle_seconds, 1.f) * count;
+	}
+
+	f0 = (int) f;
+	*a = first + f0 % count;
+	*b = first + (loop ? (f0 + 1) % count : q_min (f0 + 1, count - 1));
+	*blend = f - f0;
+	if (anim != t->anim)
+	{
+		t->fromframe = t->frame;
+		t->switchtime = cl.time;
+		t->anim = anim;
+	}
+	t->frame = *blend < 0.5f ? *a : *b;
+	if (cl.time - t->switchtime < 0.15)
+	{
+		*a = t->fromframe;
+		*b = t->frame;
+		*blend = (float) (cl.time - t->switchtime) / 0.15f;
+	}
+	return true;
 }
 
 qboolean FPA_IsLevel (const char *modelname)
@@ -670,7 +793,7 @@ static qboolean FPA_Apply (const char *reply)
 			}
 		}
 		else if (!strncmp (line, "monster ", 8) || !strncmp (line, "object ", 7) || !strncmp (line, "body ", 5)
-			|| !strncmp (line, "gone ", 5))
+			|| !strncmp (line, "gone ", 5) || !strncmp (line, "windup ", 7))
 			FPA_ThingLine (line);
 		else if (!strncmp (line, "prop ", 5))
 			FPA_PropLine (line);
