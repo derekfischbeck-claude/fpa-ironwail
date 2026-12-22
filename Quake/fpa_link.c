@@ -290,14 +290,15 @@ typedef struct fpaanims_s
 	float	run_above;			// map units a second: faster than this, a run
 } fpaanims_t;
 
-// one for each way of holding a weapon: one-handed, the two-handed axe, the two-handed spear
+// one for each way of holding a weapon: one-handed, the two-handed axe, the two-handed spear;
+// begging is the same for all, the weapon put away
 static const fpaanims_t fpa_human_anims[3] =
 {
-	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {86, 4}},
+	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {262, 4}},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
-	{{90, 8}, {98, 12}, {110, 12}, {122, 12}, {{0, 0}, {134, 8}, {142, 2}, {144, 4}, {148, 4}, {152, 4}, {156, 4}},
+	{{86, 8}, {94, 12}, {106, 12}, {118, 12}, {{0, 0}, {130, 8}, {138, 2}, {140, 4}, {144, 4}, {148, 4}, {262, 4}},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.55f, 3.f * 28.f},
-	{{160, 8}, {168, 12}, {180, 12}, {192, 12}, {{0, 0}, {204, 8}, {212, 2}, {214, 4}, {218, 4}, {222, 4}, {226, 4}},
+	{{152, 8}, {160, 12}, {172, 12}, {184, 12}, {{0, 0}, {196, 8}, {204, 2}, {206, 4}, {210, 4}, {214, 4}, {262, 4}},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
 };
 static const float fpa_sign_seconds[7] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f};	// a loop of each
