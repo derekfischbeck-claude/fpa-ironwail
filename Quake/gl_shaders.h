@@ -1156,10 +1156,11 @@ NOISE_FUNCTIONS
 "		col = mix(col, face, 1. - cover * 0.5);\n"\
 "	}\n"\
 "\n"\
-"	// the sun (DESIGN.md \"The sun's disc\"): a crisp disc 2.4 degrees across\n"\
-"	// (4 times the real sun: easy to find), its rim a little darker and redder; warm white and\n"\
+"	// the sun (DESIGN.md \"The sun's disc\"): a disc 3.6 degrees across\n"\
+"	// (7 times the real sun, which looks far bigger than it is), crisp low\n"\
+"	// down and melting into its own glare high up, where it can't be looked at, its rim a little darker and redder; warm white and\n"\
 "	// brightest high up, deep orange and dimmer low down; a tight halo (gone by\n"\
-"	// about 4 degrees) and a faint haze (by about 8), the haze spreading along\n"\
+"	// about 6 degrees) and a faint haze (by about 8), the haze spreading along\n"\
 "	// the horizon rather than up when the sun is low; all hidden by cloud\n"\
 "	float cs = dot(d, FPASun.xyz);\n"\
 "	float low = smoothstep(0., 0.34, FPASun.z);	// 0 on the horizon, 1 from 20 degrees up\n"\
@@ -1168,10 +1169,10 @@ NOISE_FUNCTIONS
 "	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
 "	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
 "	float up = clear * step(-0.1, FPASun.z);\n"\
-"	col += suncol * (0.45 * exp(-sa) + mix(0.07, 0.1, low) * exp(-sh / 3.)) * up;\n"\
-"	float rim = sa / 1.2;\n"\
+"	col += suncol * (0.45 * exp(-sa / 1.5) + mix(0.07, 0.3, low) * exp(-sh / mix(3., 4.5, low))) * up;\n"\
+"	float rim = sa / 1.8, soft = mix(0.04, 0.5, low);\n"\
 "	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
-"	col = mix(col, disc, (1. - smoothstep(1.17, 1.23, sa)) * up);\n"\
+"	col = mix(col, disc, (1. - smoothstep(1.8 - soft, 1.8 + soft, sa)) * up);\n"\
 "\n"\
 "	if (h > 0.)\n"\
 "		col = FPA_Clouds(col, d, h, cs);\n"\
@@ -3512,8 +3513,21 @@ FPA_GRID_FUNCS
 "		if (!FPA_Blocked(from, FPAProbe.xyz + vec3(q) * FPAProbe.w))\n"
 "			seen |= 1u << uint(i);\n"
 "	}\n"
-"	// and whether a roof is over it\n"
-"	imageStore(Seen, cell, uvec4(seen, FPA_SkyVisible(from, normalize(vec3(0.02, 0.03, 1.))) ? 0u : 1u, 0u, 0u));\n"
+"	// and how still its air is, 0-255: under a roof, and with little of the sky open around\n"
+"	// it. Dust and smoke hang in a room and at the back of a shed, not under the eaves\n"
+"	uint still = 0u;\n"
+"	if (!FPA_SkyVisible(from, normalize(vec3(0.02, 0.03, 1.))))\n"
+"	{\n"
+"		float open = 0.;\n"
+"		for (int i = 0; i < 48; i++)	// evenly over the half of the directions that point up\n"
+"		{\n"
+"			float z = (float(i) + 0.5) / 48., a = float(i) * 2.3999632;\n"
+"			if (FPA_SkyVisible(from, vec3(sqrt(1. - z * z) * vec2(cos(a), sin(a)), z)))\n"
+"				open += 1. / 48.;\n"
+"		}\n"
+"		still = uint(255. * (1. - smoothstep(0.06, 0.2, open)) + 0.5);\n"
+"	}\n"
+"	imageStore(Seen, cell, uvec4(seen, still, 0u, 0u));\n"
 "}\n";
 
 ////////////////////////////////////////////////////////////////
@@ -3537,10 +3551,11 @@ FPA_PROBE_READ
 "layout(binding=0) uniform sampler2D Depth;\n"
 "layout(binding=1) uniform sampler2D Scene;\n"
 "\n"
-"bool Roofed(vec3 p)\n"
+"// how still the air is there, 0-1 (fpa_seen_compute_shader)\n"
+"float Still(vec3 p)\n"
 "{\n"
 "	ivec3 c = ivec3(floor((p - FPAGrid.xyz) / FPAGrid.w));\n"
-"	return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, FPAGridSize.xyz)) && texelFetch(FPASeenTex, c, 0).g != 0u;\n"
+"	return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, FPAGridSize.xyz)) ? float(texelFetch(FPASeenTex, c, 0).g) / 255. : 0.;\n"
 "}\n"
 "\n"
 "// what of the lights is scattered toward the eye by a point of dusty air\n"
@@ -3579,7 +3594,7 @@ FPA_PROBE_READ
 "	vec3 dir = ray / len;\n"
 "	float most = min(far * len, 420.);\n"
 "\n"
-"	// the air's dust and smoke is under roofs; out of doors it is clear. Eight steps, each\n"
+"	// the air's dust and smoke is where it is still; out of doors it is clear. Eight steps, each\n"
 "	// pixel's a little off its neighbors', smoothed after\n"
 "	vec3 haze = vec3(0.);\n"
 "	float jitter = float((px.x & 3) * 4 + (px.y & 3) ^ (px.x & 1) * 5) / 16. + 1. / 32.;\n"
@@ -3588,8 +3603,9 @@ FPA_PROBE_READ
 "	{\n"
 "		float t = (float(i) + fract(jitter)) / float(STEPS) * most;\n"
 "		vec3 p = EyePos + dir * t;\n"
-"		if (Roofed(p))\n"
-"			haze += Lit(p, dir);\n"
+"		float still = Still(p);\n"
+"		if (still > 0.)\n"
+"			haze += Lit(p, dir) * still;\n"
 "	}\n"
 "	haze *= How.z * most / float(STEPS);\n"
 "	imageStore(OutA, px, vec4(haze, far));\n"
@@ -3598,7 +3614,7 @@ FPA_PROBE_READ
 "	vec3 glow = vec3(0.);\n"
 "	if (How.w > 0.)\n"
 "	{\n"
-"		bool in_ = Roofed(EyePos), there = far < 2000. && Roofed(EyePos + ray * max(far - 3., 0.));\n"
+"		bool in_ = Still(EyePos) > 0.5, there = far < 2000. && Still(EyePos + ray * max(far - 3., 0.)) > 0.5;\n"
 "		if (in_ != there)\n"
 "		{\n"
 "			for (int i = 0; i < 4; i++)\n"
