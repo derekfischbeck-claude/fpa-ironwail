@@ -465,41 +465,22 @@ NOISE_FUNCTIONS
 "layout(binding=4) uniform sampler3D FPAProbeTex;\n"\
 "\n"\
 "// fpa: how strongly the player's own light falls on a point, v from its flame. It dies away\n"\
-"// softly, never at a line. wob: 1 for a torch, 0 for a steady lantern. A torch reaches\n"\
-"// further one way than another, and those tongues of light lick and shift with the\n"\
-"// flame; the edge is ragged by the texel\n"\
+"// softly, never at a line, the same in every direction. torch: 1 for a torch, whose edge is\n"\
+"// ragged by the texel and stays put (the flicker is the whole light's, CL_CarriedLight), 0 for\n"\
+"// a lantern\n"\
 "float FPA_FlameHash(vec3 p)\n"\
 "{\n"\
 "	p = fract(p * vec3(.1031, .1030, .0973));\n"\
 "	p += dot(p, p.yxz + 33.33);\n"\
 "	return fract((p.x + p.y) * p.z);\n"\
 "}\n"\
-"float FPA_FlameNoise(vec3 p)\n"\
+"float FPA_FlameFall(vec3 v, vec3 p, float radius, float torch)\n"\
 "{\n"\
-"	vec3 i = floor(p), f = fract(p);\n"\
-"	f = f * f * (3. - 2. * f);\n"\
-"	vec4 a = vec4(FPA_FlameHash(i), FPA_FlameHash(i + vec3(1., 0., 0.)), FPA_FlameHash(i + vec3(0., 1., 0.)), FPA_FlameHash(i + vec3(1., 1., 0.)));\n"\
-"	i.z += 1.;\n"\
-"	vec4 b = vec4(FPA_FlameHash(i), FPA_FlameHash(i + vec3(1., 0., 0.)), FPA_FlameHash(i + vec3(0., 1., 0.)), FPA_FlameHash(i + vec3(1., 1., 0.)));\n"\
-"	a = mix(a, b, f.z);\n"\
-"	a.xy = mix(a.xz, a.yw, f.x);\n"\
-"	return mix(a.x, a.y, f.y) * 2. - 1.;\n"\
-"}\n"\
-"float FPA_FlameFall(vec3 v, vec3 p, float radius, float wob)\n"\
-"{\n"\
-"	float d = length(v), x = d / radius;\n"\
+"	float x = length(v) / radius;\n"\
 "	if (x >= 1.)\n"\
 "		return 0.;\n"\
-"	float reach = 1.;\n"\
-"	if (wob > 0.)\n"\
-"	{\n"\
-"		vec3 dir = v / max(d, 1.);\n"\
-"		float t = mod(Time, 512.);\n"\
-"		reach = 0.82 + 0.26 * FPA_FlameNoise(dir * 1.7 + vec3(40., 40., 40. + t * 2.1))\n"\
-"			+ 0.13 * FPA_FlameNoise(dir * 4.1 + vec3(80., 80. - t * 1.3, 80. + t * 5.3))\n"\
-"			+ 0.12 * (FPA_FlameHash(floor(p) + 500.) - 0.5);\n"\
-"	}\n"\
-"	float y = x / clamp(reach, 0.6, 1.);\n"\
+"	// a quarter unit off, so a surface on a whole unit doesn't fall between two\n"\
+"	float y = torch > 0. ? x / (0.82 + 0.12 * (FPA_FlameHash(floor(p + 0.25) + 500.) - 0.5)) : x;\n"\
 "	float edge = max(0., 1. - y * y);\n"\
 "	return radius / 256. * edge * edge / (1. + x * x * 7.);\n"\
 "}\n"\

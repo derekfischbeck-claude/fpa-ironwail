@@ -522,6 +522,9 @@ static float CL_FlameNoise (double t, unsigned int seed)
 	return v[0] + (v[1] - v[0]) * f;
 }
 
+// fpa: the carried light without its flicker, for the bounce light (gl_rlight.c FPA_UpdateProbes)
+dlight_t		cl_carriedsteady;
+
 /*
 ===============
 CL_CarriedLight
@@ -541,7 +544,6 @@ static void CL_CarriedLight (void)
 	dlight_t	*dl;
 	float		light = fpa_carried_light.value;
 	vec3_t		forward, right, up;
-	float		bright = 1.f;
 
 	if (light <= 0 || cls.signon != SIGNONS || !cl.viewentity)
 		return;
@@ -554,28 +556,31 @@ static void CL_CarriedLight (void)
 	VectorMA (dl->origin, -16.0f, right, dl->origin);
 	dl->origin[2] -= 14.0f;
 	dl->radius = (light - 1 + 0.5f) * 128.0f;
+	dl->die = cl.time + 0.001;
+	dl->color[0] = 0.6f * 320.0f / dl->radius;
+	dl->color[1] = 0.47f * 320.0f / dl->radius;
+	dl->color[2] = 0.3f * 320.0f / dl->radius;
+	cl_carriedsteady = *dl;
 	if (light <= 2)
 	{
-		// a live flame: quick, uneven licks over a slower wander, and now and
-		// then a gust that makes it duck. Its brightness and its place change,
-		// never its reach (that made the whole pool of light throb); dimmer is
-		// redder. It leans and stretches a few cm, so shadows move with it.
-		float gust = CL_FlameNoise (cl.time * 0.9, 5);
-		bright = 0.96f + 0.04f * CL_FlameNoise (cl.time * 2.3, 1)
-			+ 0.09f * CL_FlameNoise (cl.time * 11.0, 2) + 0.08f * CL_FlameNoise (cl.time * 21.0, 3);
-		if (gust < -0.45f)
-			bright -= 0.3f * (-0.45f - gust) * (1.f + 0.8f * CL_FlameNoise (cl.time * 14.0, 6));
-		VectorMA (dl->origin, 1.2f * CL_FlameNoise (cl.time * 3.1, 7), right, dl->origin);
-		VectorMA (dl->origin, 1.2f * CL_FlameNoise (cl.time * 2.7, 8), forward, dl->origin);
-		dl->origin[2] += 1.5f * CL_FlameNoise (cl.time * 6.0, 9);
+		// a live flame: quick, uneven licks, and now and then a gust that makes
+		// it duck. All of its light flickers at once, the same everywhere; its
+		// reach never changes (that made the whole pool of light throb). Dimmer
+		// is redder. The flame stands taller when it burns brighter and quivers
+		// a little, so shadows tremble in place.
+		float gust = CL_FlameNoise (cl.time * 4.0, 5);
+		float bright = 0.95f + 0.02f * CL_FlameNoise (cl.time * 3.0, 1)
+			+ 0.16f * CL_FlameNoise (cl.time * 15.0, 2) + 0.12f * CL_FlameNoise (cl.time * 27.0, 3);
+		if (gust < -0.6f)
+			bright -= 0.35f * (-0.6f - gust) * (1.f + 0.8f * CL_FlameNoise (cl.time * 14.0, 6));
+		dl->color[0] *= bright;
+		dl->color[1] *= pow (bright, 1.25f);
+		dl->color[2] *= pow (bright, 1.6f);
+		dl->origin[2] += 6.f * (bright - 0.95f);
+		VectorMA (dl->origin, 0.4f * CL_FlameNoise (cl.time * 9.0, 7), right, dl->origin);
 	}
-	dl->die = cl.time + 0.001;
-	// its own falloff (gl_shaders.h FPA_FlameFall): soft, out to a quarter further,
-	// and for a torch uneven and moving
+	// its own falloff (gl_shaders.h FPA_FlameFall): soft, out to a quarter further
 	dl->minlight = light <= 2 ? -2.f : -1.f;
-	dl->color[0] = 0.6f * 320.0f / dl->radius * bright;
-	dl->color[1] = 0.47f * 320.0f / dl->radius * pow (bright, 1.25f);
-	dl->color[2] = 0.3f * 320.0f / dl->radius * pow (bright, 1.6f);
 	dl->radius *= 1.25f;
 }
 

@@ -494,7 +494,7 @@ void FPA_UpdateProbes (void)
 {
 	static gpulight_t	all[MAX_DLIGHTS];
 	int			i, n = 0, job[4], total;
-	dlight_t	*l;
+	dlight_t	*l, *lit;
 	GLuint		buf;
 	GLbyte		*ofs;
 
@@ -506,9 +506,12 @@ void FPA_UpdateProbes (void)
 		{
 			if (l->spawn > cl.time || l->die < cl.time || !l->radius)
 				continue;
-			VectorCopy (l->origin, all[n].pos);
-			all[n].radius = l->minlight < 0.f ? l->radius / 1.25f : l->radius;	// the player's own: CL_CarriedLight
-			VectorCopy (l->color, all[n].color);
+			// the player's own without its flicker: the probes refresh a share at a time,
+			// and each share would keep a different moment of it
+			lit = l->minlight < 0.f ? &cl_carriedsteady : l;
+			VectorCopy (lit->origin, all[n].pos);
+			all[n].radius = lit->radius;
+			VectorCopy (lit->color, all[n].color);
 			all[n].minlight = 0.f;
 			n++;
 		}
