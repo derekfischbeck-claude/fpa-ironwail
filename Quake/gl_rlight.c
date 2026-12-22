@@ -1135,6 +1135,71 @@ static void FPA_KeepUpdate (void)
 static void FPA_SkyViewport (int *x, int *y, int *w, int *h);
 #define FPA_SKY_PIXEL	4		// screen pixels a side of one of the sky's
 
+// The low sun's rays near you, worked out once a frame instead of by every pixel (Codex, branch
+// codex/low-sun; carried over 2026-12-22). They are parallel, so all that cross the ground
+// between two lines half a cell apart meet the same cells. For each of 64 such strips either side
+// of you: how many cells along the sun's way is the first that may stop a ray (x), and the first
+// that surely does (y). [0]: the column of cells you are in, the first strip's edge there, the
+// strips' slope, and which way along x the sun is (0: none made). The shaders decide a ray only
+// when it is clearly one or the other; at a shadow's edge they trace it as before.
+static void FPA_BuildSunStrips (void)
+{
+	float (*strips)[4] = r_framedata.fpasunstrips;
+	const float *sun = r_framedata.fpasun;
+	int nx = fpa_gridsize[0], ny = fpa_gridsize[1], step = sun[0] > 0 ? 1 : -1;
+	int i, d, x0, z0;
+	float slope, y0, pad;
+
+	strips[0][3] = 0.f;
+	if (!r_framedata.fpaskyview[2] || fabsf (sun[0]) < 0.75f || sun[2] < 0.006f || sun[2] > 0.08f || FPA_GRID_CELL * 4 != FPA_HEIGHT)
+		return;
+	z0 = (int) (-fpa_gridorigin[2] / FPA_GRID_CELL);
+	if (z0 < 0 || z0 + 4 >= fpa_gridsize[2])
+		return;
+	x0 = (int) floor ((r_refdef.vieworg[0] - fpa_gridorigin[0]) / FPA_GRID_CELL);
+	y0 = (r_refdef.vieworg[1] - fpa_gridorigin[1]) / FPA_GRID_CELL - 16;
+	slope = sun[1] / fabsf (sun[0]);
+	pad = 0.5f * fabsf (slope) + 0.125f;		// every row a ray may touch in a column, and rounding
+	strips[0][0] = x0 + 0.5f;
+	strips[0][1] = y0;
+	strips[0][2] = slope;
+	strips[0][3] = (float) step;
+	for (i = 0; i < 64; i++)
+	{
+		float *range = strips[i + 1];
+		range[0] = range[1] = 650.f;
+		for (d = -8; d <= 640; d++)
+		{
+			int x = x0 + d * step, y, z;
+			float low = y0 + 0.5f * i + slope * d;
+			int first = (int) floorf (low - pad), last = (int) floorf (low + 0.5f + pad);
+			qboolean clear = true, wall = true;
+			if (x < 0 || x >= nx || first < 0 || last >= ny)
+			{
+				range[0] = q_min (range[0], (float) d);
+				break;
+			}
+			for (y = first; y <= last; y++)
+			{
+				const byte *cell = fpa_cells + 4 * (x + nx * (y + ny * z0)) + 3;
+				for (z = 0; z < 4; z++, cell += 4 * nx * ny)
+				{
+					clear &= *cell == 0;
+					wall &= *cell == 255;
+				}
+				clear &= *cell == FPA_SKY_ALPHA;
+			}
+			if (!clear && range[0] == 650.f)
+				range[0] = (float) d;
+			if (wall)
+			{
+				range[1] = (float) d;
+				break;
+			}
+		}
+	}
+}
+
 void FPA_SetFrameLightGrid (void)
 {
 	int vx, vy, vw, vh;
@@ -1143,7 +1208,8 @@ void FPA_SetFrameLightGrid (void)
 	FPA_SkyViewport (&vx, &vy, &vw, &vh);
 	r_framedata.fpaskyview[0] = (float) vx;
 	r_framedata.fpaskyview[1] = (float) vy;
-	r_framedata.fpaskyview[2] = 0.f;
+	r_framedata.fpaskyview[2] = fpa_light_keep.value && fpa_cells && !fpa_level.depth && cl.worldmodel
+		&& FPA_IsLevel (cl.worldmodel->name) ? FPA_HEIGHT : 0.f;
 	r_framedata.fpaskyview[3] = (float) FPA_SKY_PIXEL;
 	r_framedata.fpagrid[0] = fpa_gridorigin[0];
 	r_framedata.fpagrid[1] = fpa_gridorigin[1];
@@ -1168,6 +1234,7 @@ void FPA_SetFrameLightGrid (void)
 		FPA_UpdateGridEntities ();
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	}
+	FPA_BuildSunStrips ();
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	if (fpa_occtexture)

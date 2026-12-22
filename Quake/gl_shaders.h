@@ -315,6 +315,7 @@ NOISE_FUNCTIONS
 "	ivec4	FPAKeepAt;\n"\
 "	uvec4	FPAKeepMask;\n"\
 "	vec4	FPAKeepCarried;\n"\
+"	vec4	FPASunStrips[65];\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -445,6 +446,16 @@ NOISE_FUNCTIONS
 "// the sky is open that way (the sun, the moon, rain falling)\n"\
 "bool FPA_SkyVisible(vec3 a, vec3 dir)\n"\
 "{\n"\
+"	// in town the sky is a flat lid: a ray that must leave the grid, or run out of steps,\n"\
+"	// before it gets that high never sees it (two cells and a few steps to spare)\n"\
+"	if (FPASkyView.z > a.z && dir.z > 0.)\n"\
+"	{\n"\
+"		vec2 run = abs(dir.xy) * ((FPASkyView.z - a.z) / FPAGrid.w);\n"\
+"		vec2 at = (a.xy - FPAGrid.xy) / FPAGrid.w;\n"\
+"		vec2 edge = mix(at, vec2(FPAGridSize.xy) - at, greaterThan(dir.xy, vec2(0.)));\n"\
+"		if (run.x + run.y > 644. * dir.z || any(greaterThan(run, (edge + 2.) * dir.z)))\n"\
+"			return false;\n"\
+"	}\n"\
 "	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
 "	ivec3 cell = ivec3(floor(pa));\n"\
 "	ivec3 stp = ivec3(sign(dir));\n"\
@@ -463,6 +474,29 @@ NOISE_FUNCTIONS
 "			return s < 0.9;\n"\
 "	}\n"\
 "	return false;\n"\
+"}\n"\
+"\n"\
+"// fpa: true if the sun shines on a; near you and with the sun low, the strips say\n"\
+"// (gl_rlight.c FPA_BuildSunStrips)\n"\
+"bool FPA_SunVisible(vec3 a)\n"\
+"{\n"\
+"	vec4 s = FPASunStrips[0];\n"\
+"	if (s.w != 0. && a.z >= 0.1 && a.z < FPASkyView.z)\n"\
+"	{\n"\
+"		vec2 at = (a.xy - FPAGrid.xy) / FPAGrid.w - s.xy;\n"\
+"		float x = at.x * s.w;\n"\
+"		int strip = int(floor(2. * (at.y - x * s.z)));\n"\
+"		if (strip >= 0 && strip < 64 && abs(x) <= 7.)\n"\
+"		{\n"\
+"			vec2 stops = FPASunStrips[strip + 1].xy;\n"\
+"			float run = abs(FPASun.x) * (FPASkyView.z - a.z) / (FPAGrid.w * FPASun.z);\n"\
+"			if (stops.y > x + 1. && stops.y < x + run - 1. && stops.y < 650.)\n"\
+"				return false;\n"\
+"			if (x + run + 1. < stops.x && run * (1. + abs(s.z)) < 632.)\n"\
+"				return true;\n"\
+"		}\n"\
+"	}\n"\
+"	return FPA_SkyVisible(a, FPASun.xyz);\n"\
 "}\n"\
 
 #define FPA_PROBE_READ \
@@ -1378,7 +1412,7 @@ OIT_OUTPUT (out_fragcolor)
 "		// is open to the sky toward them; a lightning flash where it is open above\n"
 "		vec3 sky = vec3(0.);\n"
 "		float ds = dot(FPASun.xyz, fpa_front);\n"
-"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(fpa_pos + fpa_front, FPASun.xyz))\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(fpa_pos + fpa_front))\n"
 "			sky += FPASunColor.rgb * ds;\n"
 "		float dm = dot(FPAMoon.xyz, fpa_front);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(fpa_pos + fpa_front, FPAMoon.xyz))\n"
@@ -1928,7 +1962,7 @@ OIT_OUTPUT (out_fragcolor)
 "	{\n"
 "		vec3 sky = vec3(0.);\n"
 "		float ds = dot(FPASun.xyz, n);\n"
-"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(p + n, FPASun.xyz))\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n))\n"
 "			sky += FPASunColor.rgb * ds;\n"
 "		float dm = dot(FPAMoon.xyz, n);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
@@ -2908,7 +2942,7 @@ FPA_GRID_FUNCS
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		float ds = dot(FPASun.xyz, n);\n"
-"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(p + n, FPASun.xyz))\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n))\n"
 "			sum += FPASunColor.rgb * ds;\n"
 "		float dm = dot(FPAMoon.xyz, n);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
@@ -3281,7 +3315,7 @@ FPA_PROBE_READ
 "	vec3 total = vec3(0.);\n"
 "	vec3 p = in_pos + n * 2.;\n"
 "	float ds = dot(FPASun.xyz, n);\n"
-"	if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(p, FPASun.xyz))\n"
+"	if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p))\n"
 "		total += FPASunColor.rgb * ds;\n"
 "	float dm = dot(FPAMoon.xyz, n);\n"
 "	if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p, FPAMoon.xyz))\n"
