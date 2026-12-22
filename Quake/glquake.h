@@ -610,6 +610,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_weather;
 	GLuint		fpa_snow;
 	GLuint		fpa_sky;
+	GLuint		fpa_skysun;
 	GLuint		palette_init[3];	// [metric:naive/riemersma/oklab]
 	GLuint		palette_postprocess;
 } glprogs_t;

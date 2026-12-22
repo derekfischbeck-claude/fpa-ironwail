@@ -2743,7 +2743,7 @@ pixel by pixel. The cumulus read two tiling noise textures made here.
 */
 extern float	r_fovx, r_fovy;	// gl_rmain.c
 
-static GLuint	fpa_cloudshape, fpa_clouddetail, fpa_skypicture;
+static GLuint	fpa_cloudshape, fpa_clouddetail, fpa_skypicture, fpa_sunbuffer;
 static int		fpa_skypicw, fpa_skypich;
 static unsigned	fpa_noiseseed;
 
@@ -2811,24 +2811,49 @@ static void FPA_ValueNoise (float *out, int n, int cells, float weight)
 	free (v);
 }
 
-static GLuint FPA_NoiseTexture (const float *v, int n, const char *name)
+// with its smaller copies, for clouds far off; contrast: the copies as uneven as
+// the whole, so far clouds are as many, not smoothed away
+static GLuint FPA_NoiseTexture (float *v, int n, qboolean contrast, const char *name)
 {
 	byte	*b = (byte *) malloc (n * n * n);
 	GLuint	tex;
-	int		i;
+	int		i, level = 0;
+	float	mean = 0.f, spread = 0.f;
 
-	for (i = 0; i < n * n * n; i++)
-		b[i] = (byte) (CLAMP (0.f, v[i], 1.f) * 255.f + 0.5f);
 	glGenTextures (1, &tex);
 	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_3D, tex);
 	GL_ObjectLabelFunc (GL_TEXTURE, tex, -1, name);
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_R8, n, n, n, 0, GL_RED, GL_UNSIGNED_BYTE, b);
+	for (;; level++, n /= 2)
+	{
+		float m = 0.f, s = 0.f;
+		for (i = 0; i < n * n * n; i++)
+			m += v[i];
+		m /= n * n * n;
+		for (i = 0; i < n * n * n; i++)
+			s += (v[i] - m) * (v[i] - m);
+		s = sqrtf (s / (n * n * n));
+		if (!level)
+			mean = m, spread = s;
+		for (i = 0; i < n * n * n; i++)
+			b[i] = (byte) (CLAMP (0.f, contrast ? mean + (v[i] - m) * spread / s : v[i], 1.f) * 255.f + 0.5f);
+		GL_TexImage3DFunc (GL_TEXTURE_3D, level, GL_R8, n, n, n, 0, GL_RED, GL_UNSIGNED_BYTE, b);
+		if (n <= 4)
+			break;
+		for (i = 0; i < n * n * n / 8; i++)	// each eight to one, in place
+		{
+			int h = n / 2, x = i % h * 2, y = i / h % h * 2, z = i / (h * h) * 2, k;
+			float t = 0.f;
+			for (k = 0; k < 8; k++)
+				t += v[((z + (k >> 2)) * n + y + (k >> 1 & 1)) * n + x + (k & 1)];
+			v[i] = t / 8.f;
+		}
+	}
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, level);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
@@ -2858,8 +2883,8 @@ static void FPA_MakeCloudNoise (void)
 	FPA_Worley (det, m, 4, 0.625f);
 	FPA_Worley (det, m, 8, 0.25f);
 	FPA_Worley (det, m, 16, 0.125f);
-	fpa_cloudshape = FPA_NoiseTexture (pw, n, "fpa cloud shapes");
-	fpa_clouddetail = FPA_NoiseTexture (det, m, "fpa cloud detail");
+	fpa_cloudshape = FPA_NoiseTexture (pw, n, true, "fpa cloud shapes");
+	fpa_clouddetail = FPA_NoiseTexture (det, m, false, "fpa cloud detail");
 	free (pw);
 	free (wf);
 	free (det);
@@ -2919,9 +2944,16 @@ void FPA_DrawSkyPicture (void)
 	v[8] = vup[0] * ty;		v[9] = vup[1] * ty;		v[10] = vup[2] * ty;	v[11] = 0.f;
 
 	GL_BeginGroup ("fpa sky");
-	GL_UseProgram (glprogs.fpa_sky);
 	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_3D, fpa_cloudshape);
 	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_3D, fpa_clouddetail);
+	// first how much of the sun gets through the clouds
+	if (!fpa_sunbuffer)
+		fpa_sunbuffer = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_DYNAMIC_COPY, "fpa sun through the clouds", 16, NULL);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 6, fpa_sunbuffer, 0, 16);
+	GL_UseProgram (glprogs.fpa_skysun);
+	GL_DispatchComputeFunc (1, 1, 1);
+	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
+	GL_UseProgram (glprogs.fpa_sky);
 	GL_Uniform4fvFunc (0, 3, v);
 	GL_Uniform4fFunc (3, (float) pw, (float) ph, (float) w, (float) h);
 	GL_BindImageTextureFunc (2, fpa_skypicture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);

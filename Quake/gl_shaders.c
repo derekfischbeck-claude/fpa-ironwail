@@ -389,7 +389,8 @@ void GL_CreateShaders (void)
 	glprogs.fpa_keepbounce = GL_CreateComputeProgram (fpa_keepbounce_compute_shader, "fpa kept bounce|FPA_THIN 0"); // fpa
 	glprogs.fpa_weather = GL_CreateProgram (fpa_weather_vertex_shader, fpa_weather_fragment_shader, "fpa weather"); // fpa
 	glprogs.fpa_snow = GL_CreateProgram (fpa_snow_vertex_shader, fpa_snow_fragment_shader, "fpa snow"); // fpa
-	glprogs.fpa_sky = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sky"); // fpa
+	glprogs.fpa_sky = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sky|FPA_SUNPASS 0"); // fpa
+	glprogs.fpa_skysun = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sun through the clouds|FPA_SUNPASS 1"); // fpa
 	for (mode = 0; mode < 3; mode++)
 		glprogs.palette_init[mode] = GL_CreateComputeProgram (palette_init_compute_shader, "palette init|MODE %d", mode);
 	glprogs.palette_postprocess = GL_CreateComputeProgram (palette_postprocess_compute_shader, "palette postprocess");
