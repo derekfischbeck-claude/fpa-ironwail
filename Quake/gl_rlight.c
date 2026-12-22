@@ -148,6 +148,7 @@ static int fpa_gridcell = 8;	// units a cell: 8, or 32 in Angband's levels, whos
 #define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
+cvar_t	fpa_light_spots = {"fpa_light_spots", "0", CVAR_NONE};	// 1: light worked out once a spot, not once a pixel (FPA_FindSpots); off until checked and timed
 cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 off); 2: twice what Quake's light falloff gives (user's choice, DESIGN.md)
 cvar_t	fpa_ao = {"fpa_ao", "1", CVAR_NONE};			// how much shut-in texels darken bounce (0 off)
 cvar_t	fpa_haze = {"fpa_haze", "1", CVAR_NONE};		// how dusty the air under roofs is (0 off)
@@ -798,6 +799,7 @@ static void FPA_RememberLight (void)
 	VectorCopy (r_framedata.fpasun, sun);
 	r_framedata.fpaboxcount[1] = r_framecount & 0xffff;
 	r_framedata.fpaboxcount[2] = epoch & 255;
+	r_framedata.fpaboxcount[3] = r_framecount;
 	if (!fpa_numfine)
 		return;
 	if (!cache)
@@ -808,6 +810,76 @@ static void FPA_RememberLight (void)
 		GL_TexStorage2DFunc (GL_TEXTURE_2D, 1, GL_RGBA32UI, 2048, 2048);
 	}
 	GL_BindImageTextureFunc (3, cache, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32UI);
+}
+
+/*
+=============
+Light by the spot (DESIGN.md "Modernizing the engine: what the measurements say")
+
+On maps with thin walls the solid world's light is worked out once for each spot of
+about a unit in view, not for every pixel of it (about 25 to a spot). The world is
+drawn three times: its depth alone; then each pixel finds its spot in a table on the
+card (FPA_FindSpots; gl_shaders.h FPA_SPOTS 2) and notes its place there, the first
+pixel to reach one putting it on a list; a compute shader lights the listed spots
+(FPA_LightSpots); and last the world, which only reads them. fpa_light_spots 0: every
+pixel lit by itself, as before, to compare; so are glass, cut-out textures and
+anti-aliased pictures.
+=============
+*/
+#define FPA_SPOTS_MAX	1048576		// as gl_shaders.h FPA_SPOTS_BUFFER
+#define FPA_SPOTS_BYTES	(16 + (GLsizeiptr) FPA_SPOTS_MAX * (8 + 4 + 4 + 32))
+
+static GLuint	fpa_spotbuffer, fpa_spotpicture;
+static int		fpa_spotpicw, fpa_spotpich;
+
+qboolean FPA_SpotsOn (void)
+{
+	return fpa_light_spots.value && fpa_numfine && r_framedata.fpagridsize[3] && framebufs.scene.samples <= 1;
+}
+
+static void FPA_BindSpots (void)
+{
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, fpa_spotbuffer, 0, FPA_SPOTS_BYTES);
+	GL_BindImageTextureFunc (6, fpa_spotpicture, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+}
+
+void FPA_FindSpots (void)
+{
+	static const GLuint none[4] = {0, 1, 1, 0};
+	if (!fpa_spotbuffer)
+	{
+		GLuint zero = 0;
+		fpa_spotbuffer = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_DYNAMIC_COPY, "fpa light by the spot", FPA_SPOTS_BYTES, NULL);
+		GL_ClearBufferSubDataFunc (GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, FPA_SPOTS_BYTES, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+	}
+	if (!fpa_spotpicture || fpa_spotpicw != vid.width || fpa_spotpich != vid.height)
+	{
+		if (!fpa_spotpicture)
+			glGenTextures (1, &fpa_spotpicture);
+		fpa_spotpicw = vid.width;
+		fpa_spotpich = vid.height;
+		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, fpa_spotpicture);
+		GL_ObjectLabelFunc (GL_TEXTURE, fpa_spotpicture, -1, "fpa each pixel's spot");
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_R32UI, fpa_spotpicw, fpa_spotpich, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	}
+	GL_BindBuffer (GL_SHADER_STORAGE_BUFFER, fpa_spotbuffer);
+	GL_ClearBufferSubDataFunc (GL_SHADER_STORAGE_BUFFER, GL_RGBA32UI, 0, 16, GL_RGBA_INTEGER, GL_UNSIGNED_INT, none);
+	FPA_BindSpots ();
+}
+
+void FPA_LightSpots (void)
+{
+	GL_BeginGroup ("fpa light spots");
+	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+	GL_UseProgram (glprogs.fpa_spots);
+	FPA_BindSpots ();
+	GL_BindBufferFunc (GL_DISPATCH_INDIRECT_BUFFER, fpa_spotbuffer);
+	GL_DispatchComputeIndirectFunc (0);
+	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
+	GL_EndGroup ();
 }
 
 /*

@@ -204,6 +204,8 @@ extern	const char	*gl_version;
 	x(void,			BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format))\
 	x(void,			MemoryBarrier, (GLbitfield barriers))\
 	x(void,			DispatchCompute, (GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z))\
+	x(void,			DispatchComputeIndirect, (GLintptr indirect))\
+	x(void,			ClearBufferSubData, (GLenum target, GLenum internalformat, GLintptr offset, GLsizeiptr size, GLenum format, GLenum type, const void *data))\
 	x(void,			GenSamplers, (GLsizei n, GLuint *samplers))\
 	x(void,			DeleteSamplers, (GLsizei n, const GLuint *samplers))\
 	x(void,			SamplerParameteri, (GLuint sampler, GLenum pname, GLint param))\
@@ -464,6 +466,7 @@ typedef struct gpuframedata_s {
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
+extern cvar_t fpa_light_spots;
 extern cvar_t fpa_bounce;
 extern cvar_t fpa_ao;
 extern cvar_t fpa_haze, fpa_glow;
@@ -483,6 +486,9 @@ void FPA_CloudsText (char *out, int size);
 void FPA_DrawWeather (void);
 void FPA_DrawSnow (void);
 void FPA_DrawSkyPicture (void);
+qboolean FPA_SpotsOn (void);
+void FPA_FindSpots (void);
+void FPA_LightSpots (void);
 
 extern gpulightbuffer_t r_lightbuffer;
 extern gpuframedata_t r_framedata;
@@ -602,6 +608,9 @@ typedef struct glprogs_s {
 	GLuint		cluster_lights;
 	GLuint		fpa_depth;
 	GLuint		fpa_thinworld[2][3][3];	// world, for maps with thin walls
+	GLuint		fpa_spotworld[3];		// the same, its light worked out by the spot
+	GLuint		fpa_spotfind;
+	GLuint		fpa_spots;
 	GLuint		fpa_haze, fpa_hazeblur[2], fpa_hazedraw;
 	GLuint		fpa_seen;
 	GLuint		fpa_probes;

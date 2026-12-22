@@ -1473,6 +1473,108 @@ WORLD_VERTEX_BUFFER
 
 ////////////////////////////////////////////////////////////////
 
+// fpa: remembered light, for the world shader and the spots' (fpa_spots_compute_shader)
+#define FPA_REMEMBER_FUNCS \
+"uvec4 fpa_mem = uvec4(0u, 0u, ~0u, ~0u);\n"\
+"uint fpa_sunmoon = 0xffffu, fpa_since = 0u;\n"\
+"bool fpa_know = false, fpa_learned = false;\n"\
+"\n"\
+"// did a door move across the way from p along d (up to d itself) since this was kept?\n"\
+"bool FPA_DoorMoved(vec3 p, vec3 d)\n"\
+"{\n"\
+"	for (int i = 0; i < FPABoxCount.x; i++)\n"\
+"	{\n"\
+"		if ((uint(FPABoxCount.y) - uint(FPABox[i * 3 + 2].w) & 0xffffu) > (uint(FPABoxCount.y) - fpa_since & 0xffffu))\n"\
+"			continue;\n"\
+"		vec3 o = FPABox[i * 3].xyz - p;\n"\
+"		float t = clamp(dot(o, d) / dot(d, d), 0., 1.), r = 2.2 * length(FPABox[i * 3 + 1].xyz);\n"\
+"		vec3 off = o - d * t;\n"\
+"		if (dot(off, off) < r * r)\n"\
+"			return true;\n"\
+"	}\n"\
+"	return false;\n"\
+"}\n"\
+"void FPA_Forget()\n"\
+"{\n"\
+"	fpa_mem.zw = uvec2(~0u);\n"\
+"	fpa_sunmoon = 0xffffu;\n"\
+"	fpa_since = uint(FPABoxCount.y);\n"\
+"}\n"\
+"// 0-254 how much comes through, and its color again\n"\
+"uint FPA_Pack(bool lit)\n"\
+"{\n"\
+"	return lit ? uint(clamp(FPA_Tint.g, 0., 1.) * 254. + 0.5) : 0u;\n"\
+"}\n"\
+"vec3 FPA_Unpack(uint v)\n"\
+"{\n"\
+"	float a = float(v) / 254.;\n"\
+"	return v >= 254u ? vec3(1.) : a * vec3(0.952, 1., 0.833);\n"\
+"}\n"\
+"// the sun (which 0) or the moon (8) on p, facing the side it comes from\n"\
+"vec3 FPA_Sky(uint which, vec3 p, vec3 dir)\n"\
+"{\n"\
+"#if !FPA_REMEMBER\n"\
+"	return (which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir)) ? FPA_Tint : vec3(0.);\n"\
+"#else\n"\
+"	uint v = fpa_sunmoon >> which & 255u;\n"\
+"	if (v == 255u || FPA_DoorMoved(p, dir * 1500.))\n"\
+"	{\n"\
+"		if (v != 255u)\n"\
+"			FPA_Forget();\n"\
+"		v = FPA_Pack(which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir));\n"\
+"		fpa_sunmoon = fpa_sunmoon & ~(255u << which) | v << which;\n"\
+"		fpa_learned = true;\n"\
+"	}\n"\
+"	return FPA_Unpack(v);\n"\
+"#endif\n"\
+"}\n"\
+"// a light on p; number: which fixed light, from 0, or -1 for one that isn't\n"\
+"vec3 FPA_From(vec3 light, vec3 p, int number)\n"\
+"{\n"\
+"#if !FPA_REMEMBER\n"\
+"	return FPA_Blocked(light, p) ? vec3(0.) : FPA_Tint;\n"\
+"#else\n"\
+"	bool keep = number >= 0 && number < 8;\n"\
+"	int half_ = keep ? 2 + number / 4 : 2, at = keep ? number % 4 * 8 : 0;\n"\
+"	uint v = keep ? fpa_mem[half_] >> at & 255u : 255u;\n"\
+"	if (v == 255u || FPA_DoorMoved(p, light - p))\n"\
+"	{\n"\
+"		if (v != 255u)\n"\
+"			FPA_Forget();\n"\
+"		bool lit = !FPA_Blocked(light, p);\n"\
+"		if (!keep)\n"\
+"			return lit ? FPA_Tint : vec3(0.);\n"\
+"		v = FPA_Pack(lit);\n"\
+"		fpa_mem[half_] = fpa_mem[half_] & ~(255u << at) | v << at;\n"\
+"		fpa_learned = true;\n"\
+"	}\n"\
+"	return FPA_Unpack(v);\n"\
+"#endif\n"\
+"}\n"\
+
+// fpa: light by the spot (gl_rlight.c FPA_LightSpots): a spot is about a unit of a surface,
+// or a pixel's worth where that is more. A table keeps where each is, what it is known to see
+// of the sun and the fixed lights, and its light; the spots in view this frame are listed
+#define FPA_SPOTS_BUFFER \
+"const uint FPA_SPOTS_MAX = 1048576u;	// gl_rlight.c FPA_SPOTS_MAX\n"\
+"struct FPASpot\n"\
+"{\n"\
+"	vec3	pos;\n"\
+"	uint	normal;\n"\
+"	uint	sunmoon;	// the frame it was learned | the sun | the moon (FPA_REMEMBER_FUNCS)\n"\
+"	uint	fixedA, fixedB;	// eight fixed lights\n"\
+"	uint	open;		// to the sky straight above: 0, 1, 2 not known\n"\
+"};\n"\
+"layout(std430, binding=4) restrict coherent buffer FPASpotBuffer\n"\
+"{\n"\
+"	uint	FPASpotGroups[3];	// how the light pass is sent off\n"\
+"	uint	FPASpotCount;\n"\
+"	uvec2	FPASpotName[FPA_SPOTS_MAX];	// which spot, the frame last seen\n"\
+"	uint	FPASpotLight[FPA_SPOTS_MAX];	// 10 bits a color, square roots; bit 30 open above\n"\
+"	uint	FPASpotList[FPA_SPOTS_MAX];\n"\
+"	FPASpot	FPASpots[FPA_SPOTS_MAX];\n"\
+"};\n"\
+
 // fpa: only how near the world is, drawn before its light is worked out
 static const char fpa_depth_fragment_shader[] =
 "void main()\n"
@@ -1550,7 +1652,15 @@ NOISE_FUNCTIONS
 "\n"
 OIT_OUTPUT (out_fragcolor)
 "\n"
-"#if MODE == 0 && FPA_THIN\n"
+"#ifndef FPA_SPOTS\n"
+"#define FPA_SPOTS 0\n"
+"#endif\n"
+"#if FPA_SPOTS\n"
+FPA_SPOTS_BUFFER
+"layout(early_fragment_tests) in;\n"
+"layout(r32ui, binding=6) uniform restrict uimage2D FPASpotPic;	// each pixel's spot, its place in the table\n"
+"#define FPA_REMEMBER 0\n"
+"#elif MODE == 0 && FPA_THIN\n"
 "// fpa: remembered light. What stands between a spot and the sun, the moon or a fixed\n"
 "// light hardly ever changes, so it is traced once and kept, by a number made from\n"
 "// where the spot is and how it faces, for a second or two (the sun moves on), or until\n"
@@ -1563,82 +1673,7 @@ OIT_OUTPUT (out_fragcolor)
 "#define FPA_REMEMBER 0\n"
 "#endif\n"
 "\n"
-"uvec4 fpa_mem = uvec4(0u, 0u, ~0u, ~0u);\n"
-"uint fpa_sunmoon = 0xffffu, fpa_since = 0u;\n"
-"bool fpa_know = false, fpa_learned = false;\n"
-"\n"
-"// did a door move across the way from p along d (up to d itself) since this was kept?\n"
-"bool FPA_DoorMoved(vec3 p, vec3 d)\n"
-"{\n"
-"	for (int i = 0; i < FPABoxCount.x; i++)\n"
-"	{\n"
-"		if ((uint(FPABoxCount.y) - uint(FPABox[i * 3 + 2].w) & 0xffffu) > (uint(FPABoxCount.y) - fpa_since & 0xffffu))\n"
-"			continue;\n"
-"		vec3 o = FPABox[i * 3].xyz - p;\n"
-"		float t = clamp(dot(o, d) / dot(d, d), 0., 1.), r = 2.2 * length(FPABox[i * 3 + 1].xyz);\n"
-"		vec3 off = o - d * t;\n"
-"		if (dot(off, off) < r * r)\n"
-"			return true;\n"
-"	}\n"
-"	return false;\n"
-"}\n"
-"void FPA_Forget()\n"
-"{\n"
-"	fpa_mem.zw = uvec2(~0u);\n"
-"	fpa_sunmoon = 0xffffu;\n"
-"	fpa_since = uint(FPABoxCount.y);\n"
-"}\n"
-"// 0-254 how much comes through, and its color again\n"
-"uint FPA_Pack(bool lit)\n"
-"{\n"
-"	return lit ? uint(clamp(FPA_Tint.g, 0., 1.) * 254. + 0.5) : 0u;\n"
-"}\n"
-"vec3 FPA_Unpack(uint v)\n"
-"{\n"
-"	float a = float(v) / 254.;\n"
-"	return v >= 254u ? vec3(1.) : a * vec3(0.952, 1., 0.833);\n"
-"}\n"
-"// the sun (which 0) or the moon (8) on p, facing the side it comes from\n"
-"vec3 FPA_Sky(uint which, vec3 p, vec3 dir)\n"
-"{\n"
-"#if !FPA_REMEMBER\n"
-"	return (which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir)) ? FPA_Tint : vec3(0.);\n"
-"#else\n"
-"	uint v = fpa_sunmoon >> which & 255u;\n"
-"	if (v == 255u || FPA_DoorMoved(p, dir * 1500.))\n"
-"	{\n"
-"		if (v != 255u)\n"
-"			FPA_Forget();\n"
-"		v = FPA_Pack(which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir));\n"
-"		fpa_sunmoon = fpa_sunmoon & ~(255u << which) | v << which;\n"
-"		fpa_learned = true;\n"
-"	}\n"
-"	return FPA_Unpack(v);\n"
-"#endif\n"
-"}\n"
-"// a light on p; number: which fixed light, from 0, or -1 for one that isn't\n"
-"vec3 FPA_From(vec3 light, vec3 p, int number)\n"
-"{\n"
-"#if !FPA_REMEMBER\n"
-"	return FPA_Blocked(light, p) ? vec3(0.) : FPA_Tint;\n"
-"#else\n"
-"	bool keep = number >= 0 && number < 8;\n"
-"	int half_ = keep ? 2 + number / 4 : 2, at = keep ? number % 4 * 8 : 0;\n"
-"	uint v = keep ? fpa_mem[half_] >> at & 255u : 255u;\n"
-"	if (v == 255u || FPA_DoorMoved(p, light - p))\n"
-"	{\n"
-"		if (v != 255u)\n"
-"			FPA_Forget();\n"
-"		bool lit = !FPA_Blocked(light, p);\n"
-"		if (!keep)\n"
-"			return lit ? FPA_Tint : vec3(0.);\n"
-"		v = FPA_Pack(lit);\n"
-"		fpa_mem[half_] = fpa_mem[half_] & ~(255u << at) | v << at;\n"
-"		fpa_learned = true;\n"
-"	}\n"
-"	return FPA_Unpack(v);\n"
-"#endif\n"
-"}\n"
+FPA_REMEMBER_FUNCS
 "void main()\n"
 "{\n"
 "#if " QS_STRINGIFY (SHOW_WORLD_NORMALS) "\n"
@@ -1689,6 +1724,81 @@ OIT_OUTPUT (out_fragcolor)
 "	if (dot(EyePos - in_pos, fpa_front) < 0.)\n"
 "		fpa_front = -fpa_front;\n"
 "\n"
+"#if FPA_SPOTS == 2\n"
+"	{\n"
+"		// this pixel's spot: a cell a unit wide, or a pixel where that is more, and how it faces\n"
+"		float wide = sqrt(length(dFdx(in_pos)) * length(dFdy(in_pos)));\n"
+"		uint level = uint(max(ceil(log2(max(wide, 1e-3))), 0.)), frame = uint(FPABoxCount.w);\n"
+"		ivec3 c = ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level)));\n"
+"		uvec3 k = uvec3(c + 16384), f = uvec3(ivec3(round(fpa_front * 32.)) + 32);\n"
+"		uint way = f.x | f.y << 7 | f.z << 14 | level << 21;\n"
+"		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | uint(FPABoxCount.z) << 16) * 0x85EBCA77u ^ way * 0xC2B2AE3Du;\n"
+"		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"
+"		n ^= n >> 13;\n"
+"		uint name = max((k.x * 0x27D4EB2Fu ^ k.y * 0x165667B1u ^ k.z * 0x9E3779B1u) + way * 0x2C1B3C6Du + uint(FPABoxCount.z), 1u);\n"
+"		// its place: one of eight side by side, or of eight more elsewhere\n"
+"		uint slot = ~0u, base[2] = uint[2](n & FPA_SPOTS_MAX - 8u, (n * 0x7FEB352Du >> 7) & FPA_SPOTS_MAX - 8u), oldest = 0u, best = 0u, was = 0u, seen = 0u;\n"
+"		for (uint i = 0u; i < 16u && slot == ~0u; i++)\n"
+"		{\n"
+"			uint at = base[i >> 3] + (i & 7u);\n"
+"			uvec2 e = FPASpotName[at];\n"
+"			if (e.x == name)\n"
+"				slot = at, seen = e.y;\n"
+"			else if (frame - e.y > oldest)\n"
+"				oldest = frame - e.y, best = at, was = e.x;\n"
+"		}\n"
+"		if (slot == ~0u)\n"
+"		{\n"
+"			// new: it takes the place longest unseen; if another pixel was first there with\n"
+"			// this same spot, that place is it\n"
+"			for (int i = 0; i < 4 && slot == ~0u; i++)\n"
+"			{\n"
+"				uint now = atomicCompSwap(FPASpotName[best].x, was, name);\n"
+"				if (now == was)\n"
+"				{\n"
+"					slot = best;\n"
+"					// where its light is worked out: its cell's middle laid on the surface, so it is\n"
+"					// the same for every pixel, unless that is in a wall\n"
+"					vec3 p = (vec3(c) + 0.5) * float(1u << level);\n"
+"					p -= fpa_front * dot(p - in_pos, fpa_front);\n"
+"					ivec3 g = clamp(ivec3(floor((p + fpa_front - FPAGrid.xyz) / FPAGrid.w)), ivec3(0), FPAGridSize.xyz - 1);\n"
+"					if (texelFetch(FPAGridTex, g, 0).a > 0.5 || FPA_InWall(g, p + fpa_front))\n"
+"						p = fpa_pos;\n"
+"					FPASpots[slot].pos = p;\n"
+"					vec3 o = fpa_front / dot(abs(fpa_front), vec3(1.));\n"
+"					FPASpots[slot].normal = packSnorm2x16(o.z >= 0. ? o.xy : (1. - abs(o.yx)) * mix(vec2(-1.), vec2(1.), greaterThanEqual(o.xy, vec2(0.))));\n"
+"					FPASpots[slot].sunmoon = (frame & 0xffffu) << 16 | 0xffffu;\n"
+"					FPASpots[slot].fixedA = FPASpots[slot].fixedB = ~0u;\n"
+"					FPASpots[slot].open = 2u;\n"
+"				}\n"
+"				else if (now == name)\n"
+"					slot = best;\n"
+"				else	// another spot took it: the next one along\n"
+"				{\n"
+"					best = best & ~7u | best + 1u & 7u;\n"
+"					was = FPASpotName[best].x;\n"
+"					if (was == name)\n"
+"						slot = best;\n"
+"				}\n"
+"			}\n"
+"			if (slot == ~0u)\n"
+"				slot = best;\n"
+"		}\n"
+"		// the first pixel to reach it this frame puts it on the list\n"
+"		if (seen != frame && atomicExchange(FPASpotName[slot].y, frame) != frame)\n"
+"		{\n"
+"			uint i = atomicAdd(FPASpotCount, 1u);\n"
+"			FPASpotList[i] = slot;\n"
+"			if ((i & 63u) == 0u)\n"
+"				atomicAdd(FPASpotGroups[0], 1u);\n"
+"		}\n"
+"		imageStore(FPASpotPic, ivec2(gl_FragCoord.xy), uvec4(slot));\n"
+"	}\n"
+"	return;\n"
+"#endif\n"
+"#if FPA_SPOTS == 1\n"
+"	uint fpa_spot = FPASpotLight[imageLoad(FPASpotPic, ivec2(gl_FragCoord.xy)).r];\n"
+"#endif\n"
 "#if FPA_REMEMBER\n"
 "	ivec2 fpa_slot;\n"
 "	if (FPAGridSize.w > 1)\n"
@@ -1724,7 +1834,11 @@ OIT_OUTPUT (out_fragcolor)
 "	// hidden from about 15 cm; less on a slope, none on a wall\n"
 "	float fpa_snow = 0.;\n"
 "	if (FPAClouds.w > 0.5 && FPAGridSize.w != 0 && fpa_front.z > 0.35\n"
+"#if FPA_SPOTS == 1\n"
+"		&& (fpa_spot & 1u << 30) != 0u)\n"
+"#else\n"
 "		&& FPA_SkyVisible(fpa_pos + fpa_front, vec3(0., 0., 1.)))\n"
+"#endif\n"
 "	{\n"
 "		vec2 g = fpa_pos.xy;\n"
 "		float n = FPA_SnowNoise(g / 72.) * 0.6 + FPA_SnowNoise(g / 19. + 5.3) * 0.3 + FPA_SnowHash(floor(g / 2.)) * 0.1;\n"
@@ -1778,6 +1892,10 @@ OIT_OUTPUT (out_fragcolor)
 "		}\n"
 "	}\n"
 "\n"
+"#if FPA_SPOTS == 1\n"
+"	vec3 fpa_lit = vec3(uvec3(fpa_spot, fpa_spot >> 10, fpa_spot >> 20) & 1023u) / 1023.;\n"
+"	total_light += max(min(fpa_lit * fpa_lit, 1. - total_light), 0.);\n"
+"#else\n"
 "	// fpa: on a square's own faces the wall torches', the carried light's and the\n"
 "	// bounce light were worked out by the chunk and are only read here\n"
 "	uvec4 fpa_kept = uvec4(0u);\n"
@@ -1923,6 +2041,7 @@ OIT_OUTPUT (out_fragcolor)
 "		bounce *= FPABounce.x;\n"
 "		total_light += max(min(bounce, 1. - total_light), 0.);\n"
 "	}\n"
+"#endif // FPA_SPOTS == 1\n"
 "#if DITHER >= 2\n"
 "	total_light = floor(total_light * 63. + 0.5) * (2./63.);\n"
 "#else\n"
@@ -3408,6 +3527,93 @@ FPA_SKY_FUNCS
 "	imageStore(FPAPicture, px, vec4(FPA_SkyCut(c, px), 1.));\n"
 "}\n"
 "#endif\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: light by the spot (gl_rlight.c FPA_LightSpots): each spot in view lit once, by the
+// same sums as the world shader's
+//
+////////////////////////////////////////////////////////////////
+
+static const char fpa_spots_compute_shader[] =
+FRAMEDATA_BUFFER
+LIGHT_BUFFER
+FPA_GRID_FUNCS
+FPA_PROBE_READ
+FPA_SPOTS_BUFFER
+"#define FPA_REMEMBER 1\n"
+FPA_REMEMBER_FUNCS
+"layout(local_size_x=64) in;\n"
+"void main()\n"
+"{\n"
+"	uint i = gl_GlobalInvocationID.x;\n"
+"	if (i >= FPASpotCount)\n"
+"		return;\n"
+"	uint slot = FPASpotList[i];\n"
+"	FPASpot s = FPASpots[slot];\n"
+"	vec3 p = s.pos, n;\n"
+"	n.xy = unpackSnorm2x16(s.normal);\n"
+"	n.z = 1. - abs(n.x) - abs(n.y);\n"
+"	if (n.z < 0.)\n"
+"		n.xy = (1. - abs(n.yx)) * mix(vec2(-1.), vec2(1.), greaterThanEqual(n.xy, vec2(0.)));\n"
+"	n = normalize(n);\n"
+"\n"
+"	// what it is known to see, for a second or two (the sun moves on)\n"
+"	uint frame = uint(FPABoxCount.y);\n"
+"	fpa_mem = uvec4(0u, 0u, s.fixedA, s.fixedB);\n"
+"	fpa_sunmoon = s.sunmoon & 0xffffu;\n"
+"	fpa_since = s.sunmoon >> 16;\n"
+"	if ((frame - fpa_since & 0xffffu) >= 60u + (slot & 63u))\n"
+"		FPA_Forget();\n"
+"\n"
+"	vec3 light = vec3(0.);\n"
+"	for (uint j = 0u; j < NumLights; j++)\n"
+"	{\n"
+"		Light l = Lights[j];\n"
+"		float dist = dot(l.origin - p, n);	// lit only from its front\n"
+"		if (dist <= 0.)\n"
+"			continue;\n"
+"		float rad = l.radius - dist;\n"
+"		if (rad < l.minlight)\n"
+"			continue;\n"
+"		float d = length(p - (l.origin - n * dist)), v;\n"
+"		if (l.minlight < 0.)	// the player's own light\n"
+"			v = FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight);\n"
+"		else\n"
+"			v = clamp((rad - l.minlight - d) / 16., 0., 1.) * max(0., rad - d) / 256.;\n"
+"		if (v <= 0.)\n"
+"			continue;\n"
+"		// fixed lights are numbered from 0.001 on (R_PushDlights)\n"
+"		light += v * l.color * FPA_From(l.origin, p + n, l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
+"	}\n"
+"	if (FPASun.w != 0.)\n"
+"	{\n"
+"		float ds = dot(FPASun.xyz, n), dm = dot(FPAMoon.xyz, n);\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002)\n"
+"			light += FPASunColor.rgb * ds * FPA_Sky(0u, p + n, FPASun.xyz);\n"
+"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
+"			light += FPAMoonColor.rgb * dm * FPA_Sky(8u, p + n, FPAMoon.xyz);\n"
+"		if (FPASunColor.w > 0. && FPA_SkyVisible(p + n, normalize(vec3(0.15, -0.1, 1.))))\n"
+"			light += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
+"	}\n"
+"	if (FPAProbeSize.w != 0)\n"
+"	{\n"
+"		vec3 bounce = FPA_Bounce(p, n);\n"
+"		if (FPABounce.y > 0.)\n"
+"			bounce *= mix(1., FPA_Openness(p, n), FPABounce.y);\n"
+"		light += bounce * FPABounce.x;\n"
+"	}\n"
+"	if (s.open == 2u && FPAClouds.w > 0.5 && n.z > 0.35)\n"
+"		FPASpots[slot].open = s.open = FPA_SkyVisible(p + n, vec3(0., 0., 1.)) ? 1u : 0u;	// for lying snow\n"
+"	if (fpa_learned)\n"
+"	{\n"
+"		FPASpots[slot].sunmoon = fpa_since << 16 | fpa_sunmoon;\n"
+"		FPASpots[slot].fixedA = fpa_mem.z;\n"
+"		FPASpots[slot].fixedB = fpa_mem.w;\n"
+"	}\n"
+"	uvec3 c = uvec3(sqrt(min(light, vec3(1.))) * 1023. + 0.5);\n"
+"	FPASpotLight[slot] = c.r | c.g << 10 | c.b << 20 | (s.open == 1u ? 1u << 30 : 0u);\n"
+"}\n";
 
 ////////////////////////////////////////////////////////////////
 //

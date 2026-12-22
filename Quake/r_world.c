@@ -381,6 +381,7 @@ typedef enum {
 	BP_SKYSTENCIL,
 	BP_SHOWTRIS,
 	BP_DEPTH,		// fpa: the solid world's depth alone, so light is worked out only for what is seen
+	BP_SPOTS,		// fpa: each pixel finds its spot of light (gl_rlight.c FPA_FindSpots)
 } brushpass_t;
 
 /*
@@ -416,11 +417,19 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
 		texbegin = 0;
 		texend = TEXTYPE_CUTOUT;
 		program = R_ChooseBModelProgram (oit, false);
+		for (i = 0; i < 3; i++)	// fpa: its light worked out by the spot
+			if (!translucent && program == glprogs.fpa_thinworld[0][i][0] && FPA_SpotsOn ())
+				program = glprogs.fpa_spotworld[i];
 		break;
 	case BP_DEPTH:
 		texbegin = 0;
 		texend = TEXTYPE_CUTOUT;
 		program = glprogs.fpa_depth;
+		break;
+	case BP_SPOTS:
+		texbegin = 0;
+		texend = TEXTYPE_CUTOUT;
+		program = glprogs.fpa_spotfind;
 		break;
 	case BP_ALPHATEST:
 		texbegin = TEXTYPE_CUTOUT;
@@ -463,6 +472,8 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
 		state |= GLS_BLEND_OPAQUE;
 	else
 		state |= GLS_BLEND_ALPHA_OIT | GLS_NO_ZWRITE;
+	if (pass == BP_SPOTS)
+		state |= GLS_NO_ZWRITE;
 	
 	R_ResetBModelCalls (program);
 	GL_SetState (state);
@@ -675,6 +686,12 @@ void R_DrawBrushModels (entity_t **ents, int count)
 		{
 			glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 			R_DrawBrushModels_Real (ents, count, BP_DEPTH, false);
+			if (FPA_SpotsOn ())
+			{
+				FPA_FindSpots ();
+				R_DrawBrushModels_Real (ents, count, BP_SPOTS, false);
+				FPA_LightSpots ();
+			}
 			glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 		}
 		R_DrawBrushModels_Real (ents, count, BP_SOLID, translucent);
