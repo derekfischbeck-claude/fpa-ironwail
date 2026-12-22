@@ -111,6 +111,19 @@ static qboolean Solid (int ix, int iy)
 	return IsWall (Square (ix, iy));
 }
 
+qboolean FPA_HasFace (int ix, int iy, int face)
+{
+	static const int dir[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };	// the wall stands behind its face
+	char c;
+
+	if (Solid (ix, iy))
+		return false;
+	if (face >= 4)
+		return true;
+	c = Square (ix + dir[face][0], iy + dir[face][1]);
+	return IsWall (c) || c == 's' || c == ':';
+}
+
 static byte Light (int ix, int iy)
 {
 	// the town is lit by the real sky (gl_rlight.c), not baked

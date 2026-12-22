@@ -919,6 +919,31 @@ int FPA_Lights (float (*out)[8], int max, qboolean steady)
 	return n;
 }
 
+// every light by its number: its steady place and reach (0: none there), and its
+// color now, as FPA_Lights gives them, times reach / 256 (gl_shaders.h FPA_FlameFall)
+int FPA_LightTable (float (*pos)[4], float (*color)[4], int max)
+{
+	int		i, n = 0;
+
+	for (i = 0; i < max; i++)
+	{
+		const fpalight_t *l = &fpa_lights[i];
+		float scale;
+		memset (pos[i], 0, sizeof (pos[i]));
+		memset (color[i], 0, sizeof (color[i]));
+		if (i >= FPA_MAX_LIGHTS || !l->used || fpa_nearest_lights.value < 1.f)
+			continue;
+		VectorCopy (l->origin, pos[i]);
+		pos[i][3] = l->radius * 1.25f;
+		scale = l->share * 320.f / l->radius * pos[i][3] / 256.f;
+		color[i][0] = 0.6f * scale * l->bright;
+		color[i][1] = 0.47f * scale * pow (l->bright, 1.25f);
+		color[i][2] = 0.3f * scale * pow (l->bright, 1.6f);
+		n = i + 1;
+	}
+	return n;
+}
+
 // takes in a reply; true if it held a new level
 static qboolean FPA_Apply (const char *reply)
 {

@@ -295,9 +295,13 @@ client knows of: an entity out of sight counts as gone (the Angband server
 will own the grid in the game).
 =============
 */
+static void FPA_KeepChanged (float x, float y);
+static void FPA_KeepLevel (void);
+
 static void FPA_UpdateGridEntities (void)
 {
-	int			i, k, a, lo[3], hi[3], x, y, z;
+	int			i, k, a, lo[3], hi[3], x, y, z, size;
+	byte		*old;
 	unsigned	sig = 2166136261u;
 	entity_t	*ent;
 
@@ -317,7 +321,10 @@ static void FPA_UpdateGridEntities (void)
 		return;
 	fpa_entsig = sig;
 
-	memcpy (fpa_cells, fpa_mapcells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
+	size = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4;
+	old = (byte *) malloc (size);
+	memcpy (old, fpa_cells, size);
+	memcpy (fpa_cells, fpa_mapcells, size);
 	for (i = 1; i < cl.num_entities; i++)
 	{
 		ent = &cl_entities[i];
@@ -339,6 +346,12 @@ static void FPA_UpdateGridEntities (void)
 					fpa_cells[a+3] = 255;
 				}
 	}
+	for (a = 3, z = 0; z < fpa_gridsize[2]; z++)	// the kept light near what changed
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0]; x++, a += 4)
+				if (old[a] != fpa_cells[a])
+					FPA_KeepChanged (fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL, fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL);
+	free (old);
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
 	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, fpa_cells);
@@ -447,21 +460,28 @@ and lighting where they land with every light nearby (FPA_UpdateProbes).
 */
 static int fpa_probespacing = 32;	// units, or one probe a square in Angband's levels
 #define FPA_PROBE_SPACING	fpa_probespacing
-#define FPA_PROBES_PER_FRAME	4096
 #define FPA_PROBE_MAX		340		// x6 texels must fit the card's 2048 limit
 
 static GLuint	fpa_probetexture;
 static vec3_t	fpa_probeorigin;
 static int		fpa_probesize[3];
-static int		fpa_probecursor;
 static int		fpa_probeframe;
+static int		*fpa_probelist, fpa_numprobes;	// the probes in open space, by their number
+
+#define FPA_PROBE_FRAMES	10		// each probe is refreshed once in so many (at most 4096 a frame)
+
+// whether number i of the probes, or of the faces that keep their light, is
+// refreshed this frame: as many each frame as the next
+static qboolean FPA_RefreshNow (int i)
+{
+	return (i + fpa_probeframe) % q_max (FPA_PROBE_FRAMES, fpa_numprobes / 4096) == 0;
+}
 
 static void FPA_BuildProbes (void)
 {
 	int		i, n;
 	float	*zeros;
 
-	fpa_probecursor = 0;
 	for (i = 0; i < 3; i++)
 	{
 		fpa_probeorigin[i] = floor (cl.worldmodel->mins[i] / FPA_PROBE_SPACING) * FPA_PROBE_SPACING + FPA_PROBE_SPACING / 2;
@@ -480,6 +500,22 @@ static void FPA_BuildProbes (void)
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	free (zeros);
+
+	// those in open space (a door may still stand in one: the shader looks)
+	n = fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2];
+	fpa_probelist = (int *) realloc (fpa_probelist, n * sizeof (int));
+	for (i = fpa_numprobes = 0; i < n; i++)
+	{
+		int k, c[3], q[3] = {i % fpa_probesize[0], i / fpa_probesize[0] % fpa_probesize[1], i / (fpa_probesize[0] * fpa_probesize[1])};
+		for (k = 0; k < 3; k++)
+		{
+			c[k] = (int) floor ((fpa_probeorigin[k] + q[k] * FPA_PROBE_SPACING - fpa_gridorigin[k]) / FPA_GRID_CELL);
+			if (c[k] < 0 || c[k] >= fpa_gridsize[k])
+				break;
+		}
+		if (k == 3 && !fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3])
+			fpa_probelist[fpa_numprobes++] = i;
+	}
 }
 
 /*
@@ -493,7 +529,7 @@ view: a torch behind the player still bounces off the wall in front).
 void FPA_UpdateProbes (void)
 {
 	static gpulight_t	all[MAX_DLIGHTS];
-	int			i, n = 0, job[4], total;
+	int			i, n = 0, job[4], *list;
 	dlight_t	*l, *lit;
 	GLuint		buf;
 	GLbyte		*ofs;
@@ -526,21 +562,31 @@ void FPA_UpdateProbes (void)
 		all[n].minlight = 0.f;
 	}
 
-	total = fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2];
-	job[0] = fpa_probecursor;
-	job[1] = q_min (total, FPA_PROBES_PER_FRAME);
-	job[2] = fpa_probeframe++;
+	fpa_probeframe++;
+	list = (int *) malloc (q_max (fpa_numprobes, 1) * sizeof (int));
+	for (i = job[1] = 0; i < fpa_numprobes; i++)
+		if (FPA_RefreshNow (i))
+			list[job[1]++] = fpa_probelist[i];
+	if (!job[1])
+	{
+		free (list);
+		return;
+	}
+	job[0] = 0;
+	job[2] = fpa_probeframe;
 	job[3] = n;
-	fpa_probecursor = (fpa_probecursor + job[1]) % total;
 
 	GL_BeginGroup ("fpa light probes");
 	GL_UseProgram (glprogs.fpa_probes);
 	GL_Upload (GL_SHADER_STORAGE_BUFFER, all, sizeof (all[0]) * q_max (n, 1), &buf, &ofs);
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, buf, (GLintptr) ofs, sizeof (all[0]) * q_max (n, 1));
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, list, sizeof (int) * job[1], &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 5, buf, (GLintptr) ofs, sizeof (int) * job[1]);
+	free (list);
 	GL_Upload (GL_UNIFORM_BUFFER, job, sizeof (job), &buf, &ofs);
 	GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (job));
 	GL_BindImageTextureFunc (1, fpa_probetexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
-	GL_DispatchComputeFunc ((job[1] + 63) / 64, 1, 1);
+	GL_DispatchComputeFunc ((job[1] + 1) / 2, 1, 1);
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 	GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	GL_EndGroup ();
@@ -730,10 +776,360 @@ void FPA_BuildLightGrid (void)
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	fpa_mapcells = cells;
 	fpa_cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
+	memcpy (fpa_cells, cells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
 	FPA_BuildProbes ();
+	FPA_KeepLevel ();
 	(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d fixed lights\n",
 		requested[0], requested[1], requested[2], clamped ? "clamped to" : "built",
 		fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfixed);
+}
+
+/*
+=============
+fpa: kept light (DESIGN.md "Cheaper light, made our own way")
+
+In the dungeon's levels every wall, floor and ceiling is a face of a square, 128 by
+128 texels, and light need be no finer than the picture's grit. So each face a
+wall torch reaches keeps a small tile: how strongly each of up to four torches
+falls on each chunk of fpa_light_chunk by fpa_light_chunk texels, traced once
+(FPA_FlameFall, FPA_Blocked). A flicker only changes the color a tile is
+multiplied by. A tile is worked out again when a door or a wall near its torches
+changes. The carried light moves, so the faces in view near it are worked out
+every frame, by the chunk and not by the screen's pixel. The bounce light, soft
+already, is kept at 9 by 9 points on every face, a share of the faces refreshed
+each frame as the probes are. What isn't a square's own face (doors, models) is
+traced as before, as is a face more than four torches reach.
+=============
+*/
+#define FPA_KEEP_ACROSS	8192	// the atlas's width, texels
+#define FPA_KEEP_TORCHES	256
+#define FPA_KEEP_REACH	6		// squares: a carried light that reaches further is traced
+
+cvar_t	fpa_light_keep = {"fpa_light_keep", "3", CVAR_NONE};	// 1 the torches' and the carried light, 2 bounce, 3 both, 0 all traced by the pixel
+cvar_t	fpa_light_chunk = {"fpa_light_chunk", "4", CVAR_NONE};	// texels a side: 1, 2, 4, 8 or 16
+
+typedef struct
+{
+	GLuint	tile, square, face, lights;
+} fpaface_t;
+
+static GLuint		fpa_keepindex, fpa_keepatlas, fpa_keepbounce;
+static fpaface_t	*fpa_keepfaces;		// every face of the level
+static int			fpa_numkeepfaces;
+static fpaface_t	*fpa_keeptiles;		// the faces with a tile
+static int			fpa_numkeeptiles;
+static int			fpa_keepw, fpa_keeph, fpa_keepchunk, fpa_keeprows;
+static float		fpa_keeppos[FPA_KEEP_TORCHES + 1][4];	// as the tiles were worked out; the carried light last
+static float		fpa_keepcolor[FPA_KEEP_TORCHES][4];
+static byte			fpa_keepdirty[FPA_KEEP_TORCHES];		// torches whose tiles are to be worked out again
+static qboolean		fpa_keepany;
+static int			fpa_carriedslot, fpa_torchslot, fpa_torchslots;	// where they are in r_lightbuffer.lights (R_PushDlights)
+
+static GLuint FPA_KeepTexture (GLuint old, GLenum unit, const char *name, GLint format, int w, int h, GLenum fmt, GLenum type, const void *data, GLenum filter)
+{
+	if (!old)
+		glGenTextures (1, &old);
+	GL_BindNative (unit, GL_TEXTURE_2D, old);
+	GL_ObjectLabelFunc (GL_TEXTURE, old, -1, name);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D (GL_TEXTURE_2D, 0, format, w, h, 0, fmt, type, data);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+	return old;
+}
+
+// the level's faces, found when it is built
+static void FPA_KeepLevel (void)
+{
+	int x, y, f;
+
+	free (fpa_keepfaces);
+	fpa_keepfaces = NULL;
+	fpa_numkeepfaces = 0;
+	fpa_keepw = fpa_keeph = 0;
+	fpa_keepchunk = 0;		// the tiles are made anew
+	// not the town: it has no wall torches, and its many faces cost more to refresh
+	// than reading the probes does (measured, 0.4 ms)
+	if (!FPA_IsLevel (cl.worldmodel->name) || !fpa_level.depth)
+		return;
+	fpa_keepw = fpa_level.w;
+	fpa_keeph = fpa_level.h;
+	fpa_keepfaces = (fpaface_t *) malloc (fpa_keepw * fpa_keeph * 6 * sizeof (fpaface_t));
+	for (y = 0; y < fpa_keeph; y++)
+		for (x = 0; x < fpa_keepw; x++)
+			for (f = 0; f < 6; f++)
+				if (FPA_HasFace (x, y, f))
+				{
+					fpaface_t *k = &fpa_keepfaces[fpa_numkeepfaces++];
+					k->tile = k->lights = 0;
+					k->square = x | y << 16;
+					k->face = f;
+				}
+	fpa_keepbounce = FPA_KeepTexture (fpa_keepbounce, GL_TEXTURE12, "fpa kept bounce", GL_RGBA16F,
+		fpa_keepw * 9, fpa_keeph * 6 * 9, GL_RGBA, GL_FLOAT, NULL, GL_LINEAR);
+}
+
+// a face's box in the world (flat along its own axis), and how far a point is in front of it
+static float FPA_KeepBox (const fpaface_t *k, const float *p, vec3_t lo, vec3_t hi)
+{
+	int axis = k->face >> 1;
+	lo[0] = (k->square & 65535) * 128.f;
+	lo[1] = (k->square >> 16) * 128.f;
+	lo[2] = 0.f;
+	hi[0] = lo[0] + 128.f; hi[1] = lo[1] + 128.f; hi[2] = 128.f;
+	if (k->face & 1)
+		lo[axis] = hi[axis];
+	else
+		hi[axis] = lo[axis];
+	return k->face & 1 ? lo[axis] - p[axis] : p[axis] - lo[axis];
+}
+
+static qboolean FPA_KeepReaches (const fpaface_t *k, const float *torch)
+{
+	vec3_t	lo, hi;
+	float	d, sum = 0.f;
+	int		i;
+
+	if (!torch[3] || FPA_KeepBox (k, torch, lo, hi) <= 0.f)
+		return false;
+	for (i = 0; i < 3; i++)
+	{
+		d = q_max (q_max (lo[i] - torch[i], torch[i] - hi[i]), 0.f);
+		sum += d * d;
+	}
+	return sum < torch[3] * torch[3];
+}
+
+// gives a tile to each face a torch reaches; all are then worked out
+static void FPA_KeepTiles (void)
+{
+	unsigned short	*index = (unsigned short *) calloc (fpa_keepw * fpa_keeph * 6, 4 * sizeof (unsigned short)), *at;
+	int			i, j, n, across = FPA_KEEP_ACROSS / (128 / fpa_keepchunk), side = 2 * FPA_KEEP_REACH + 1, rows;
+
+	fpa_keeptiles = (fpaface_t *) realloc (fpa_keeptiles, q_max (fpa_numkeepfaces, 1) * sizeof (fpaface_t));
+	fpa_numkeeptiles = 0;
+	for (i = 0; i < fpa_numkeepfaces; i++)
+	{
+		fpaface_t k = fpa_keepfaces[i];
+		for (j = n = 0; j < FPA_KEEP_TORCHES; j++)
+			if (FPA_KeepReaches (&k, fpa_keeppos[j]))
+			{
+				if (n < 4)
+					k.lights |= (GLuint) j << (8 * n);
+				n++;
+			}
+		at = index + 4 * (((k.square >> 16) * 6 + k.face) * fpa_keepw + (k.square & 65535));
+		at[3] = n > 4 ? 1 : 3;
+		if (!n || n > 4)
+			continue;
+		k.tile = fpa_numkeeptiles;
+		k.face |= n << 8;
+		at[0] = fpa_numkeeptiles + 1;
+		at[1] = k.lights & 65535;
+		at[2] = k.lights >> 16;
+		fpa_keeptiles[fpa_numkeeptiles++] = k;
+	}
+	fpa_keepindex = FPA_KeepTexture (fpa_keepindex, GL_TEXTURE10, "fpa kept light index", GL_RGBA16UI,
+		fpa_keepw, fpa_keeph * 6, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, index, GL_NEAREST);
+	free (index);
+
+	// the torches' tiles, then the carried light's
+	rows = (fpa_numkeeptiles + side * side * 6 + across - 1) / across;
+	if (rows * (128 / fpa_keepchunk) > gl_max_texture_size)
+	{
+		Con_DPrintf ("fpa kept light: %d tiles don't fit\n", fpa_numkeeptiles);
+		fpa_keepany = false;
+		return;
+	}
+	fpa_keeprows = rows;
+	fpa_keepatlas = FPA_KeepTexture (fpa_keepatlas, GL_TEXTURE11, "fpa kept light", GL_RGBA8,
+		FPA_KEEP_ACROSS, rows * (128 / fpa_keepchunk), GL_RGBA, GL_UNSIGNED_BYTE, NULL, GL_NEAREST);
+	fpa_keepany = true;
+	memset (fpa_keepdirty, 1, sizeof (fpa_keepdirty));
+	Con_DPrintf ("fpa kept light: %d faces, %d tiles, %d x %d texels\n", fpa_numkeepfaces, fpa_numkeeptiles,
+		FPA_KEEP_ACROSS, rows * (128 / fpa_keepchunk));
+}
+
+// a cell of the grid changed: the torches that reach it shine differently
+static void FPA_KeepChanged (float x, float y)
+{
+	int i;
+	for (i = 0; i < FPA_KEEP_TORCHES; i++)
+	{
+		float dx = fpa_keeppos[i][0] - x, dy = fpa_keeppos[i][1] - y, r = fpa_keeppos[i][3] + FPA_GRID_CELL;
+		if (fpa_keeppos[i][3] && dx * dx + dy * dy < r * r)
+			fpa_keepdirty[i] = 1;
+	}
+}
+
+// what the shaders are told this frame (before the frame data goes up)
+static void FPA_KeepFrame (void)
+{
+	static float	pos[FPA_KEEP_TORCHES][4];
+	int			i, chunk = 1, what = (int) fpa_light_keep.value, reach;
+
+	memset (r_framedata.fpakeep, 0, sizeof (int) * 4 * 4);
+	r_framedata.fpakeep[3] = -1;
+	if (!fpa_keepw || !what || !r_framedata.fpagridsize[3])
+		return;
+	while (chunk < 16 && chunk < (int) fpa_light_chunk.value)
+		chunk *= 2;
+	FPA_LightTable (pos, fpa_keepcolor, FPA_KEEP_TORCHES);
+	if (chunk != fpa_keepchunk || memcmp (pos, fpa_keeppos, sizeof (pos)))
+	{
+		fpa_keepchunk = chunk;
+		memcpy (fpa_keeppos, pos, sizeof (pos));
+		FPA_KeepTiles ();
+	}
+	if (!fpa_keepany)
+		return;
+	r_framedata.fpakeep[0] = chunk;
+	r_framedata.fpakeep[1] = FPA_KEEP_ACROSS / (128 / chunk);
+	r_framedata.fpakeep[2] = fpa_numkeeptiles;
+	r_framedata.fpakeepat[2] = fpa_keepw;
+	r_framedata.fpakeepat[3] = fpa_keeph;
+	r_framedata.fpakeepcarried[3] = (what & 2) && r_framedata.fpaprobesize[3] ? 1.f : 0.f;
+	if (what & 1)
+	{
+		for (i = fpa_torchslot; i < fpa_torchslot + fpa_torchslots; i++)
+			r_framedata.fpakeepmask[i >> 5] |= 1u << (i & 31);
+		if (fpa_carriedslot >= 0)
+		{
+			gpulight_t *l = &r_lightbuffer.lights[fpa_carriedslot];
+			reach = (int) ceil (l->radius / 128.f);
+			if (reach <= FPA_KEEP_REACH)
+			{
+				r_framedata.fpakeep[3] = reach;
+				r_framedata.fpakeepat[0] = (int) floor (l->pos[0] / 128.f);
+				r_framedata.fpakeepat[1] = (int) floor (l->pos[1] / 128.f);
+				r_framedata.fpakeepmask[2 + (fpa_carriedslot >> 5)] = 1u << (fpa_carriedslot & 31);
+				for (i = 0; i < 3; i++)
+					r_framedata.fpakeepcarried[i] = l->color[i] * l->radius / 256.f;
+				VectorCopy (l->pos, fpa_keeppos[FPA_KEEP_TORCHES]);
+				fpa_keeppos[FPA_KEEP_TORCHES][3] = l->minlight < -1.5f ? l->radius : -l->radius;	// a torch, or a lantern
+			}
+		}
+	}
+	else	// for comparison: the torches as they were, by the pixel
+		memset (fpa_keepcolor, 0, sizeof (fpa_keepcolor));
+}
+
+static void FPA_KeepDispatch (const fpaface_t *faces, int count, int texels)
+{
+	GLuint	buf;
+	GLbyte	*ofs;
+	int		groups = (count * texels + 63) / 64;
+
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, faces, sizeof (faces[0]) * count, &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, buf, (GLintptr) ofs, sizeof (faces[0]) * count);
+	GL_DispatchComputeFunc (q_min (groups, 64), (groups + 63) / 64, 1);	// rows of 4096
+}
+
+// works out this frame's tiles: torches with something changed near them, the
+// faces in view round the carried light, the next share of the bounce
+static void FPA_KeepUpdate (void)
+{
+	static fpaface_t	jobs[4096];
+	struct { int job[4]; float torch[FPA_KEEP_TORCHES + 1][4]; } u;
+	int			i, j, n, side = 128 / q_max (r_framedata.fpakeep[0], 1), reach = r_framedata.fpakeep[3], x, y, f, max;
+	GLuint		buf;
+	GLbyte		*ofs;
+	qboolean	dirty = false;
+	vec3_t		lo, hi;
+
+	if (!r_framedata.fpakeep[0])
+		return;
+	GL_BeginGroup ("fpa kept light");
+	u.job[1] = r_framedata.fpakeep[0];
+	u.job[2] = r_framedata.fpakeep[1];
+	memcpy (u.torch, fpa_keeppos, sizeof (u.torch));
+	GL_UseProgram (glprogs.fpa_keep);
+	GL_BindImageTextureFunc (2, fpa_keepatlas, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+	max = q_min ((int) countof (jobs), 4096 * 4096 / (side * side));
+
+	for (i = 0; i < FPA_KEEP_TORCHES; i++)
+		dirty |= fpa_keepdirty[i] != 0;
+	for (i = n = 0; dirty && i <= fpa_numkeeptiles; i++)
+	{
+		if (i < fpa_numkeeptiles)
+			for (j = 0; j < (int) (fpa_keeptiles[i].face >> 8); j++)
+				if (fpa_keepdirty[(fpa_keeptiles[i].lights >> (8 * j)) & 255])
+				{
+					jobs[n++] = fpa_keeptiles[i];
+					break;
+				}
+		if (n && (n == max || i == fpa_numkeeptiles))
+		{
+			u.job[0] = n;
+			u.job[3] = 0;
+			GL_Upload (GL_UNIFORM_BUFFER, &u, sizeof (u), &buf, &ofs);
+			GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (u));
+			FPA_KeepDispatch (jobs, n, side * side);
+			n = 0;
+		}
+	}
+	memset (fpa_keepdirty, 0, sizeof (fpa_keepdirty));
+
+	if (reach >= 0)
+	{
+		int N = 2 * reach + 1, cx = r_framedata.fpakeepat[0], cy = r_framedata.fpakeepat[1];
+		for (y = q_max (cy - reach, 0), n = 0; y <= cy + reach && y < fpa_keeph; y++)
+			for (x = q_max (cx - reach, 0); x <= cx + reach && x < fpa_keepw; x++)
+				for (f = 0; f < 6; f++)
+				{
+					fpaface_t *k = &jobs[n];
+					k->square = x | y << 16;
+					k->face = f;
+					if (!FPA_HasFace (x, y, f))
+						continue;
+					// in front of the light, and of the eye, and in view
+					if (FPA_KeepBox (k, r_refdef.vieworg, lo, hi) <= 0.f || R_CullBox (lo, hi))
+						continue;
+					k->tile = r_framedata.fpakeep[2] + ((y % N) * N + x % N) * 6 + f;
+					k->face |= 1 << 8;
+					k->lights = 0;
+					n++;
+				}
+		if (n)
+		{
+			u.job[0] = n;
+			u.job[3] = 1;
+			GL_Upload (GL_UNIFORM_BUFFER, &u, sizeof (u), &buf, &ofs);
+			GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (u));
+			FPA_KeepDispatch (jobs, n, side * side);
+		}
+	}
+
+	if (r_framedata.fpakeepcarried[3] && fpa_numkeepfaces)
+	{
+		// refreshed as the probes are
+		static fpaface_t *faces;
+		static int max;
+		if (max < fpa_numkeepfaces)
+			faces = (fpaface_t *) realloc (faces, (max = fpa_numkeepfaces) * sizeof (fpaface_t));
+		for (i = n = 0; i < fpa_numkeepfaces; i++)
+			if (FPA_RefreshNow (i))
+				faces[n++] = fpa_keepfaces[i];
+		memset (u.job, 0, sizeof (u.job));
+		u.job[0] = n;
+		GL_UseProgram (glprogs.fpa_keepbounce);
+		GL_BindImageTextureFunc (2, fpa_keepbounce, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+		GL_Upload (GL_UNIFORM_BUFFER, u.job, sizeof (u.job), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (u.job));
+		if (n)
+			FPA_KeepDispatch (faces, n, 81);
+	}
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+
+	GL_Upload (GL_UNIFORM_BUFFER, fpa_keepcolor, sizeof (fpa_keepcolor), &buf, &ofs);
+	GL_BindBufferRange (GL_UNIFORM_BUFFER, 2, buf, (GLintptr) ofs, sizeof (fpa_keepcolor));
+	GL_BindNative (GL_TEXTURE10, GL_TEXTURE_2D, fpa_keepindex);
+	GL_BindNative (GL_TEXTURE11, GL_TEXTURE_2D, fpa_keepatlas);
+	GL_BindNative (GL_TEXTURE12, GL_TEXTURE_2D, fpa_keepbounce);
+	GL_EndGroup ();
 }
 
 static void FPA_SkyViewport (int *x, int *y, int *w, int *h);
@@ -776,6 +1172,7 @@ void FPA_SetFrameLightGrid (void)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	if (fpa_occtexture)
 		GL_BindNative (GL_TEXTURE5, GL_TEXTURE_3D, fpa_occtexture);
+	FPA_KeepFrame ();
 }
 
 /*
@@ -791,6 +1188,7 @@ void R_PushDlights (void)
 	gpu_cluster_inputs_t cluster_inputs;
 
 	r_framedata.numlights = 0;
+	fpa_carriedslot = -1;
 
 	if (r_dynamic.value)
 	{
@@ -821,6 +1219,8 @@ void R_PushDlights (void)
 			if (cull)
 				continue;
 
+			if (l->minlight < 0.f)
+				fpa_carriedslot = r_framedata.numlights;
 			out = &r_lightbuffer.lights[r_framedata.numlights++];
 			out->pos[0]   = l->origin[0];
 			out->pos[1]   = l->origin[1];
@@ -862,6 +1262,7 @@ void R_PushDlights (void)
 	{
 		float	lights[MAX_DLIGHTS][8];
 		int		count = FPA_Lights (lights, MAX_DLIGHTS - r_framedata.numlights, false);
+		fpa_torchslot = r_framedata.numlights;
 		for (i = 0; i < count; i++)
 		{
 			for (j = 0; j < 4; j++)
@@ -870,6 +1271,7 @@ void R_PushDlights (void)
 			if (j == 4)
 				memcpy (&r_lightbuffer.lights[r_framedata.numlights++], lights[i], sizeof (lights[i]));
 		}
+		fpa_torchslots = r_framedata.numlights - fpa_torchslot;
 	}
 
 	GL_BeginGroup ("Light clustering");
@@ -892,6 +1294,7 @@ void R_PushDlights (void)
 	GL_EndGroup ();
 
 	FPA_UpdateProbes (); // fpa
+	FPA_KeepUpdate (); // fpa
 }
 
 

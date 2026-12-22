@@ -41,12 +41,14 @@ void		FPA_DrawRing (void);		// gl_screen.c, with the crosshair: the energy ring
 float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon in view, -1 at rest
 qboolean	FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend);	// a monster model's pose
 int			FPA_Lights (float (*out)[8], int max, qboolean steady);	// gl_rlight.c: the lights standing in the level, nearest first, as gpulight_t: place, radius, color, falloff
+int			FPA_LightTable (float (*pos)[4], float (*color)[4], int max);	// gl_rlight.c: every light standing in the level by its number: place and reach (0: none), color now
 int			FPA_SnowPosts (const vec3_t eye, float range, float *out, int max);	// gl_rlight.c: the props' posts within range, x y radius height each
 
 // fpa_level.c
 byte		*FPA_MakeModel (const char *name, int *size);	// gl_model.c: a model made in memory, or NULL
 int			FPA_PieceSquare (int submodel, int *kind);	// the square a door or block piece sits on
 void		FPA_CheckLevel_f (void);	// testing aid fpa_checklevel: the built map against the level
+qboolean	FPA_HasFace (int ix, int iy, int face);	// gl_rlight.c: the square (iy north) is open and has that face: 0 +x, 1 -x, 2 +y, 3 -y (a wall facing that way), 4 the floor, 5 the ceiling
 #define FPA_PIECE_PANEL	0		// a door's panel, shown while the door is closed
 #define FPA_PIECE_BLOCK	1		// a secret door's stone or rubble, a whole square
 

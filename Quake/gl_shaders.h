@@ -311,6 +311,10 @@ NOISE_FUNCTIONS
 "	vec4	FPACloudsB;\n"\
 "	vec4	FPACloudsC;\n"\
 "	vec4	FPASkyView;\n"\
+"	ivec4	FPAKeep;\n"\
+"	ivec4	FPAKeepAt;\n"\
+"	uvec4	FPAKeepMask;\n"\
+"	vec4	FPAKeepCarried;\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -1102,6 +1106,22 @@ WORLD_CALLDATA_BUFFER
 WORLD_INSTANCEDATA_BUFFER
 NOISE_FUNCTIONS
 "\n"
+"// fpa: kept light (gl_rlight.c FPA_KeepFrame): each square's faces: the tile, the\n"
+"// lights in its four channels, what is kept (1 the carried light and bounce, 2 the\n"
+"// torches); the tiles; bounce, 9 points a side; the torches' colors now\n"
+"layout(binding=10) uniform usampler2D FPAKeepIndex;\n"
+"layout(binding=11) uniform sampler2D FPAKeepAtlas;\n"
+"layout(binding=12) uniform sampler2D FPAKeepBounce;\n"
+"layout(std140, binding=2) uniform FPATorchUBO\n"
+"{\n"
+"	vec4 FPATorch[256];\n"
+"};\n"
+"\n"
+"vec4 FPA_KeepTile(int tile, ivec2 c)\n"
+"{\n"
+"	return texelFetch(FPAKeepAtlas, ivec2(tile % FPAKeep.y, tile / FPAKeep.y) * (128 / FPAKeep.x) + c, 0);\n"
+"}\n"
+"\n"
 "// fpa: a number 0-1 for a point of the ground, and smooth noise from it (the\n"
 "// lying snow's patches)\n"
 "float FPA_SnowHash(vec2 p)\n"
@@ -1247,6 +1267,53 @@ OIT_OUTPUT (out_fragcolor)
 "		}\n"
 "	}\n"
 "\n"
+"	// fpa: on a square's own faces the wall torches', the carried light's and the\n"
+"	// bounce light were worked out by the chunk and are only read here\n"
+"	uvec4 fpa_kept = uvec4(0u);\n"
+"	ivec2 fpa_sq, fpa_chunk;\n"
+"	vec2 fpa_uv;\n"
+"	int fpa_face;\n"
+"	uvec2 fpa_mask = uvec2(0u);\n"
+"	vec3 fpa_keptlight = vec3(0.);\n"
+"	if (FPAKeep.x != 0)\n"
+"	{\n"
+"		vec3 a = abs(fpa_front);\n"
+"		int ax = a.x > 0.5 ? 0 : a.y > 0.5 ? 1 : 2;\n"
+"		vec3 q = fpa_pos;\n"
+"		q[ax] = in_pos[ax] + fpa_front[ax];\n"
+"		fpa_face = ax * 2 + (fpa_front[ax] < 0. ? 1 : 0);\n"
+"		fpa_sq = ivec2(floor(q.xy / 128.));\n"
+"		if (a[ax] > 0.99 && abs(in_pos[ax] - 128. * floor(in_pos[ax] / 128. + 0.5)) < 0.25\n"
+"			&& all(greaterThanEqual(fpa_sq, ivec2(0))) && all(lessThan(fpa_sq, FPAKeepAt.zw)))\n"
+"		{\n"
+"			fpa_uv = ax == 0 ? q.yz : ax == 1 ? q.xz : q.xy;\n"
+"			fpa_uv -= 128. * floor(fpa_uv / 128.);\n"
+"			fpa_chunk = min(ivec2(fpa_uv) / FPAKeep.x, ivec2(128 / FPAKeep.x - 1));\n"
+"			fpa_kept = texelFetch(FPAKeepIndex, ivec2(fpa_sq.x, fpa_sq.y * 6 + fpa_face), 0);\n"
+"		}\n"
+"		if ((fpa_kept.w & 2u) != 0u)\n"
+"		{\n"
+"			fpa_mask = FPAKeepMask.xy;\n"
+"			if (fpa_kept.x != 0u)\n"
+"			{\n"
+"				vec4 v = FPA_KeepTile(int(fpa_kept.x) - 1, fpa_chunk);\n"
+"				fpa_keptlight = v.x * FPATorch[fpa_kept.y & 255u].rgb + v.y * FPATorch[fpa_kept.y >> 8].rgb +\n"
+"					v.z * FPATorch[fpa_kept.z & 255u].rgb + v.w * FPATorch[fpa_kept.z >> 8].rgb;\n"
+"			}\n"
+"		}\n"
+"		if ((fpa_kept.w & 1u) != 0u && FPAKeep.w >= 0)\n"
+"		{\n"
+"			fpa_mask |= FPAKeepMask.zw;\n"
+"			ivec2 d = abs(fpa_sq - FPAKeepAt.xy);\n"
+"			if (max(d.x, d.y) <= FPAKeep.w)\n"
+"			{\n"
+"				int N = 2 * FPAKeep.w + 1;\n"
+"				int slot = ((fpa_sq.y % N) * N + fpa_sq.x % N) * 6 + fpa_face;\n"
+"				fpa_keptlight += FPA_KeepTile(FPAKeep.z + slot, fpa_chunk).x * FPAKeepCarried.rgb;\n"
+"			}\n"
+"		}\n"
+"	}\n"
+"\n"
 "	if (NumLights > 0u)\n"
 "	{\n"
 "		uint i, ofs;\n"
@@ -1254,7 +1321,7 @@ OIT_OUTPUT (out_fragcolor)
 "		cluster_coord.x = int(floor(in_coord.x));\n"
 "		cluster_coord.y = int(floor(in_coord.y));\n"
 "		cluster_coord.z = int(floor(log2(in_depth) * ZLogScale + ZLogBias));\n"
-"		uvec2 clusterdata = imageLoad(LightClusters, cluster_coord).xy;\n"
+"		uvec2 clusterdata = imageLoad(LightClusters, cluster_coord).xy & ~fpa_mask;\n"
 "		if ((clusterdata.x | clusterdata.y) != 0u)\n"
 "		{\n"
 "#if " QS_STRINGIFY (SHOW_ACTIVE_LIGHT_CLUSTERS) "\n"
@@ -1301,9 +1368,10 @@ OIT_OUTPUT (out_fragcolor)
 "					dynamic_light += clamp((minlight - dist) / 16.0, 0.0, 1.0) * max(0., rad - dist) / 256. * l.color;\n"
 "				}\n"
 "			}\n"
-"			total_light += max(min(dynamic_light, 1. - total_light), 0.);\n"
+"			fpa_keptlight += dynamic_light;\n"
 "		}\n"
 "	}\n"
+"	total_light += max(min(fpa_keptlight, 1. - total_light), 0.);\n"
 "	if (FPASun.w != 0. && FPAGridSize.w != 0)\n"
 "	{\n"
 "		// fpa: the sun and the moon, each a light from one direction, where the grid\n"
@@ -1322,9 +1390,17 @@ OIT_OUTPUT (out_fragcolor)
 "	if (FPAProbeSize.w != 0)\n"
 "	{\n"
 "		// fpa: bounce light from the probes, darkened where the texel is shut in\n"
-"		vec3 bounce = FPA_Bounce(fpa_pos, fpa_front) * FPABounce.x;\n"
-"		if (FPABounce.y > 0.)\n"
-"			bounce *= mix(1., FPA_Openness(fpa_pos, fpa_front), FPABounce.y);\n"
+"		vec3 bounce;\n"
+"		if (FPAKeepCarried.w != 0. && (fpa_kept.w & 1u) != 0u)\n"
+"			bounce = textureLod(FPAKeepBounce, (vec2(fpa_sq.x, fpa_sq.y * 6 + fpa_face) * 9. + 0.5\n"
+"				+ (vec2(fpa_chunk) + 0.5) * float(FPAKeep.x) / 16.) / vec2(textureSize(FPAKeepBounce, 0)), 0.).rgb;\n"
+"		else\n"
+"		{\n"
+"			bounce = FPA_Bounce(fpa_pos, fpa_front);\n"
+"			if (FPABounce.y > 0.)\n"
+"				bounce *= mix(1., FPA_Openness(fpa_pos, fpa_front), FPABounce.y);\n"
+"		}\n"
+"		bounce *= FPABounce.x;\n"
 "		total_light += max(min(bounce, 1. - total_light), 0.);\n"
 "	}\n"
 "#if DITHER >= 2\n"
@@ -2793,11 +2869,16 @@ FPA_GRID_FUNCS
 "	FPALight FPALights[];\n"
 "};\n"
 "\n"
+"layout(std430, binding=5) restrict readonly buffer ProbeListBuffer\n"
+"{\n"
+"	int ProbeList[];\n"
+"};\n"
+"\n"
 "layout(rgba16f, binding=1) uniform restrict image3D FPAProbes;\n"
 "\n"
 "layout(std140, binding=1) uniform FPAProbeJobUBO\n"
 "{\n"
-"	ivec4	Job;	// first probe, how many, frame number, number of lights\n"
+"	ivec4	Job;	// -, how many probes, frame number, number of lights\n"
 "};\n"
 "\n"
 "const int RAYS = 32;\n"
@@ -2854,57 +2935,167 @@ FPA_GRID_FUNCS
 "	return n2.x * bx.rgb + n2.y * by + n2.z * bz;\n"
 "}\n"
 "\n"
+"// a lane a ray, two probes a group: a probe's rays walked one after another\n"
+"// held up the whole picture (a millisecond for a dozen probes)\n"
+"shared vec3 RayDir[64], RayLight[64];\n"
+"shared bool Open[2];\n"
+"\n"
 "void main()\n"
 "{\n"
-"	int k = int(gl_GlobalInvocationID.x);\n"
-"	if (k >= Job.y)\n"
-"		return;\n"
-"	int total = FPAProbeSize.x * FPAProbeSize.y * FPAProbeSize.z;\n"
-"	int idx = (Job.x + k) % total;\n"
+"	int lane = int(gl_LocalInvocationID.x), half_ = lane / RAYS, i = lane % RAYS;\n"
+"	int k = int(gl_WorkGroupID.x) * 2 + half_;\n"
+"	int idx = k < Job.y ? ProbeList[k] : 0;\n"
 "	ivec3 q = ivec3(idx % FPAProbeSize.x, (idx / FPAProbeSize.x) % FPAProbeSize.y, idx / (FPAProbeSize.x * FPAProbeSize.y));\n"
-"	ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"
 "	vec3 pos = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"
 "	ivec3 cell = ivec3(floor((pos - FPAGrid.xyz) / FPAGrid.w));\n"
-"	int b;\n"
-"	if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)) ||\n"
-"		texelFetch(FPAGridTex, cell, 0).a > 0.5)\n"
+"	bool open = k < Job.y && all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) &&\n"
+"		texelFetch(FPAGridTex, cell, 0).a <= 0.5;\n"
+"	vec3 d = vec3(0.), L = vec3(0.);\n"
+"	if (open)\n"
 "	{\n"
-"		for (b = 0; b < 6; b++)\n"
-"			imageStore(FPAProbes, base + ivec3(b, 0, 0), vec4(0.));\n"
-"		return;\n"
-"	}\n"
-"\n"
-"	vec3 bins[6];\n"
-"	for (b = 0; b < 6; b++)\n"
-"		bins[b] = vec3(0.);\n"
-"	float turn = fract(float(Job.z) * 0.6180339 + float(idx) * 0.1234567);\n"
-"	for (int i = 0; i < RAYS; i++)\n"
-"	{\n"
+"		float turn = fract(float(Job.z) * 0.6180339 + float(idx) * 0.1234567);\n"
 "		float z = 1. - (2. * float(i) + 1.) / float(RAYS);\n"
 "		float r = sqrt(max(0., 1. - z * z));\n"
 "		float a = (float(i) + turn) * 2.3999632;\n"
-"		vec3 d = vec3(cos(a) * r, sin(a) * r, z);\n"
 "		vec3 hit, nrm;\n"
 "		ivec3 hc;\n"
-"		if (!FPA_Cast(pos, d, 1024., hit, nrm, hc))\n"
-"			continue;\n"
+"		d = vec3(cos(a) * r, sin(a) * r, z);\n"
 "		// a ray that reaches the sky brings back the sky's light (gl_rlight.c\n"
 "		// FPA_SetupSky); one that meets a surface, what bounces off it: the\n"
 "		// light falling on it directly and the bounce light already there\n"
-"		vec3 L = FPASun.w != 0. && FPA_IsSky(hc) ? FPASkyLight.rgb :\n"
-"			texelFetch(FPAGridTex, hc, 0).rgb * (FPA_DirectAt(hit, nrm) + FPA_ProbeLight(hit, nrm));\n"
-"		if (d.x > 0.) bins[0] += L * d.x; else bins[1] -= L * d.x;\n"
-"		if (d.y > 0.) bins[2] += L * d.y; else bins[3] -= L * d.y;\n"
-"		if (d.z > 0.) bins[4] += L * d.z; else bins[5] -= L * d.z;\n"
+"		if (FPA_Cast(pos, d, 1024., hit, nrm, hc))\n"
+"			L = FPASun.w != 0. && FPA_IsSky(hc) ? FPASkyLight.rgb :\n"
+"				texelFetch(FPAGridTex, hc, 0).rgb * (FPA_DirectAt(hit, nrm) + FPA_ProbeLight(hit, nrm));\n"
 "	}\n"
+"	RayDir[lane] = d;\n"
+"	RayLight[lane] = L;\n"
+"	if (i == 0)\n"
+"		Open[half_] = open;\n"
+"	barrier();\n"
 "\n"
-"	// blended into what the probe had, so it settles without flicker\n"
-"	float blend = imageLoad(FPAProbes, base).a > 0.5 ? 0.2 : 1.0;\n"
-"	for (b = 0; b < 6; b++)\n"
+"	// the first twelve lanes each add up one of the two probes' six directions\n"
+"	if (lane >= 12)\n"
+"		return;\n"
+"	half_ = lane / 6;\n"
+"	int b = lane % 6;\n"
+"	k = int(gl_WorkGroupID.x) * 2 + half_;\n"
+"	if (k >= Job.y)\n"
+"		return;\n"
+"	idx = ProbeList[k];\n"
+"	ivec3 at = ivec3((idx % FPAProbeSize.x) * 6 + b, (idx / FPAProbeSize.x) % FPAProbeSize.y, idx / (FPAProbeSize.x * FPAProbeSize.y));\n"
+"	if (!Open[half_])\n"
 "	{\n"
-"		vec4 old = imageLoad(FPAProbes, base + ivec3(b, 0, 0));\n"
-"		imageStore(FPAProbes, base + ivec3(b, 0, 0), vec4(mix(old.rgb, bins[b] * (4. / float(RAYS)), blend), 1.));\n"
+"		imageStore(FPAProbes, at, vec4(0.));\n"
+"		return;\n"
 "	}\n"
+"	vec3 sum = vec3(0.);\n"
+"	for (i = 0; i < RAYS; i++)\n"
+"	{\n"
+"		float c = RayDir[half_ * RAYS + i][b / 2];\n"
+"		sum += RayLight[half_ * RAYS + i] * max((b & 1) == 0 ? c : -c, 0.);\n"
+"	}\n"
+"	// blended into what the probe had, so it settles without flicker\n"
+"	vec4 old = imageLoad(FPAProbes, at);\n"
+"	imageStore(FPAProbes, at, vec4(mix(old.rgb, sum * (4. / float(RAYS)), old.a > 0.5 ? 0.2 : 1.0), 1.));\n"
+"}\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: kept light (gl_rlight.c FPA_KeepFrame)
+//
+////////////////////////////////////////////////////////////////
+
+#define FPA_KEEP_FACES \
+"layout(local_size_x=64) in;\n"\
+"\n"\
+"// a face of a square (0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z: the way it faces)\n"\
+"struct Face\n"\
+"{\n"\
+"	uint	tile;		// its place in the atlas\n"\
+"	uint	square;		// x | y << 16\n"\
+"	uint	face;		// | how many lights << 8\n"\
+"	uint	lights;		// their numbers, 8 bits each\n"\
+"};\n"\
+"layout(std430, binding=4) restrict readonly buffer FaceBuffer\n"\
+"{\n"\
+"	Face Faces[];\n"\
+"};\n"\
+"\n"\
+"// the point (u, v), in units, of a face\n"\
+"vec3 FPA_FacePoint(Face f, vec2 uv, out vec3 n)\n"\
+"{\n"\
+"	int face = int(f.face & 255u), ax = face >> 1;\n"\
+"	vec3 sq = vec3(float(f.square & 65535u), float(f.square >> 16), 0.) * 128.;\n"\
+"	bool pos = (face & 1) == 0;\n"\
+"	n = vec3(0.);\n"\
+"	n[ax] = pos ? 1. : -1.;\n"\
+"	vec3 p = ax == 0 ? vec3(0., uv) : ax == 1 ? vec3(uv.x, 0., uv.y) : vec3(uv, 0.);\n"\
+"	p[ax] = pos ? 0. : 128.;\n"\
+"	return sq + p;\n"\
+"}\n"\
+
+static const char fpa_keep_compute_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+FPA_PROBE_READ
+FPA_KEEP_FACES
+"layout(std140, binding=1) uniform KeepUBO\n"
+"{\n"
+"	ivec4	Job;			// how many faces, a chunk's texels a side, tiles across the atlas, 1 for the carried light\n"
+"	vec4	Torch[257];		// place, reach (negative for a lantern's falloff); the last is the carried light\n"
+"};\n"
+"layout(rgba8, binding=2) uniform restrict writeonly image2D KeepAtlas;\n"
+"\n"
+"void main()\n"
+"{\n"
+"	int T = 128 / Job.y, id = int(gl_GlobalInvocationID.x) + int(gl_GlobalInvocationID.y) * 4096;\n"
+"	int k = id / (T * T), t = id % (T * T);\n"
+"	if (k >= Job.x)\n"
+"		return;\n"
+"	Face f = Faces[k];\n"
+"	ivec2 c = ivec2(t % T, t / T);\n"
+"	vec3 n, p = FPA_FacePoint(f, (vec2(c) + 0.5) * float(Job.y), n);\n"
+"	vec4 v = vec4(0.);\n"
+"	int count = int(f.face >> 8);\n"
+"	for (int i = 0; i < count; i++)\n"
+"	{\n"
+"		vec4 l = Torch[Job.w != 0 ? 256 : int((f.lights >> (i * 8)) & 255u)];\n"
+"		float reach = abs(l.w);\n"
+"		if (dot(l.xyz - p, n) <= 0.)\n"
+"			continue;\n"
+"		float s = FPA_FlameFall(p - l.xyz, p, reach, l.w > 0. ? 1. : 0.) * 256. / reach;\n"
+"		if (s > 0.002 && !FPA_Blocked(l.xyz, p + n))\n"
+"			v[i] = s;\n"
+"	}\n"
+"	imageStore(KeepAtlas, ivec2(int(f.tile) % Job.z, int(f.tile) / Job.z) * T + c, v);\n"
+"}\n";
+
+static const char fpa_keepbounce_compute_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+FPA_PROBE_READ
+FPA_KEEP_FACES
+"layout(std140, binding=1) uniform KeepUBO\n"
+"{\n"
+"	ivec4	Job;			// how many faces\n"
+"};\n"
+"layout(rgba16f, binding=2) uniform restrict writeonly image2D KeepBounce;\n"
+"\n"
+"// 9 points a side, edge to edge, so neighbors meet\n"
+"void main()\n"
+"{\n"
+"	int id = int(gl_GlobalInvocationID.x) + int(gl_GlobalInvocationID.y) * 4096;\n"
+"	int k = id / 81, t = id % 81;\n"
+"	if (k >= Job.x)\n"
+"		return;\n"
+"	Face f = Faces[k];\n"
+"	ivec2 c = ivec2(t % 9, t / 9);\n"
+"	vec3 n, p = FPA_FacePoint(f, clamp(vec2(c) * 16., vec2(0.5), vec2(127.5)), n);\n"
+"	vec3 b = FPA_Bounce(p, n);\n"
+"	if (FPABounce.y > 0.)\n"
+"		b *= mix(1., FPA_Openness(p, n), FPABounce.y);\n"
+"	ivec2 at = ivec2(int(f.square & 65535u), int(f.square >> 16) * 6 + int(f.face & 255u)) * 9 + c;\n"
+"	imageStore(KeepBounce, at, vec4(b, 1.));\n"
 "}\n";
 
 ////////////////////////////////////////////////////////////////

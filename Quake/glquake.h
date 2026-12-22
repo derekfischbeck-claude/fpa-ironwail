@@ -453,11 +453,17 @@ typedef struct gpuframedata_s {
 	float	fpacloudsb[4];		// fpa: cumulonimbus, altocumulus, altostratus, cirrus
 	float	fpacloudsc[4];		// fpa: cirrostratus, cirrocumulus, -, -
 	float	fpaskyview[4];		// fpa: the view's corner in its framebuffer (x, y), -, the sky picture's pixel in screen pixels (w)
+	int		fpakeep[4];			// fpa: kept light (gl_rlight.c FPA_KeepFrame): a chunk's texels a side (0 off), tiles across the atlas, the carried light's first tile, its reach in squares (-1 not kept)
+	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)
+	unsigned	fpakeepmask[4];	// fpa: which of Lights are kept: wall torches (x, y), the carried light (z, w)
+	float	fpakeepcarried[4];	// fpa: the carried light's color now; w = 1 while bounce is kept
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
 extern cvar_t fpa_bounce;
 extern cvar_t fpa_ao;
+extern cvar_t fpa_light_keep;
+extern cvar_t fpa_light_chunk;
 void FPA_UpdateProbes (void);
 void FPA_BuildLightGrid (void);
 void FPA_SetFrameLightGrid (void);
@@ -584,6 +590,8 @@ typedef struct glprogs_s {
 	GLuint		cull_mark;
 	GLuint		cluster_lights;
 	GLuint		fpa_probes;
+	GLuint		fpa_keep;
+	GLuint		fpa_keepbounce;
 	GLuint		fpa_weather;
 	GLuint		fpa_snow;
 	GLuint		fpa_sky;
