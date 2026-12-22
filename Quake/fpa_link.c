@@ -95,7 +95,8 @@ typedef struct
 	int			anim, frame;		// what it last showed: which animation, nearest frame
 	int			fromframe;			// and the frame it is blending from
 	double		switchtime;			// since a change of animation
-	entity_t	ent;
+	const char	*weapon;			// a model held in its hand, or NULL
+	entity_t	ent, held;
 } fpathing_t;
 
 static fpathing_t	fpa_monsters[FPA_MAX_THINGS], fpa_objects[FPA_MAX_THINGS];
@@ -288,10 +289,13 @@ static const struct
 	int			skins;
 	const fpaanims_t *anims;
 	const byte	*heights;		// 20 sizes to pick from, in sixteenths of the model's
+	const char	*weapon;		// in its hand: a model with the family's own frames, each with the
+								// weapon where the hand is (human_anim.py weapon)
 } fpa_looks[] =
 {
 	{"mean-looking mercenary", {"mercenary", "mercenary_cap", "mercenary_hat", "mercenary_hood",
-		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, &fpa_human_anims, fpa_human_heights},
+		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, &fpa_human_anims, fpa_human_heights,
+		"progs/human_longsword.mdl"},
 };
 
 static unsigned FPA_Mix (unsigned h)
@@ -313,6 +317,7 @@ static qboolean FPA_SetLook (fpathing_t *t, const char *race)
 		q_snprintf (t->model, sizeof (t->model), "progs/%s.mdl", fpa_looks[i].models[FPA_Mix (t->id) % n]);
 		t->skin = FPA_Mix (t->id * 2654435761u + 1) % fpa_looks[i].skins;
 		t->anims = fpa_looks[i].anims;
+		t->weapon = fpa_looks[i].weapon;
 		t->scale = fpa_looks[i].heights[FPA_Mix (t->id * 2654435761u + 2) % 20];
 		return true;
 	}
@@ -352,6 +357,7 @@ static void FPA_ThingLine (const char *line)
 			{
 				FPA_SetLetter (t, glyph, hex, FPA_MONSTER_SIZE);
 				t->anims = NULL;
+				t->weapon = NULL;
 			}
 			// a square in a turn, a little faster so it keeps up
 			t->speed = FPA_SQUARE * 1200.f / q_max (ms, 50);
@@ -454,6 +460,14 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 			t->ent.angles[1] = t->yaw;
 		}
 		cl_visedicts[cl_numvisedicts++] = &t->ent;
+		// its weapon: the same place, size and pose
+		if (t->weapon && (m = Mod_ForName (t->weapon, false)) != NULL && cl_numvisedicts < MAX_VISEDICTS)
+		{
+			t->held = t->ent;
+			t->held.model = m;
+			t->held.skinnum = 0;
+			cl_visedicts[cl_numvisedicts++] = &t->held;
+		}
 	}
 }
 
@@ -470,8 +484,9 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 	float		f;
 	qboolean	loop = true;
 
-	i = (int) (((byte *) e - (byte *) &fpa_monsters[0].ent) / (ptrdiff_t) sizeof (fpathing_t));
-	if (i < 0 || i >= FPA_MAX_THINGS || &fpa_monsters[i].ent != e || !(an = fpa_monsters[i].anims)
+	i = (int) (((byte *) e - (byte *) &fpa_monsters[0]) / (ptrdiff_t) sizeof (fpathing_t));
+	if ((byte *) e < (byte *) fpa_monsters || i >= FPA_MAX_THINGS
+		|| (&fpa_monsters[i].ent != e && &fpa_monsters[i].held != e) || !(an = fpa_monsters[i].anims)
 		|| numframes < an->attack[0] + an->attack[1])
 		return false;
 	t = &fpa_monsters[i];
