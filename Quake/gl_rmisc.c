@@ -301,6 +301,8 @@ void R_Init (void)
 	Cvar_RegisterVariable (&fpa_light_trace); // fpa
 	Cvar_RegisterVariable (&fpa_bounce); // fpa
 	Cvar_RegisterVariable (&fpa_ao); // fpa
+	Cvar_RegisterVariable (&fpa_haze); // fpa
+	Cvar_RegisterVariable (&fpa_glow); // fpa
 	Cvar_RegisterVariable (&fpa_light_keep); // fpa
 	Cvar_RegisterVariable (&fpa_light_chunk); // fpa
 	FPA_SkyInit (); // fpa

@@ -317,6 +317,8 @@ NOISE_FUNCTIONS
 "	vec4	FPAKeepCarried;\n"\
 "	vec4	FPAPattern[15];\n"\
 "	vec4	FPASunStrips[65];\n"\
+"	ivec4	FPABoxCount;\n"\
+"	vec4	FPABox[48];\n"\
 "};\n"\
 "\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
@@ -370,12 +372,155 @@ NOISE_FUNCTIONS
 // fpa: the light grid (gl_rlight.c FPA_BuildLightGrid): rgb the surface's
 // color, a = 1 where solid
 #define FPA_GRID_FUNCS \
+"// 0 in the world shader's version for maps without thin walls (every level): none of what\n"\
+"// they need is in it, as only its being there costs a lot\n"\
+"#ifndef FPA_THIN\n"\
+"#define FPA_THIN 1\n"\
+"#endif\n"\
 "layout(binding=3) uniform sampler3D FPAGridTex;\n"\
+"layout(binding=13) uniform usampler2D FPAFineTex;	// gl_rlight.c FPA_BuildFine\n"\
+"layout(binding=14) uniform sampler2D FPALeadTex;	// a window's lead: 1 where it stands in the light\n"\
 "\n"\
-"// fpa: true if a solid cell of the grid lies between a and b\n"\
-"// (cell by cell along the segment; the cells holding a and b don't count)\n"\
+"// fpa: what the light last traced came through: old glass colors it, lead stops it\n"\
+"vec3 FPA_Tint = vec3(1.);\n"\
+"\n"\
+"uint FPA_Word(uint i)\n"\
+"{\n"\
+"	return texelFetch(FPAFineTex, ivec2(int(i & 4095u), int(i >> 12)), 0).r;\n"\
+"}\n"\
+"vec4 FPA_Vec(uint i)\n"\
+"{\n"\
+"	return uintBitsToFloat(uvec4(FPA_Word(i), FPA_Word(i + 1u), FPA_Word(i + 2u), FPA_Word(i + 3u)));\n"\
+"}\n"\
+"bool FPA_IsMixed(float a)\n"\
+"{\n"\
+"	return FPA_THIN != 0 && a > 0.3 && a < 0.5;\n"\
+"}\n"\
+"\n"\
+"// fpa: a cell a wall only partly fills, stepped through a unit at a time between t0 and\n"\
+"// t1 along pa + d t (in cells); a window in it colors FPA_Tint. blur: how wide the light's\n"\
+"// edge is, in units a unit of distance back to the window (negative: a flame of that size\n"\
+"// at the ray's start)\n"\
+"bool FPA_Fine(ivec3 cell, vec3 pa, vec3 d, float t0, float t1, float blur, out float th, out vec3 nrm)\n"\
+"{\n"\
+"	uint at = FPA_Word(uint(cell.x + FPAGridSize.x * (cell.y + FPAGridSize.y * cell.z)));\n"\
+"	th = t0;\n"\
+"	nrm = vec3(0.);\n"\
+"	uint w = FPA_Word(at + 16u);\n"\
+"	if (w != 0u)\n"\
+"	{\n"\
+"		vec4 plane = FPA_Vec(w);\n"\
+"		vec3 o = FPAGrid.xyz + pa * FPAGrid.w, v = d * FPAGrid.w;\n"\
+"		float dn = dot(plane.xyz, v), t = (plane.w - dot(plane.xyz, o)) / (abs(dn) > 1e-9 ? dn : 1e-9);\n"\
+"		vec3 p = o + v * t;\n"\
+"		if (t >= t0 && t < t1 && all(greaterThanEqual(p, FPA_Vec(w + 12u).xyz)) && all(lessThanEqual(p, FPA_Vec(w + 16u).xyz)))\n"\
+"		{\n"\
+"			vec4 us = FPA_Vec(w + 4u), vt = FPA_Vec(w + 8u);\n"\
+"			float wide = blur >= 0. ? blur * t * length(v) : -blur * min((1. - t) / max(t, 0.01), 8.);\n"\
+"			float lead = textureLod(FPALeadTex, vec2(dot(p, us.xyz) + us.w, dot(p, vt.xyz) + vt.w),\n"\
+"				log2(max(wide * length(us.xyz) * float(textureSize(FPALeadTex, 0).x), 1.))).r;\n"\
+"			FPA_Tint *= (1. - lead) * vec3(0.80, 0.84, 0.70);\n"\
+"		}\n"\
+"	}\n"\
+"	vec3 e = (pa - vec3(cell)) * 8., v = d * 8.;\n"\
+"	ivec3 s = ivec3(sign(v));\n"\
+"	ivec3 c = clamp(ivec3(floor(e + v * t0 + vec3(s) * 1e-3)), ivec3(0), ivec3(7));\n"\
+"	vec3 inv = 1. / max(abs(v), vec3(1e-6));\n"\
+"	vec3 tm = mix(vec3(1e30), (vec3(c + max(s, ivec3(0))) - e) / mix(vec3(1.), v, notEqual(v, vec3(0.))), notEqual(v, vec3(0.)));\n"\
+"	bool first = t0 == 0.;		// where the ray starts doesn't count\n"\
+"	for (int i = 0; i < 24; i++)\n"\
+"	{\n"\
+"		int bit = c.x + 8 * c.y + 64 * c.z;\n"\
+"		if (!first && (FPA_Word(at + uint(bit >> 5)) >> uint(bit & 31) & 1u) != 0u)\n"\
+"			return true;\n"\
+"		first = false;\n"\
+"		int k = tm.x < tm.y && tm.x < tm.z ? 0 : tm.y < tm.z ? 1 : 2;\n"\
+"		th = tm[k];\n"\
+"		if (th >= t1)\n"\
+"			return false;\n"\
+"		nrm = vec3(0.);\n"\
+"		nrm[k] = -float(s[k]);\n"\
+"		c[k] += s[k];\n"\
+"		tm[k] += inv[k];\n"\
+"		if (c[k] < 0 || c[k] > 7)\n"\
+"			return false;\n"\
+"	}\n"\
+"	return false;\n"\
+"}\n"\
+"\n"\
+"bool FPA_InWall(ivec3 cell, vec3 p)\n"\
+"{\n"\
+"	if (FPA_THIN == 0 || FPAGridSize.w < 2 || !FPA_IsMixed(texelFetch(FPAGridTex, cell, 0).a))\n"\
+"		return false;\n"\
+"	ivec3 c = clamp(ivec3(floor(p - FPAGrid.xyz)) - cell * 8, ivec3(0), ivec3(7));\n"\
+"	int bit = c.x + 8 * c.y + 64 * c.z;\n"\
+"	return (FPA_Word(FPA_Word(uint(cell.x + FPAGridSize.x * (cell.y + FPAGridSize.y * cell.z))) + uint(bit >> 5)) >> uint(bit & 31) & 1u) != 0u;\n"\
+"}\n"\
+"\n"\
+"// fpa: the doors and shutters, boxes turned as they stand now: where a + d t first\n"\
+"// enters one before t = most (else most), which one, and the side it enters by\n"\
+"float FPA_Boxes(vec3 a, vec3 d, float most, out int which, out vec3 nrm)\n"\
+"{\n"\
+"	which = -1;\n"\
+"	nrm = vec3(0.);\n"\
+"	for (int i = 0; i < FPABoxCount.x; i++)\n"\
+"	{\n"\
+"		vec4 at = FPABox[i * 3], hs = FPABox[i * 3 + 1];\n"\
+"		vec3 o = a - at.xyz;\n"\
+"		o = vec3(o.x * at.w + o.y * hs.w, o.y * at.w - o.x * hs.w, o.z);\n"\
+"		vec3 v = vec3(d.x * at.w + d.y * hs.w, d.y * at.w - d.x * hs.w, d.z);\n"\
+"		v = mix(vec3(1e-7), v, greaterThan(abs(v), vec3(1e-7)));\n"\
+"		vec3 m = -o / v, k = abs(hs.xyz / v), n = m - k, f = m + k;\n"\
+"		float enter = max(n.x, max(n.y, n.z)), leave = min(f.x, min(f.y, f.z));\n"\
+"		if (enter > 0. && enter < leave && enter < most)\n"\
+"		{\n"\
+"			most = enter;\n"\
+"			which = i;\n"\
+"			vec3 q = -sign(v) * vec3(enter == n.x, enter == n.y, enter == n.z);\n"\
+"			nrm = vec3(q.x * at.w - q.y * hs.w, q.y * at.w + q.x * hs.w, q.z);\n"\
+"		}\n"\
+"	}\n"\
+"	return most;\n"\
+"}\n"\
+"\n"\
+"// fpa: a ray's next cell; from an empty one, past all the empty cells round it at once\n"\
+"// (s: what the grid holds there, its red the distance to the nearest cell that isn't)\n"\
+"void FPA_Step(vec4 s, vec3 pa, vec3 d, ivec3 stp, vec3 inv, inout ivec3 cell, inout vec3 tmax, inout float t)\n"\
+"{\n"\
+"#if !FPA_THIN\n"\
+"	if (tmax.x < tmax.y && tmax.x < tmax.z) { t = tmax.x; cell.x += stp.x; tmax.x += inv.x; }\n"\
+"	else if (tmax.y < tmax.z) { t = tmax.y; cell.y += stp.y; tmax.y += inv.y; }\n"\
+"	else { t = tmax.z; cell.z += stp.z; tmax.z += inv.z; }\n"\
+"#else\n"\
+"	int leap = s.a == 0. ? max(int(s.r * 255. + 0.5), 1) : 1;\n"\
+"	vec3 tm = tmax + inv * float(leap - 1);\n"\
+"	int k = tm.x < tm.y && tm.x < tm.z ? 0 : tm.y < tm.z ? 1 : 2;\n"\
+"	t = tm[k];\n"\
+"	if (leap > 1)\n"\
+"	{\n"\
+"		ivec3 n = clamp((ivec3(floor(pa + d * t)) - cell) * stp, ivec3(0), ivec3(leap - 1));\n"\
+"		n[k] = leap - 1;\n"\
+"		cell += n * stp;\n"\
+"		tmax += inv * vec3(n);\n"\
+"	}\n"\
+"	cell[k] += stp[k];\n"\
+"	tmax[k] += inv[k];\n"\
+"#endif\n"\
+"}\n"\
+"\n"\
+"// fpa: true if something solid lies between a (a light) and b (what it falls on):\n"\
+"// cell by cell along the segment; whole cells holding a and b don't count, and a\n"\
+"// partly filled one only up to a unit short of b\n"\
 "bool FPA_Blocked(vec3 a, vec3 b)\n"\
 "{\n"\
+"	FPA_Tint = vec3(1.);\n"\
+"	if (FPA_THIN != 0 && FPABoxCount.x > 0)\n"\
+"	{\n"\
+"		int which;\n"\
+"		vec3 n;\n"\
+"		if (FPA_Boxes(a, b - a, 1., which, n) < 1.)\n"\
+"			return true;\n"\
+"	}\n"\
 "	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
 "	vec3 pb = (b - FPAGrid.xyz) / FPAGrid.w;\n"\
 "	vec3 d = pb - pa;\n"\
@@ -385,27 +530,41 @@ NOISE_FUNCTIONS
 "	vec3 inv = 1.0 / max(abs(d), vec3(1e-6));\n"\
 "	vec3 first = mix(pa - vec3(cell), vec3(cell) + 1.0 - pa, greaterThan(d, vec3(0.)));\n"\
 "	vec3 tmax = mix(vec3(1e30), first * inv, notEqual(d, vec3(0.)));\n"\
+"	bool fine = FPA_THIN != 0 && FPAGridSize.w > 1;\n"\
+"	float t0 = 0., tend = 1. - 1. / max(length(b - a), 1.), th;\n"\
 "	for (int i = 0; i < 256; i++)\n"\
 "	{\n"\
 "		float t = min(tmax.x, min(tmax.y, tmax.z));\n"\
-"		if (t >= 1.0)\n"\
+"		vec4 g = vec4(1.);\n"\
+"		if ((fine || (i > 0 && cell != last)) && all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)))\n"\
+"		{\n"\
+"			g = texelFetch(FPAGridTex, cell, 0);\n"\
+"			float s = g.a;\n"\
+"			vec3 n;\n"\
+"			if (s > 0.5 && i > 0 && cell != last)\n"\
+"				return true;\n"\
+"			if (FPA_IsMixed(s) && FPA_Fine(cell, pa, d, t0, min(t, tend), -6., th, n))\n"\
+"				return true;\n"\
+"		}\n"\
+"		if (t >= 1.0 || cell == last)\n"\
 "			return false;\n"\
-"		if (tmax.x == t) { cell.x += stp.x; tmax.x += inv.x; }\n"\
-"		else if (tmax.y == t) { cell.y += stp.y; tmax.y += inv.y; }\n"\
-"		else { cell.z += stp.z; tmax.z += inv.z; }\n"\
-"		if (cell == last)\n"\
+"		FPA_Step(g, pa, d, stp, inv, cell, tmax, t0);\n"\
+"		if (t0 >= 1.0)\n"\
 "			return false;\n"\
-"		if (all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) &&\n"\
-"			texelFetch(FPAGridTex, cell, 0).a > 0.5)\n"\
-"			return true;\n"\
 "	}\n"\
 "	return false;\n"\
 "}\n"\
 "\n"\
 "// fpa: steps from a along the unit direction dir, up to maxdist units, to the\n"\
-"// first solid cell: where the ray meets it, the face's outward normal, the cell\n"\
+"// first solid thing: where the ray meets it, the face's outward normal, the cell\n"\
+"// (or a door: x = -1 - its number)\n"\
 "bool FPA_Cast(vec3 a, vec3 dir, float maxdist, out vec3 hit, out vec3 nrm, out ivec3 hitcell)\n"\
 "{\n"\
+"	FPA_Tint = vec3(1.);\n"\
+"	int which = -1;\n"\
+"	vec3 boxnrm = vec3(0.);\n"\
+"	if (FPA_THIN != 0 && FPABoxCount.x > 0)\n"\
+"		maxdist = FPA_Boxes(a, dir, maxdist, which, boxnrm);\n"\
 "	vec3 pa = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
 "	ivec3 cell = ivec3(floor(pa));\n"\
 "	ivec3 stp = ivec3(sign(dir));\n"\
@@ -419,27 +578,53 @@ NOISE_FUNCTIONS
 "	hitcell = cell;\n"\
 "	for (int i = 0; i < 256; i++)\n"\
 "	{\n"\
-"		if (tmax.x < tmax.y && tmax.x < tmax.z) { t = tmax.x; cell.x += stp.x; tmax.x += inv.x; nrm = vec3(-float(stp.x), 0., 0.); }\n"\
-"		else if (tmax.y < tmax.z) { t = tmax.y; cell.y += stp.y; tmax.y += inv.y; nrm = vec3(0., -float(stp.y), 0.); }\n"\
-"		else { t = tmax.z; cell.z += stp.z; tmax.z += inv.z; nrm = vec3(0., 0., -float(stp.z)); }\n"\
-"		if (t > tend)\n"\
-"			return false;\n"\
 "		if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"\
-"			return false;\n"\
-"		if (texelFetch(FPAGridTex, cell, 0).a > 0.5)\n"\
+"			break;\n"\
+"		vec4 g = texelFetch(FPAGridTex, cell, 0);\n"\
+"		float s = g.a, th;\n"\
+"		if (s > 0.5 && i > 0)\n"\
 "		{\n"\
 "			hit = a + dir * (t * FPAGrid.w);\n"\
 "			hitcell = cell;\n"\
 "			return true;\n"\
 "		}\n"\
+"		float t1 = min(min(tmax.x, min(tmax.y, tmax.z)), tend);\n"\
+"		vec3 n;\n"\
+"		if (FPA_IsMixed(s) && FPA_Fine(cell, pa, dir, t, t1, 0.5, th, n))\n"\
+"		{\n"\
+"			hit = a + dir * (th * FPAGrid.w);\n"\
+"			hitcell = cell;\n"\
+"			if (n != vec3(0.))\n"\
+"				nrm = n;\n"\
+"			return true;\n"\
+"		}\n"\
+"		ivec3 was = cell;\n"\
+"		vec3 before = tmax;\n"\
+"		FPA_Step(g, pa, dir, stp, inv, cell, tmax, t);\n"\
+"		// the side it came in by: where the step ended\n"\
+"		vec3 at = tmax - inv;\n"\
+"		nrm = at.x == t && cell.x != was.x ? vec3(-float(stp.x), 0., 0.) : at.y == t && cell.y != was.y ? vec3(0., -float(stp.y), 0.) : vec3(0., 0., -float(stp.z));\n"\
+"		if (t > tend)\n"\
+"			break;\n"\
 "	}\n"\
-"	return false;\n"\
+"	if (which < 0)\n"\
+"		return false;\n"\
+"	hit = a + dir * maxdist;\n"\
+"	nrm = boxnrm;\n"\
+"	hitcell = ivec3(-1 - which);\n"\
+"	return true;\n"\
+"}\n"\
+"\n"\
+"// fpa: the color of what FPA_Cast met\n"\
+"vec3 FPA_ColorOf(ivec3 cell)\n"\
+"{\n"\
+"	return cell.x < 0 ? FPABox[(-1 - cell.x) * 3 + 2].rgb : texelFetch(FPAGridTex, cell, 0).rgb;\n"\
 "}\n"\
 "\n"\
 "// fpa: a sky cell of the grid (gl_rlight.c FPA_SKY_ALPHA)\n"\
 "bool FPA_IsSky(ivec3 cell)\n"\
 "{\n"\
-"	float a = texelFetch(FPAGridTex, cell, 0).a;\n"\
+"	float a = cell.x < 0 ? 0. : texelFetch(FPAGridTex, cell, 0).a;\n"\
 "	return a > 0.6 && a < 0.9;\n"\
 "}\n"\
 "\n"\
@@ -447,6 +632,14 @@ NOISE_FUNCTIONS
 "// the sky is open that way (the sun, the moon, rain falling)\n"\
 "bool FPA_SkyVisible(vec3 a, vec3 dir)\n"\
 "{\n"\
+"	FPA_Tint = vec3(1.);\n"\
+"	if (FPA_THIN != 0 && FPABoxCount.x > 0)\n"\
+"	{\n"\
+"		int which;\n"\
+"		vec3 n;\n"\
+"		if (FPA_Boxes(a, dir, 1e6, which, n) < 1e6)\n"\
+"			return false;\n"\
+"	}\n"\
 "	// in town the sky is a flat lid: a ray that must leave the grid, or run out of steps,\n"\
 "	// before it gets that high never sees it (two cells and a few steps to spare)\n"\
 "	if (FPASkyView.z > a.z && dir.z > 0.)\n"\
@@ -463,16 +656,24 @@ NOISE_FUNCTIONS
 "	vec3 inv = 1.0 / max(abs(dir), vec3(1e-6));\n"\
 "	vec3 first = mix(pa - vec3(cell), vec3(cell) + 1.0 - pa, greaterThan(dir, vec3(0.)));\n"\
 "	vec3 tmax = mix(vec3(1e30), first * inv, notEqual(dir, vec3(0.)));\n"\
+"	bool fine = FPA_THIN != 0 && FPAGridSize.w > 1;\n"\
+"	float t = 0., th;\n"\
+"	vec3 n;\n"\
+"	if (fine && all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) && FPA_IsMixed(texelFetch(FPAGridTex, cell, 0).a)\n"\
+"		&& FPA_Fine(cell, pa, dir, 0., min(tmax.x, min(tmax.y, tmax.z)), 0.0093, th, n))\n"\
+"		return false;\n"\
+"	vec4 g = all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) ? texelFetch(FPAGridTex, cell, 0) : vec4(1.);\n"\
 "	for (int i = 0; i < 640; i++)\n"\
 "	{\n"\
-"		if (tmax.x < tmax.y && tmax.x < tmax.z) { cell.x += stp.x; tmax.x += inv.x; }\n"\
-"		else if (tmax.y < tmax.z) { cell.y += stp.y; tmax.y += inv.y; }\n"\
-"		else { cell.z += stp.z; tmax.z += inv.z; }\n"\
+"		FPA_Step(g, pa, dir, stp, inv, cell, tmax, t);\n"\
 "		if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"\
 "			return false;\n"\
-"		float s = texelFetch(FPAGridTex, cell, 0).a;\n"\
+"		g = texelFetch(FPAGridTex, cell, 0);\n"\
+"		float s = g.a;\n"\
 "		if (s > 0.5)\n"\
 "			return s < 0.9;\n"\
+"		if (fine && FPA_IsMixed(s) && FPA_Fine(cell, pa, dir, t, min(tmax.x, min(tmax.y, tmax.z)), 0.0093, th, n))\n"\
+"			return false;\n"\
 "	}\n"\
 "	return false;\n"\
 "}\n"\
@@ -527,10 +728,20 @@ NOISE_FUNCTIONS
 "// fpa: bounce light arriving at a surface at p facing n, from the probes\n"\
 "// around a point half a probe spacing in front of it (each keeps light from six\n"\
 "// directions); probes inside walls or behind the surface are skipped\n"\
+"// where walls are thin, the probes round a point just in front of it, and only those\n"\
+"// seen from its cell (gl_rlight.c FPA_FindSeen)\n"\
+"layout(binding=15) uniform usampler3D FPASeenTex;\n"\
 "vec3 FPA_Bounce(vec3 p, vec3 n)\n"\
 "{\n"\
-"	vec3 g = (p + n * (FPAProbe.w * 0.5) - FPAProbe.xyz) / FPAProbe.w;\n"\
+"	bool fine = FPA_THIN != 0 && FPAGridSize.w > 1;\n"\
+"	vec3 from = p + n * (fine ? 6. : FPAProbe.w * 0.5), g = (from - FPAProbe.xyz) / FPAProbe.w;\n"\
 "	ivec3 b = ivec3(floor(g));\n"\
+"	uint seen = 255u;\n"\
+"	bool door = false;		// one near enough to stand between\n"\
+"	for (int i = 0; FPA_THIN != 0 && i < FPABoxCount.x; i++)\n"\
+"		door = door || distance(p, FPABox[i * 3].xyz) < length(FPABox[i * 3 + 1].xyz) + FPAProbe.w * 2.;\n"\
+"	if (fine)\n"\
+"		seen = texelFetch(FPASeenTex, clamp(ivec3(floor((from - FPAGrid.xyz) / FPAGrid.w)), ivec3(0), FPAGridSize.xyz - 1), 0).r;\n"\
 "	vec3 f = g - vec3(b);\n"\
 "	ivec3 bins = ivec3(n.x > 0. ? 0 : 1, n.y > 0. ? 2 : 3, n.z > 0. ? 4 : 5);\n"\
 "	vec3 n2 = n * n;\n"\
@@ -545,6 +756,15 @@ NOISE_FUNCTIONS
 "		vec3 pp = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"\
 "		if (dot(pp - p, n) < 0.)\n"\
 "			continue;\n"\
+"		if ((seen >> uint(i) & 1u) == 0u)\n"\
+"			continue;\n"\
+"		if (door)\n"\
+"		{\n"\
+"			int which;\n"\
+"			vec3 side;\n"\
+"			if (FPA_Boxes(p + n, pp - p - n, 1., which, side) < 1.)\n"\
+"				continue;\n"\
+"		}\n"\
 "		vec3 wv = mix(vec3(1.) - f, f, vec3(c));\n"\
 "		float w = wv.x * wv.y * wv.z + 1e-4;\n"\
 "		ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"\
@@ -1126,6 +1346,7 @@ WORLD_VERTEX_BUFFER
 "	layout(location=9) flat out uvec4 out_samplers;\n"
 "#endif\n"
 "\n"
+"invariant gl_Position;	// fpa: the same to the bit in the depth pass\n"
 "void main()\n"
 "{\n"
 "	Call call = call_data[DRAW_ID];\n"
@@ -1175,6 +1396,12 @@ WORLD_VERTEX_BUFFER
 "}\n";
 
 ////////////////////////////////////////////////////////////////
+
+// fpa: only how near the world is, drawn before its light is worked out
+static const char fpa_depth_fragment_shader[] =
+"void main()\n"
+"{\n"
+"}\n";
 
 static const char world_fragment_shader[] =
 "#if BINDLESS\n"
@@ -1247,6 +1474,95 @@ NOISE_FUNCTIONS
 "\n"
 OIT_OUTPUT (out_fragcolor)
 "\n"
+"#if MODE == 0 && FPA_THIN\n"
+"// fpa: remembered light. What stands between a spot and the sun, the moon or a fixed\n"
+"// light hardly ever changes, so it is traced once and kept, by a number made from\n"
+"// where the spot is and how it faces, for a second or two (the sun moves on), or until\n"
+"// a door swings through that light. x: the spot, y: the frame | the sun | the moon,\n"
+"// z, w: eight fixed lights; 255 where not yet known.\n"
+"layout(early_fragment_tests) in;\n"
+"layout(rgba32ui, binding=3) uniform restrict uimage2D FPACache;\n"
+"#define FPA_REMEMBER 1\n"
+"#else\n"
+"#define FPA_REMEMBER 0\n"
+"#endif\n"
+"\n"
+"uvec4 fpa_mem = uvec4(0u, 0u, ~0u, ~0u);\n"
+"uint fpa_sunmoon = 0xffffu, fpa_since = 0u;\n"
+"bool fpa_know = false, fpa_learned = false;\n"
+"\n"
+"// did a door move across the way from p along d (up to d itself) since this was kept?\n"
+"bool FPA_DoorMoved(vec3 p, vec3 d)\n"
+"{\n"
+"	for (int i = 0; i < FPABoxCount.x; i++)\n"
+"	{\n"
+"		if ((uint(FPABoxCount.y) - uint(FPABox[i * 3 + 2].w) & 0xffffu) > (uint(FPABoxCount.y) - fpa_since & 0xffffu))\n"
+"			continue;\n"
+"		vec3 o = FPABox[i * 3].xyz - p;\n"
+"		float t = clamp(dot(o, d) / dot(d, d), 0., 1.), r = 2.2 * length(FPABox[i * 3 + 1].xyz);\n"
+"		vec3 off = o - d * t;\n"
+"		if (dot(off, off) < r * r)\n"
+"			return true;\n"
+"	}\n"
+"	return false;\n"
+"}\n"
+"void FPA_Forget()\n"
+"{\n"
+"	fpa_mem.zw = uvec2(~0u);\n"
+"	fpa_sunmoon = 0xffffu;\n"
+"	fpa_since = uint(FPABoxCount.y);\n"
+"}\n"
+"// 0-254 how much comes through, and its color again\n"
+"uint FPA_Pack(bool lit)\n"
+"{\n"
+"	return lit ? uint(clamp(FPA_Tint.g, 0., 1.) * 254. + 0.5) : 0u;\n"
+"}\n"
+"vec3 FPA_Unpack(uint v)\n"
+"{\n"
+"	float a = float(v) / 254.;\n"
+"	return v >= 254u ? vec3(1.) : a * vec3(0.952, 1., 0.833);\n"
+"}\n"
+"// the sun (which 0) or the moon (8) on p, facing the side it comes from\n"
+"vec3 FPA_Sky(uint which, vec3 p, vec3 dir)\n"
+"{\n"
+"#if !FPA_REMEMBER\n"
+"	return (which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir)) ? FPA_Tint : vec3(0.);\n"
+"#else\n"
+"	uint v = fpa_sunmoon >> which & 255u;\n"
+"	if (v == 255u || FPA_DoorMoved(p, dir * 1500.))\n"
+"	{\n"
+"		if (v != 255u)\n"
+"			FPA_Forget();\n"
+"		v = FPA_Pack(which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir));\n"
+"		fpa_sunmoon = fpa_sunmoon & ~(255u << which) | v << which;\n"
+"		fpa_learned = true;\n"
+"	}\n"
+"	return FPA_Unpack(v);\n"
+"#endif\n"
+"}\n"
+"// a light on p; number: which fixed light, from 0, or -1 for one that isn't\n"
+"vec3 FPA_From(vec3 light, vec3 p, int number)\n"
+"{\n"
+"#if !FPA_REMEMBER\n"
+"	return FPA_Blocked(light, p) ? vec3(0.) : FPA_Tint;\n"
+"#else\n"
+"	bool keep = number >= 0 && number < 8;\n"
+"	int half_ = keep ? 2 + number / 4 : 2, at = keep ? number % 4 * 8 : 0;\n"
+"	uint v = keep ? fpa_mem[half_] >> at & 255u : 255u;\n"
+"	if (v == 255u || FPA_DoorMoved(p, light - p))\n"
+"	{\n"
+"		if (v != 255u)\n"
+"			FPA_Forget();\n"
+"		bool lit = !FPA_Blocked(light, p);\n"
+"		if (!keep)\n"
+"			return lit ? FPA_Tint : vec3(0.);\n"
+"		v = FPA_Pack(lit);\n"
+"		fpa_mem[half_] = fpa_mem[half_] & ~(255u << at) | v << at;\n"
+"		fpa_learned = true;\n"
+"	}\n"
+"	return FPA_Unpack(v);\n"
+"#endif\n"
+"}\n"
 "void main()\n"
 "{\n"
 "#if " QS_STRINGIFY (SHOW_WORLD_NORMALS) "\n"
@@ -1297,6 +1613,36 @@ OIT_OUTPUT (out_fragcolor)
 "	if (dot(EyePos - in_pos, fpa_front) < 0.)\n"
 "		fpa_front = -fpa_front;\n"
 "\n"
+"#if FPA_REMEMBER\n"
+"	ivec2 fpa_slot;\n"
+"	if (FPAGridSize.w > 1)\n"
+"	{\n"
+"		// spots a unit wide, or a pixel where that is more\n"
+"		float wide = sqrt(length(dFdx(in_pos)) * length(dFdy(in_pos)));\n"
+"		uint level = uint(max(ceil(log2(max(wide, 1e-3))), 0.));\n"
+"		vec3 a = abs(fpa_front);\n"
+"		uint side = a.x > a.y && a.x > a.z ? (fpa_front.x > 0. ? 0u : 1u) : a.y > a.z ? (fpa_front.y > 0. ? 2u : 3u) : (fpa_front.z > 0. ? 4u : 5u);\n"
+"		uvec3 k = uvec3(ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level))) + 16384);\n"
+"		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | side << 16 | level << 20 | uint(FPABoxCount.z) << 24) * 0x85EBCA77u;\n"
+"		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"
+"		n ^= n >> 13;\n"
+"		fpa_slot = ivec2(n & 2047u, n >> 11 & 2047u);\n"
+"		uint name = (k.x * 0x27D4EB2Fu ^ k.y * 0x165667B1u ^ k.z * 0x9E3779B1u) + side + level * 8u + uint(FPABoxCount.z) * 256u;\n"
+"		uvec4 was = imageLoad(FPACache, fpa_slot);\n"
+"		fpa_know = true;\n"
+"		if (was.x == name && (uint(FPABoxCount.y) - (was.y >> 16) & 0xffffu) < 60u + (n >> 22 & 63u))\n"
+"		{\n"
+"			fpa_mem = was;\n"
+"			fpa_sunmoon = was.y & 0xffffu;\n"
+"			fpa_since = was.y >> 16;\n"
+"		}\n"
+"		else\n"
+"		{\n"
+"			fpa_mem.x = name;\n"
+"			fpa_since = uint(FPABoxCount.y);\n"
+"		}\n"
+"	}\n"
+"#endif\n"
 "	// fpa: lying snow (the server's depth in cm, FPAClouds.w) on what faces up\n"
 "	// and is open to the sky straight above: patches in a dusting, the ground\n"
 "	// hidden from about 15 cm; less on a slope, none on a wall\n"
@@ -1448,13 +1794,15 @@ OIT_OUTPUT (out_fragcolor)
 "						// nothing solid stands between the light and this point\n"
 "						if (dot(l.origin - in_pos, fpa_front) <= 0.)\n"
 "							continue;\n"
-"						if (FPA_Blocked(l.origin, fpa_pos + fpa_front))\n"
+"						// fixed lights are numbered from 0.001 on (R_PushDlights)\n"
+"						FPA_Tint = FPA_From(l.origin, fpa_pos + fpa_front, l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
+"						if (FPA_Tint == vec3(0.))\n"
 "							continue;\n"
 "					}\n"
 "					if (l.minlight < 0.)	// fpa: the player's own light\n"
-"						dynamic_light += FPA_FlameFall(fpa_pos - l.origin, fpa_pos, l.radius, -1. - l.minlight) * l.color;\n"
+"						dynamic_light += FPA_Tint * FPA_FlameFall(fpa_pos - l.origin, fpa_pos, l.radius, -1. - l.minlight) * l.color;\n"
 "					else\n"
-"					dynamic_light += clamp((minlight - dist) / 16.0, 0.0, 1.0) * max(0., rad - dist) / 256. * l.color;\n"
+"					dynamic_light += clamp((minlight - dist) / 16.0, 0.0, 1.0) * max(0., rad - dist) / 256. * l.color * FPA_Tint;\n"
 "				}\n"
 "			}\n"
 "			fpa_keptlight += dynamic_light;\n"
@@ -1467,15 +1815,22 @@ OIT_OUTPUT (out_fragcolor)
 "		// is open to the sky toward them; a lightning flash where it is open above\n"
 "		vec3 sky = vec3(0.);\n"
 "		float ds = dot(FPASun.xyz, fpa_front);\n"
-"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(fpa_pos + fpa_front))\n"
-"			sky += FPASunColor.rgb * ds;\n"
+"		vec3 fpa_side = fpa_front;\n"
+"		if (in_alpha < 1. && ds < 0.)	// glass glows with the sun behind it\n"
+"			ds = -ds, fpa_side = -fpa_front;\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002)\n"
+"			sky += FPASunColor.rgb * ds * FPA_Sky(0u, fpa_pos + fpa_side, FPASun.xyz);\n"
 "		float dm = dot(FPAMoon.xyz, fpa_front);\n"
-"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(fpa_pos + fpa_front, FPAMoon.xyz))\n"
-"			sky += FPAMoonColor.rgb * dm;\n"
+"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
+"			sky += FPAMoonColor.rgb * dm * FPA_Sky(8u, fpa_pos + fpa_front, FPAMoon.xyz);\n"
 "		if (FPASunColor.w > 0. && FPA_SkyVisible(fpa_pos + fpa_front, normalize(vec3(0.15, -0.1, 1.))))\n"
 "			sky += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(fpa_front.z, 0.));\n"
 "		total_light += max(min(sky, 1. - total_light), 0.);\n"
 "	}\n"
+"#if FPA_REMEMBER\n"
+"	if (fpa_learned && fpa_know)\n"
+"		imageStore(FPACache, fpa_slot, uvec4(fpa_mem.x, fpa_since << 16 | fpa_sunmoon, fpa_mem.zw));\n"
+"#endif\n"
 "	if (FPAProbeSize.w != 0)\n"
 "	{\n"
 "		// fpa: bounce light from the probes, darkened where the texel is shut in\n"
@@ -2010,7 +2365,7 @@ OIT_OUTPUT (out_fragcolor)
 "		if (ndl <= 0. || len >= l.radius || FPA_Blocked(l.origin, p + n))\n"
 "			continue;\n"
 "		float fall = l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight) : (l.radius - len) / 256.;\n"
-"		dyn += fall * (0.4 + 0.6 * ndl) * l.color;\n"
+"		dyn += fall * (0.4 + 0.6 * ndl) * l.color * FPA_Tint;\n"
 "	}\n"
 "	total += max(min(dyn, 1. - total), 0.);\n"
 "	if (FPASun.w != 0.)\n"
@@ -2018,10 +2373,10 @@ OIT_OUTPUT (out_fragcolor)
 "		vec3 sky = vec3(0.);\n"
 "		float ds = dot(FPASun.xyz, n);\n"
 "		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n))\n"
-"			sky += FPASunColor.rgb * ds;\n"
+"			sky += FPASunColor.rgb * ds * FPA_Tint;\n"
 "		float dm = dot(FPAMoon.xyz, n);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
-"			sky += FPAMoonColor.rgb * dm;\n"
+"			sky += FPAMoonColor.rgb * dm * FPA_Tint;\n"
 "		if (FPASunColor.w > 0. && FPA_SkyVisible(p + n, normalize(vec3(0.15, -0.1, 1.))))\n"
 "			sky += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "		total += max(min(sky, 1. - total), 0.);\n"
@@ -2969,6 +3324,7 @@ FPA_GRID_FUNCS
 "};\n"
 "\n"
 "layout(rgba16f, binding=1) uniform restrict image3D FPAProbes;\n"
+"layout(binding=15) uniform usampler3D FPASeenTex;\n"
 "\n"
 "layout(std140, binding=1) uniform FPAProbeJobUBO\n"
 "{\n"
@@ -2996,17 +3352,17 @@ FPA_GRID_FUNCS
 "			continue;\n"
 "		if (FPA_Blocked(l.origin, p + n))\n"
 "			continue;\n"
-"		sum += v * l.color;\n"
+"		sum += v * l.color * FPA_Tint;\n"
 "	}\n"
 "	// the sun and the moon where the sky is open toward them\n"
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		float ds = dot(FPASun.xyz, n);\n"
 "		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n))\n"
-"			sum += FPASunColor.rgb * ds;\n"
+"			sum += FPASunColor.rgb * ds * FPA_Tint;\n"
 "		float dm = dot(FPAMoon.xyz, n);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
-"			sum += FPAMoonColor.rgb * dm;\n"
+"			sum += FPAMoonColor.rgb * dm * FPA_Tint;\n"
 "	}\n"
 "	return min(sum, vec3(1.));\n"
 "}\n"
@@ -3017,6 +3373,24 @@ FPA_GRID_FUNCS
 "vec3 FPA_ProbeLight(vec3 p, vec3 n)\n"
 "{\n"
 "	ivec3 q = ivec3(floor((p + n * (FPAProbe.w * 0.5) - FPAProbe.xyz) / FPAProbe.w + 0.5));\n"
+"	if (FPAGridSize.w > 1)	// the nearest of those seen from here\n"
+"	{\n"
+"		vec3 from = p + n * 6., g = (from - FPAProbe.xyz) / FPAProbe.w, f = fract(g);\n"
+"		uint seen = texelFetch(FPASeenTex, clamp(ivec3(floor((from - FPAGrid.xyz) / FPAGrid.w)), ivec3(0), FPAGridSize.xyz - 1), 0).r;\n"
+"		float best = -1.;\n"
+"		for (int i = 0; i < 8; i++)\n"
+"		{\n"
+"			ivec3 c = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);\n"
+"			vec3 w = mix(vec3(1.) - f, f, vec3(c));\n"
+"			if ((seen >> uint(i) & 1u) != 0u && w.x * w.y * w.z > best)\n"
+"			{\n"
+"				best = w.x * w.y * w.z;\n"
+"				q = ivec3(floor(g)) + c;\n"
+"			}\n"
+"		}\n"
+"		if (best < 0.)\n"
+"			return vec3(0.);\n"
+"	}\n"
 "	if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, FPAProbeSize.xyz)))\n"
 "		return vec3(0.);\n"
 "	ivec3 base = ivec3(q.x * 6, q.y, q.z);\n"
@@ -3043,7 +3417,7 @@ FPA_GRID_FUNCS
 "	vec3 pos = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"
 "	ivec3 cell = ivec3(floor((pos - FPAGrid.xyz) / FPAGrid.w));\n"
 "	bool open = k < Job.y && all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) &&\n"
-"		texelFetch(FPAGridTex, cell, 0).a <= 0.5;\n"
+"		texelFetch(FPAGridTex, cell, 0).a <= 0.5 && !FPA_InWall(cell, pos);\n"
 "	vec3 d = vec3(0.), L = vec3(0.);\n"
 "	if (open)\n"
 "	{\n"
@@ -3058,8 +3432,12 @@ FPA_GRID_FUNCS
 "		// FPA_SetupSky); one that meets a surface, what bounces off it: the\n"
 "		// light falling on it directly and the bounce light already there\n"
 "		if (FPA_Cast(pos, d, 1024., hit, nrm, hc))\n"
+"		{\n"
+"			vec3 through = FPA_Tint;\n"
 "			L = FPASun.w != 0. && FPA_IsSky(hc) ? FPASkyLight.rgb :\n"
-"				texelFetch(FPAGridTex, hc, 0).rgb * (FPA_DirectAt(hit, nrm) + FPA_ProbeLight(hit, nrm));\n"
+"				FPA_ColorOf(hc) * (FPA_DirectAt(hit, nrm) + FPA_ProbeLight(hit, nrm));\n"
+"			L *= through;\n"
+"		}\n"
 "	}\n"
 "	RayDir[lane] = d;\n"
 "	RayLight[lane] = L;\n"
@@ -3091,6 +3469,223 @@ FPA_GRID_FUNCS
 "	// blended into what the probe had, so it settles without flicker\n"
 "	vec4 old = imageLoad(FPAProbes, at);\n"
 "	imageStore(FPAProbes, at, vec4(mix(old.rgb, sum * (4. / float(RAYS)), old.a > 0.5 ? 0.2 : 1.0), 1.));\n"
+"}\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: which of the eight probes round it each cell sees (gl_rlight.c FPA_FindSeen)
+//
+////////////////////////////////////////////////////////////////
+
+static const char fpa_seen_compute_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+"layout(local_size_x=8, local_size_y=8, local_size_z=1) in;\n"
+"layout(rg8ui, binding=2) uniform restrict writeonly uimage3D Seen;\n"
+"layout(location=0) uniform int Layer;\n"
+"\n"
+"void main()\n"
+"{\n"
+"	ivec3 cell = ivec3(gl_GlobalInvocationID.xy, Layer);\n"
+"	if (any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"
+"		return;\n"
+"	// from its middle, or the open unit nearest that\n"
+"	vec3 lo = FPAGrid.xyz + vec3(cell) * FPAGrid.w, from = lo + 4.5;\n"
+"	if (FPA_InWall(cell, from))\n"
+"	{\n"
+"		float best = 1e9;\n"
+"		for (int i = 0; i < 512; i++)\n"
+"		{\n"
+"			vec3 p = lo + vec3(i & 7, i >> 3 & 7, i >> 6) + 0.5, d = p - lo - 4.;\n"
+"			if (dot(d, d) < best && !FPA_InWall(cell, p))\n"
+"			{\n"
+"				best = dot(d, d);\n"
+"				from = p;\n"
+"			}\n"
+"		}\n"
+"	}\n"
+"	ivec3 b = ivec3(floor((lo + 4. - FPAProbe.xyz) / FPAProbe.w));\n"
+"	uint seen = 0u;\n"
+"	for (int i = 0; i < 8; i++)\n"
+"	{\n"
+"		ivec3 q = b + ivec3(i & 1, i >> 1 & 1, i >> 2);\n"
+"		if (!FPA_Blocked(from, FPAProbe.xyz + vec3(q) * FPAProbe.w))\n"
+"			seen |= 1u << uint(i);\n"
+"	}\n"
+"	// and whether a roof is over it\n"
+"	imageStore(Seen, cell, uvec4(seen, FPA_SkyVisible(from, normalize(vec3(0.02, 0.03, 1.))) ? 0u : 1u, 0u, 0u));\n"
+"}\n";
+
+////////////////////////////////////////////////////////////////
+//
+// fpa: haze in the light, and bright openings glowing (gl_rlight.c FPA_DrawHaze)
+//
+////////////////////////////////////////////////////////////////
+
+static const char fpa_haze_compute_shader[] =
+FRAMEDATA_BUFFER
+LIGHT_BUFFER
+FPA_GRID_FUNCS
+FPA_PROBE_READ
+"layout(local_size_x=8, local_size_y=8) in;\n"
+"layout(rgba16f, binding=4) uniform restrict writeonly image2D OutA;\n"
+"layout(rgba16f, binding=5) uniform restrict writeonly image2D OutB;\n"
+"layout(location=0) uniform vec4 Size;	// the small picture's size; the view's corner\n"
+"\n"
+"layout(location=1) uniform vec4 Eye[3];	// forward (w: the projection's), right, up, to the picture's edge\n"
+"layout(location=4) uniform vec4 How;	// the projection's other number, 1 if depth runs 0-1, haze, glow\n"
+"layout(binding=0) uniform sampler2D Depth;\n"
+"layout(binding=1) uniform sampler2D Scene;\n"
+"\n"
+"bool Roofed(vec3 p)\n"
+"{\n"
+"	ivec3 c = ivec3(floor((p - FPAGrid.xyz) / FPAGrid.w));\n"
+"	return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, FPAGridSize.xyz)) && texelFetch(FPASeenTex, c, 0).g != 0u;\n"
+"}\n"
+"\n"
+"// what of the lights is scattered toward the eye by a point of dusty air\n"
+"vec3 Lit(vec3 p, vec3 dir)\n"
+"{\n"
+"	vec3 sum = vec3(0.);\n"
+"	if (FPASun.w != 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SkyVisible(p, FPASun.xyz))\n"
+"	{\n"
+"		float c = dot(dir, FPASun.xyz);		// brighter looking toward it\n"
+"		sum += FPASunColor.rgb * FPA_Tint * (0.55 + 0.9 * c * c + 0.9 * pow(max(c, 0.), 6.));\n"
+"	}\n"
+"	for (uint i = 0u; i < min(NumLights, 4u); i++)\n"
+"	{\n"
+"		Light l = Lights[i];\n"
+"		float len = distance(l.origin, p);\n"
+"		if (len < l.radius * 0.8 && !FPA_Blocked(l.origin, p))\n"
+"			sum += l.color * FPA_Tint * (l.radius * 0.8 - len) / 256. * 0.16;\n"
+"	}\n"
+"	return sum;\n"
+"}\n"
+"\n"
+"void main()\n"
+"{\n"
+"	ivec2 px = ivec2(gl_GlobalInvocationID.xy);\n"
+"	if (any(greaterThanEqual(px, ivec2(Size.xy))))\n"
+"		return;\n"
+"	ivec2 full = ivec2(Size.zw) + px * 8 + 4;\n"
+"	float z = texelFetch(Depth, full, 0).r;\n"
+"	z = (How.y != 0. ? z : z * 2. - 1.) - Eye[0].w;\n"
+"	float far = How.x / (abs(z) > 1e-7 ? z : 1e-7);\n"
+"	if (far <= 0. || far > 8000.)\n"
+"		far = 8000.;\n"
+"	vec2 s = (vec2(px) + 0.5) / Size.xy * 2. - 1.;\n"
+"	vec3 ray = Eye[0].xyz + s.x * Eye[1].xyz + s.y * Eye[2].xyz;\n"
+"	float len = length(ray);\n"
+"	vec3 dir = ray / len;\n"
+"	float most = min(far * len, 420.);\n"
+"\n"
+"	// the air's dust and smoke is under roofs; out of doors it is clear. Eight steps, each\n"
+"	// pixel's a little off its neighbors', smoothed after\n"
+"	vec3 haze = vec3(0.);\n"
+"	float jitter = float((px.x & 3) * 4 + (px.y & 3) ^ (px.x & 1) * 5) / 16. + 1. / 32.;\n"
+"	const int STEPS = 8;\n"
+"	for (int i = 0; i < STEPS && How.z > 0.; i++)\n"
+"	{\n"
+"		float t = (float(i) + fract(jitter)) / float(STEPS) * most;\n"
+"		vec3 p = EyePos + dir * t;\n"
+"		if (Roofed(p))\n"
+"			haze += Lit(p, dir);\n"
+"	}\n"
+"	haze *= How.z * most / float(STEPS);\n"
+"	imageStore(OutA, px, vec4(haze, far));\n"
+"\n"
+"	// glow: the day seen from under a roof, the fire seen from the night\n"
+"	vec3 glow = vec3(0.);\n"
+"	if (How.w > 0.)\n"
+"	{\n"
+"		bool in_ = Roofed(EyePos), there = far < 2000. && Roofed(EyePos + ray * max(far - 3., 0.));\n"
+"		if (in_ != there)\n"
+"		{\n"
+"			for (int i = 0; i < 4; i++)\n"
+"				glow += texelFetch(Scene, full + ivec2(i & 1, i >> 1) * 4 - 2, 0).rgb * 0.25;\n"
+"			if (!in_)\n"
+"				glow *= 1.6 * (1. - smoothstep(-0.1, 0.1, FPASun.z));\n"
+"		}\n"
+"	}\n"
+"	imageStore(OutB, px, vec4(glow * How.w, 1.));\n"
+"}\n";
+
+// smooths the haze over the 4 by 4 pixels its steps differ in, not across an edge, and
+// spreads the glow: PASS 0 along x, 1 along y
+static const char fpa_hazeblur_compute_shader[] =
+"layout(local_size_x=8, local_size_y=8) in;\n"
+"layout(rgba16f, binding=4) uniform restrict writeonly image2D OutA;\n"
+"layout(rgba16f, binding=5) uniform restrict writeonly image2D OutB;\n"
+"layout(location=0) uniform vec4 Size;	// the small picture's size; the view's corner\n"
+"\n"
+"layout(binding=0) uniform sampler2D InA;\n"
+"layout(binding=1) uniform sampler2D InB;\n"
+"\n"
+"void main()\n"
+"{\n"
+"	ivec2 px = ivec2(gl_GlobalInvocationID.xy), top = ivec2(Size.xy) - 1;\n"
+"	if (any(greaterThan(px, top)))\n"
+"		return;\n"
+"	ivec2 along = PASS == 0 ? ivec2(1, 0) : ivec2(0, 1);\n"
+"	vec4 here = texelFetch(InA, px, 0);\n"
+"	vec4 sum = vec4(0.);\n"
+"	for (int i = -2; i <= 2; i++)\n"
+"	{\n"
+"		vec4 v = texelFetch(InA, clamp(px + along * i, ivec2(0), top), 0);\n"
+"		float w = (abs(i) == 2 ? 0.5 : 1.) * exp(-abs(v.w - here.w) / (here.w * 0.05 + 2.));\n"
+"		sum += vec4(v.rgb, 1.) * w;\n"
+"	}\n"
+"	imageStore(OutA, px, vec4(sum.rgb / sum.w, here.w));\n"
+"	// a sharp heart and a wide faint skirt\n"
+"	vec3 glow = vec3(0.);\n"
+"	float all_ = 0.;\n"
+"	for (int i = -12; i <= 12; i++)\n"
+"	{\n"
+"		float w = exp(-float(i * i) / 4.5) + 0.25 * exp(-float(i * i) / 50.);\n"
+"		ivec2 q = px + along * i;\n"
+"		if (all(greaterThanEqual(q, ivec2(0))) && all(lessThanEqual(q, top)))\n"
+"			glow += texelFetch(InB, q, 0).rgb * w;\n"
+"		all_ += w;\n"
+"	}\n"
+"	imageStore(OutB, px, vec4(glow / all_, 1.));\n"
+"}\n";
+
+static const char fpa_hazedraw_fragment_shader[] =
+"layout(binding=0) uniform sampler2D InA;\n"
+"layout(binding=1) uniform sampler2D InB;\n"
+"layout(binding=2) uniform sampler2D Depth;\n"
+"layout(location=0) uniform vec4 Size;\n"
+"layout(location=1) uniform vec4 How;	// the projection's two numbers, 1 if depth runs 0-1\n"
+"layout(location=0) out vec4 out_color;\n"
+"\n"
+"void main()\n"
+"{\n"
+"	vec2 at = gl_FragCoord.xy - Size.zw;\n"
+"	float z = texelFetch(Depth, ivec2(gl_FragCoord.xy), 0).r;\n"
+"	z = (How.z != 0. ? z : z * 2. - 1.) - How.x;\n"
+"	float far = How.y / (abs(z) > 1e-7 ? z : 1e-7);\n"
+"	if (far <= 0. || far > 8000.)\n"
+"		far = 8000.;\n"
+"	vec2 g = (at - 4.) / 8.;\n"
+"	ivec2 b = ivec2(floor(g));\n"
+"	vec2 r = g - vec2(b);\n"
+"	vec3 sum = vec3(0.);\n"
+"	float all_ = 0.;\n"
+"	for (int i = 0; i < 4; i++)\n"
+"	{\n"
+"		ivec2 c = ivec2(i & 1, i >> 1);\n"
+"		vec4 v = texelFetch(InA, clamp(b + c, ivec2(0), ivec2(Size.xy) - 1), 0);\n"
+"		vec2 w2 = mix(1. - r, r, vec2(c));\n"
+"		float w = (w2.x * w2.y + 0.01) * exp(-abs(v.w - far) / (far * 0.05 + 2.)) + 1e-5;\n"
+"		sum += v.rgb * w;\n"
+"		all_ += w;\n"
+"	}\n"
+"	sum = sum / all_ + texture(InB, at / 8. / vec2(textureSize(InB, 0))).rgb;\n"
+"	// laid over the picture, never past white\n"
+"	float a = min(max(sum.r, max(sum.g, sum.b)), 1.);\n"
+"	if (a < 0.002)\n"
+"		discard;\n"
+"	out_color = vec4(sum / max(max(sum.r, max(sum.g, sum.b)), 1e-4), a);\n"
 "}\n";
 
 ////////////////////////////////////////////////////////////////
@@ -3376,10 +3971,10 @@ FPA_PROBE_READ
 "	vec3 p = in_pos + n * 2.;\n"
 "	float ds = dot(FPASun.xyz, n);\n"
 "	if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p))\n"
-"		total += FPASunColor.rgb * ds;\n"
+"		total += FPASunColor.rgb * ds * FPA_Tint;\n"
 "	float dm = dot(FPAMoon.xyz, n);\n"
 "	if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p, FPAMoon.xyz))\n"
-"		total += FPAMoonColor.rgb * dm;\n"
+"		total += FPAMoonColor.rgb * dm * FPA_Tint;\n"
 "	if (FPASunColor.w > 0.)\n"
 "		total += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "	total = min(total, vec3(1.));\n"

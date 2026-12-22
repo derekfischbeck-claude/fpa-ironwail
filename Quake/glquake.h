@@ -459,11 +459,17 @@ typedef struct gpuframedata_s {
 	float	fpakeepcarried[4];	// fpa: the carried light's color now; w = 1 while bounce is kept
 	float	fpapattern[15][4];		// fpa: the clouds' patterns (gl_rlight.c FPA_CloudPatterns)
 	float	fpasunstrips[65][4];	// fpa: gl_rlight.c FPA_BuildSunStrips
+	int		fpaboxcount[4];			// fpa: how many doors and shutters stand in the light (gl_rlight.c FPA_SetBoxes), at most FPA_MAX_BOXES
+	float	fpabox[48][4];			// fpa: each its middle, cosine; half its size, sine; its color
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
 extern cvar_t fpa_bounce;
 extern cvar_t fpa_ao;
+extern cvar_t fpa_haze, fpa_glow;
+qboolean FPA_ThinWalls (void);
+qboolean FPA_HazeOn (void);
+void FPA_DrawHaze (void);
 extern cvar_t fpa_light_keep;
 extern cvar_t fpa_light_chunk;
 void FPA_UpdateProbes (void);
@@ -594,6 +600,10 @@ typedef struct glprogs_s {
 	GLuint		gather_indirect;
 	GLuint		cull_mark;
 	GLuint		cluster_lights;
+	GLuint		fpa_depth;
+	GLuint		fpa_thinworld[2][3][3];	// world, for maps with thin walls
+	GLuint		fpa_haze, fpa_hazeblur[2], fpa_hazedraw;
+	GLuint		fpa_seen;
 	GLuint		fpa_probes;
 	GLuint		fpa_keep;
 	GLuint		fpa_keepbounce;

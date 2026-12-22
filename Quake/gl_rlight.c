@@ -144,17 +144,25 @@ static int fpa_gridcell = 8;	// units a cell: 8, or 32 in Angband's levels, whos
 #define FPA_GRID_CELL	fpa_gridcell
 #define FPA_PLAIN_COLOR	77		// a solid cell with no surface on it: dull grey
 #define FPA_GRID_MAX	1024		// an Angband level, 200 squares of 128 units, is 800 cells of 32
+#define FPA_MIXED_ALPHA	100		// a cell a wall only partly fills: the shaders look at its units (FPA_BuildFine)
 #define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
 cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 off); 2: twice what Quake's light falloff gives (user's choice, DESIGN.md)
 cvar_t	fpa_ao = {"fpa_ao", "1", CVAR_NONE};			// how much shut-in texels darken bounce (0 off)
+cvar_t	fpa_haze = {"fpa_haze", "1", CVAR_NONE};		// how dusty the air under roofs is (0 off)
+cvar_t	fpa_glow = {"fpa_glow", "1", CVAR_NONE};		// how much bright windows and doorways glow (0 off)
 static GLuint	fpa_gridtexture;
 static vec3_t	fpa_gridorigin;
 static int		fpa_gridsize[3];
 static byte		*fpa_mapcells;		// the map's own cells (rgba), without brush entities
 static byte		*fpa_cells;			// what is on the card: the map plus the brush entities shown
 static unsigned	fpa_entsig;			// which brush entities are shown, and where
+static unsigned	*fpa_words;			// the partly filled cells, a unit at a time (FPA_BuildFine)
+static int		fpa_numwords, fpa_maxwords, fpa_numfine;
+static byte		*fpa_filled;		// how full each of them is, 0-255
+static GLuint	fpa_finetexture, fpa_leadtexture, fpa_seentexture;
+static qboolean	fpa_seenold;		// a new map: FPA_FindSeen is to run
 static GLuint	fpa_occtexture;		// how solid the grid is around each cell (for ambient occlusion)
 
 /*
@@ -179,7 +187,7 @@ static void FPA_BuildOpenness (const byte *cells)
 	occ = (byte *) malloc (n);
 	tmp = (byte *) malloc (n);
 	for (i = 0; i < n; i++)
-		occ[i] = cells[i*4+3] ? 255 : 0;
+		occ[i] = cells[i*4+3] == FPA_MIXED_ALPHA ? fpa_filled[i] : cells[i*4+3] ? 255 : 0;
 
 	size[0] = sx; size[1] = sy; size[2] = sz;
 	step[0] = 1; step[1] = sx; step[2] = sx * sy;
@@ -305,7 +313,7 @@ static void FPA_UpdateGridEntities (void)
 	unsigned	sig = 2166136261u;
 	entity_t	*ent;
 
-	if (!fpa_mapcells)
+	if (!fpa_mapcells || fpa_gridcell == 8)	// with 8-unit cells FPA_SetBoxes does it, to the unit
 		return;
 	for (i = 1; i < cl.num_entities; i++)
 	{
@@ -449,6 +457,411 @@ static void FPA_PaintSurfaceColors (byte *cells)
 
 /*
 =============
+FPA_BuildFine
+
+Light through walls as they are built: every cell a wall only partly fills is
+kept a unit at a time (3.6 cm), a bit each, so a thin wall stops light and a
+crack lets it through. On the card as one row of 32-bit words: for every cell of
+the grid where its bits start, then the bits (16 words, and where its window is
+kept, 0 for none), then the windows (5 vec4: the plane; the lead's texture along
+s and t; the lowest and highest corner).
+
+A window is a brush entity, fpa_window, whose see-through texture is its lead.
+=============
+*/
+#define FPA_MAX_BOXES	16
+
+static struct
+{
+	char	model[16];
+	vec3_t	mins, maxs, color;
+	float	stood[2][4];			// where it was last frame
+	int		moved;					// the frame it last moved in
+} fpa_box[FPA_MAX_BOXES];			// the map's doors and shutters: every other brush entity
+static int	fpa_numboxes;
+
+static void FPA_AddWords (int n)
+{
+	if (fpa_numwords + n > fpa_maxwords)
+	{
+		fpa_maxwords = q_max (fpa_maxwords * 2, fpa_numwords + n);
+		fpa_words = (unsigned *) realloc (fpa_words, fpa_maxwords * sizeof (unsigned));
+	}
+	memset (fpa_words + fpa_numwords, 0, n * sizeof (unsigned));
+	fpa_numwords += n;
+}
+
+// what a box holds: 1 solid, 2 open (or sky)
+static int FPA_BoxHolds (mnode_t *node, vec3_t mins, vec3_t maxs)
+{
+	int side, holds = 0;
+	while (node->contents >= 0)
+	{
+		side = BOX_ON_PLANE_SIDE (mins, maxs, node->plane);
+		if (side == 3)
+		{
+			holds |= FPA_BoxHolds (node->children[0], mins, maxs);
+			if (holds == 3)
+				return 3;
+			node = node->children[1];
+		}
+		else
+			node = node->children[side == 1 ? 0 : 1];
+	}
+	return holds | (node->contents == CONTENTS_SOLID ? 1 : 2);
+}
+
+// sets the bits of a cube of the cell's units, size a side, halving it where it is mixed
+static int FPA_FillFine (unsigned *bits, const vec3_t corner, int x, int y, int z, int size)
+{
+	vec3_t	lo, hi;
+	int		i, j, k, holds, count = 0;
+
+	VectorSet (lo, corner[0] + x + 0.01f, corner[1] + y + 0.01f, corner[2] + z + 0.01f);
+	VectorSet (hi, corner[0] + x + size - 0.01f, corner[1] + y + size - 0.01f, corner[2] + z + size - 0.01f);
+	if (size == 1)
+	{
+		VectorSet (lo, corner[0] + x + 0.5f, corner[1] + y + 0.5f, corner[2] + z + 0.5f);
+		holds = Mod_PointInLeaf (lo, cl.worldmodel)->contents == CONTENTS_SOLID ? 1 : 2;
+	}
+	else
+		holds = FPA_BoxHolds (cl.worldmodel->nodes, lo, hi);
+	if (holds == 2)
+		return 0;
+	if (holds == 3)
+	{
+		size /= 2;
+		for (i = 0; i < 8; i++)
+			count += FPA_FillFine (bits, corner, x + (i & 1) * size, y + (i >> 1 & 1) * size, z + (i >> 2) * size, size);
+		return count;
+	}
+	for (k = z; k < z + size; k++)
+		for (j = y; j < y + size; j++)
+			for (i = x; i < x + size; i++)
+				bits[(i + 8 * j + 64 * k) >> 5] |= 1u << (i & 31 | (j & 3) << 3);
+	return size * size * size;
+}
+
+// the bits of a cell, made now if it had none
+static unsigned FPA_FineCell (byte *cells, int cell)
+{
+	if (!fpa_words[cell])
+	{
+		int at = fpa_numwords;
+		FPA_AddWords (17);
+		fpa_words[cell] = at;
+		cells[cell * 4 + 3] = FPA_MIXED_ALPHA;
+		fpa_numfine++;
+	}
+	return fpa_words[cell];
+}
+
+// a window's lead, 255 where it is, from the see-through texture on it
+static void FPA_LeadTexture (texture_t *tx)
+{
+	gltexture_t	*glt = tx->gltexture;
+	byte		*px;
+	int			i, n;
+
+	if (fpa_leadtexture || !glt)
+		return;
+	n = glt->width * glt->height;
+	px = (byte *) malloc (n * 4);
+	GL_BindNative (GL_TEXTURE0, glt->target, glt->texnum);
+	glGetTexImage (glt->target, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	for (i = 0; i < n; i++)
+		px[i] = px[i * 4 + 3];
+	glGenTextures (1, &fpa_leadtexture);
+	GL_BindNative (GL_TEXTURE14, GL_TEXTURE_2D, fpa_leadtexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_leadtexture, -1, "fpa window lead");
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_R8, glt->width, glt->height, 0, GL_RED, GL_UNSIGNED_BYTE, px);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	GL_GenerateMipmapFunc (GL_TEXTURE_2D);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+	free (px);
+}
+
+static void FPA_AddWindow (byte *cells, const dmodel_t *m)
+{
+	mtexinfo_t	*ti;
+	texture_t	*tx;
+	vec3_t		size;
+	float		v[20];
+	int			i, k, thin, at, x, y, z, lo[3], hi[3];
+
+	if (!m->numfaces)
+		return;
+	VectorSubtract (m->maxs, m->mins, size);
+	thin = size[0] < size[1] && size[0] < size[2] ? 0 : size[1] < size[2] ? 1 : 2;
+	ti = NULL;
+	for (i = 0; i < m->numfaces; i++)		// its broad face
+		if (fabsf (cl.worldmodel->surfaces[m->firstface + i].plane->normal[thin]) > 0.9f)
+			ti = cl.worldmodel->surfaces[m->firstface + i].texinfo;
+	if (!ti)
+		return;
+	tx = cl.worldmodel->textures[ti->texnum];
+	FPA_LeadTexture (tx);
+	memset (v, 0, sizeof (v));
+	v[thin] = 1.f;
+	v[3] = (m->mins[thin] + m->maxs[thin]) * 0.5f;
+	for (i = 0; i < 4; i++)
+	{
+		v[4 + i] = ti->vecs[0][i] / tx->width;
+		v[8 + i] = ti->vecs[1][i] / tx->height;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		v[12 + i] = m->mins[i];
+		v[16 + i] = m->maxs[i];
+		lo[i] = (int) floor ((m->mins[i] + 0.1f - fpa_gridorigin[i]) / FPA_GRID_CELL);
+		hi[i] = (int) floor ((m->maxs[i] - 0.1f - fpa_gridorigin[i]) / FPA_GRID_CELL);
+		if (lo[i] < 0 || hi[i] >= fpa_gridsize[i])
+			return;
+	}
+	lo[thin] = hi[thin] = (int) floor ((v[3] - fpa_gridorigin[thin]) / FPA_GRID_CELL);
+	at = fpa_numwords;
+	FPA_AddWords (20);
+	memcpy (fpa_words + at, v, sizeof (v));
+	for (z = lo[2]; z <= hi[2]; z++)
+		for (y = lo[1]; y <= hi[1]; y++)
+			for (x = lo[0]; x <= hi[0]; x++)
+			{
+				k = x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z);
+				if (cells[k * 4 + 3] == 0 || cells[k * 4 + 3] == FPA_MIXED_ALPHA)
+				{
+					unsigned c = FPA_FineCell (cells, k);
+					fpa_words[c + 16] = at;
+				}
+			}
+}
+
+static void FPA_BuildFine (byte *cells)
+{
+	int			x, y, z, i, k, n, count, rows;
+	unsigned	at;
+	vec3_t		corner, lo, hi;
+	const char	*data;
+	char		key[128], value[128], cls[64], model[16];
+
+	n = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2];
+	free (fpa_filled);
+	fpa_filled = (byte *) calloc (n, 1);
+	fpa_numwords = fpa_numfine = fpa_numboxes = 0;
+	fpa_seenold = true;
+	if (fpa_leadtexture)
+		GL_DeleteNativeTexture (fpa_leadtexture);
+	fpa_leadtexture = 0;
+	if (fpa_gridcell != 8)
+		return;
+	FPA_AddWords (n);
+	for (z = 0, i = 0; z < fpa_gridsize[2]; z++)
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0]; x++, i++)
+			{
+				VectorSet (corner, fpa_gridorigin[0] + x * 8, fpa_gridorigin[1] + y * 8, fpa_gridorigin[2] + z * 8);
+				for (k = 0; k < 3; k++)
+				{
+					lo[k] = corner[k] + 0.01f;
+					hi[k] = corner[k] + 7.99f;
+				}
+				if (FPA_BoxHolds (cl.worldmodel->nodes, lo, hi) != 3)
+					continue;
+				at = fpa_numwords;
+				FPA_AddWords (17);
+				count = FPA_FillFine (fpa_words + at, corner, 0, 0, 0, 8);
+				if (count == 0 || count == 512)
+				{
+					fpa_numwords = at;		// it only seemed mixed
+					if (cells[i * 4 + 3] != FPA_SKY_ALPHA)
+						memset (cells + i * 4, count ? 255 : 0, 4);
+					continue;
+				}
+				fpa_words[i] = at;
+				fpa_filled[i] = count * 255 / 512;
+				cells[i * 4] = cells[i * 4 + 1] = cells[i * 4 + 2] = FPA_PLAIN_COLOR;
+				cells[i * 4 + 3] = FPA_MIXED_ALPHA;
+				fpa_numfine++;
+			}
+
+	data = cl.worldmodel->entities;
+	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
+	{
+		cls[0] = model[0] = 0;
+		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
+		{
+			q_strlcpy (key, com_token, sizeof (key));
+			if ((data = COM_Parse (data)) == NULL)
+				break;
+			q_strlcpy (value, com_token, sizeof (value));
+			if (!strcmp (key, "classname"))
+				q_strlcpy (cls, value, sizeof (cls));
+			else if (!strcmp (key, "model"))
+				q_strlcpy (model, value, sizeof (model));
+		}
+		k = model[0] == '*' ? atoi (model + 1) : 0;
+		if (k <= 0 || k >= cl.worldmodel->numsubmodels || !strcmp (cls, "fpa_glass"))
+			continue;
+		if (!strcmp (cls, "fpa_window"))
+			FPA_AddWindow (cells, &cl.worldmodel->submodels[k]);
+		else if (fpa_numboxes < FPA_MAX_BOXES)
+		{
+			const dmodel_t	*m = &cl.worldmodel->submodels[k];
+			byte			color[3];
+			FPA_TextureColor (m->numfaces ? cl.worldmodel->textures[cl.worldmodel->surfaces[m->firstface].texinfo->texnum] : NULL, color);
+			q_strlcpy (fpa_box[fpa_numboxes].model, model, sizeof (fpa_box[0].model));
+			for (i = 0; i < 3; i++)
+			{
+				fpa_box[fpa_numboxes].mins[i] = m->mins[i];
+				fpa_box[fpa_numboxes].maxs[i] = m->maxs[i];
+				fpa_box[fpa_numboxes].color[i] = color[i] / 255.f;
+			}
+			fpa_numboxes++;
+		}
+		else
+			Con_Warning ("fpa: more than %d doors and shutters\n", FPA_MAX_BOXES);
+	}
+
+	rows = (fpa_numwords + 4095) / 4096;
+	FPA_AddWords (rows * 4096 - fpa_numwords);
+	if (!fpa_finetexture)
+		glGenTextures (1, &fpa_finetexture);
+	GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_finetexture, -1, "fpa partly filled cells");
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_R32UI, 4096, rows, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, fpa_words);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+}
+
+/*
+=============
+FPA_BuildLeaps
+
+In every empty cell's red, how many cells (straight or slantwise) to the nearest
+that isn't, so a ray crosses open air in a few leaps (the shaders' FPA_Step). Two
+sweeps, each cell one more than the least of its neighbors already done.
+=============
+*/
+static void FPA_BuildLeaps (byte *cells)
+{
+	int sx = fpa_gridsize[0], sy = fpa_gridsize[1], sz = fpa_gridsize[2], way, i, x, y, z, dx, dy, dz;
+
+	for (i = 0; i < sx * sy * sz; i++)
+		if (!cells[i * 4 + 3])
+			cells[i * 4] = 255;
+	for (way = 1; way >= -1; way -= 2)
+		for (i = way > 0 ? 0 : sx * sy * sz - 1; i >= 0 && i < sx * sy * sz; i += way)
+		{
+			int best;
+			if (cells[i * 4 + 3])
+				continue;
+			best = cells[i * 4];
+			x = i % sx; y = i / sx % sy; z = i / (sx * sy);
+			for (dz = -1; dz <= 0; dz++)
+				for (dy = -1; dy <= (dz ? 1 : 0); dy++)
+					for (dx = -1; dx <= (dz || dy ? 1 : -1); dx++)
+					{
+						int nx = x + dx * way, ny = y + dy * way, nz = z + dz * way, n;
+						if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz)
+							continue;
+						n = 4 * (nx + sx * (ny + sy * nz));
+						best = q_min (best, cells[n + 3] ? 1 : cells[n] + 1);
+					}
+			cells[i * 4] = best;
+		}
+}
+
+/*
+=============
+FPA_RememberLight
+
+The world shader's remembered light (gl_shaders.h FPA_REMEMBER): somewhere to keep
+it, the frame's number, and a number that changes when all of it is to be forgotten:
+a new map, or the sun jumping (a test, a rest).
+=============
+*/
+static void FPA_RememberLight (void)
+{
+	static GLuint	cache;
+	static vec3_t	sun;
+	static int		epoch;
+
+	if (fpa_seenold || (DotProduct (r_framedata.fpasun, r_framedata.fpasun) > 0.5f && DotProduct (sun, r_framedata.fpasun) < 0.99996f))		// half a degree
+		epoch++;
+	VectorCopy (r_framedata.fpasun, sun);
+	r_framedata.fpaboxcount[1] = r_framecount & 0xffff;
+	r_framedata.fpaboxcount[2] = epoch & 255;
+	if (!fpa_numfine)
+		return;
+	if (!cache)
+	{
+		glGenTextures (1, &cache);
+		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, cache);
+		GL_ObjectLabelFunc (GL_TEXTURE, cache, -1, "fpa remembered light");
+		GL_TexStorage2DFunc (GL_TEXTURE_2D, 1, GL_RGBA32UI, 2048, 2048);
+	}
+	GL_BindImageTextureFunc (3, cache, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32UI);
+}
+
+/*
+=============
+FPA_SetBoxes
+
+The doors and shutters where they stand this frame, straight from our local
+server: what the player can't see still stops light.
+=============
+*/
+static void FPA_SetBoxes (void)
+{
+	int		i, j, n = 0;
+	qcvm_t	*old = qcvm;
+
+	r_framedata.fpaboxcount[0] = 0;
+	if (!fpa_numboxes || !sv.active)
+		return;
+	PR_SwitchQCVM (NULL);
+	PR_SwitchQCVM (&sv.qcvm);
+	for (i = 1; i < qcvm->num_edicts && n < FPA_MAX_BOXES; i++)
+	{
+		edict_t		*ed = EDICT_NUM (i);
+		const char	*model;
+		if (ed->free || !ed->v.modelindex || (model = PR_GetString (ed->v.model))[0] != '*')
+			continue;
+		for (j = 0; j < fpa_numboxes && strcmp (model, fpa_box[j].model); j++)
+			;
+		if (j < fpa_numboxes)
+		{
+			float	yaw = DEG2RAD (ed->v.angles[1]), c = cosf (yaw), s = sinf (yaw), mid[3];
+			float	(*out)[4] = &r_framedata.fpabox[n++ * 3];
+			int		k;
+			for (k = 0; k < 3; k++)
+			{
+				mid[k] = (fpa_box[j].mins[k] + fpa_box[j].maxs[k]) * 0.5f;
+				out[1][k] = (fpa_box[j].maxs[k] - fpa_box[j].mins[k]) * 0.5f;
+				out[2][k] = fpa_box[j].color[k];
+			}
+			out[0][0] = ed->v.origin[0] + mid[0] * c - mid[1] * s;
+			out[0][1] = ed->v.origin[1] + mid[0] * s + mid[1] * c;
+			out[0][2] = ed->v.origin[2] + mid[2];
+			out[0][3] = c;
+			out[1][3] = s;
+			if (memcmp (fpa_box[j].stood, out, sizeof (fpa_box[j].stood)))
+			{
+				memcpy (fpa_box[j].stood, out, sizeof (fpa_box[j].stood));
+				fpa_box[j].moved = r_framecount;
+			}
+			out[2][3] = (float) (fpa_box[j].moved & 0xffff);
+		}
+	}
+	PR_SwitchQCVM (NULL);
+	PR_SwitchQCVM (old);
+	r_framedata.fpaboxcount[0] = n;
+}
+
+/*
+=============
 fpa: light probes
 
 Points every FPA_PROBE_SPACING units over the map, each keeping the bounce light
@@ -513,8 +926,57 @@ static void FPA_BuildProbes (void)
 			if (c[k] < 0 || c[k] >= fpa_gridsize[k])
 				break;
 		}
-		if (k == 3 && !fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3])
+		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~FPA_MIXED_ALPHA) == 0)
 			fpa_probelist[fpa_numprobes++] = i;
+	}
+}
+
+/*
+=============
+FPA_FindSeen
+
+Where walls are thin, a surface must not take bounce light from a probe on the
+wall's other side: for every cell, once a map, which of the eight probes round it
+nothing stands between (a bit each). Doors move, so the shaders look at them.
+=============
+*/
+static void FPA_FindSeen (void)
+{
+	int		z;
+	int		door = r_framedata.fpaboxcount[0];
+
+	fpa_seenold = false;
+	if (!fpa_seentexture)
+		glGenTextures (1, &fpa_seentexture);
+	GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_seentexture, -1, "fpa probes seen");
+	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RG8UI, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RG_INTEGER, GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	if (door)
+	{	// as if there were none
+		GLuint	buf;
+		GLbyte	*ofs;
+		r_framedata.fpaboxcount[0] = 0;
+		GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
+	}
+	GL_UseProgram (glprogs.fpa_seen);
+	GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
+	for (z = 0; z < fpa_gridsize[2]; z++)
+	{
+		GL_Uniform1iFunc (0, z);
+		GL_DispatchComputeFunc ((fpa_gridsize[0] + 7) / 8, (fpa_gridsize[1] + 7) / 8, 1);
+	}
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+	if (door)
+	{
+		GLuint	buf;
+		GLbyte	*ofs;
+		r_framedata.fpaboxcount[0] = door;
+		GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 	}
 }
 
@@ -536,6 +998,11 @@ void FPA_UpdateProbes (void)
 
 	if (!fpa_probetexture || !fpa_gridsize[0] || !glprogs.fpa_probes || !r_framedata.fpaprobesize[3])
 		return;
+
+	if (fpa_numfine && fpa_seenold)
+		FPA_FindSeen ();
+	if (fpa_seentexture)
+		GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
 
 	if (r_dynamic.value)
 		for (i = 0, l = cl_dlights; i < MAX_DLIGHTS && n < MAX_DLIGHTS; i++, l++)
@@ -760,9 +1227,12 @@ void FPA_BuildLightGrid (void)
 				else
 					cells[i] = cells[i+1] = cells[i+2] = cells[i+3] = 0;
 			}
+	FPA_BuildSnowField (cells);
+	FPA_BuildFine (cells);
 	FPA_PaintSurfaceColors (cells);
 	FPA_BuildOpenness (cells);
-	FPA_BuildSnowField (cells);
+	if (fpa_gridcell == 8)
+		FPA_BuildLeaps (cells);
 	if (!fpa_gridtexture)
 		glGenTextures (1, &fpa_gridtexture);
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
@@ -779,9 +1249,9 @@ void FPA_BuildLightGrid (void)
 	memcpy (fpa_cells, cells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
 	FPA_BuildProbes ();
 	FPA_KeepLevel ();
-	(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d fixed lights\n",
+	(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d of them partly filled, %d fixed lights\n",
 		requested[0], requested[1], requested[2], clamped ? "clamped to" : "built",
-		fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfixed);
+		fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfine, fpa_numfixed);
 }
 
 /*
@@ -1218,7 +1688,7 @@ void FPA_SetFrameLightGrid (void)
 	r_framedata.fpagridsize[0] = fpa_gridsize[0];
 	r_framedata.fpagridsize[1] = fpa_gridsize[1];
 	r_framedata.fpagridsize[2] = fpa_gridsize[2];
-	r_framedata.fpagridsize[3] = fpa_gridtexture && fpa_gridsize[0] && fpa_light_trace.value ? 1 : 0;
+	r_framedata.fpagridsize[3] = fpa_gridtexture && fpa_gridsize[0] && fpa_light_trace.value ? (fpa_numfine ? 2 : 1) : 0;
 	r_framedata.fpaprobe[0] = fpa_probeorigin[0];
 	r_framedata.fpaprobe[1] = fpa_probeorigin[1];
 	r_framedata.fpaprobe[2] = fpa_probeorigin[2];
@@ -1232,6 +1702,12 @@ void FPA_SetFrameLightGrid (void)
 	if (fpa_gridtexture)
 	{
 		FPA_UpdateGridEntities ();
+		FPA_SetBoxes ();
+		FPA_RememberLight ();
+		if (fpa_finetexture)
+			GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+		if (fpa_leadtexture)
+			GL_BindNative (GL_TEXTURE14, GL_TEXTURE_2D, fpa_leadtexture);
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	}
 	FPA_BuildSunStrips ();
@@ -1322,7 +1798,7 @@ void R_PushDlights (void)
 		out->color[0] = l->color[0] * scale;
 		out->color[1] = l->color[1] * scale;
 		out->color[2] = l->color[2] * scale;
-		out->minlight = 0.f;
+		out->minlight = (i + 1) * 0.001f;	// its number, for the world shader's remembered light; too small to see
 	}
 
 	// fpa: the lights standing in the level (wall torches)
@@ -2375,6 +2851,112 @@ void FPA_DrawSkyPicture (void)
 	GL_DispatchComputeFunc ((pw + 7) / 8, (ph + 7) / 8, 1);
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_skypicture);
+	GL_EndGroup ();
+}
+
+/*
+=============
+FPA_DrawHaze
+
+Light seen in the air: the dust and smoke under a roof lit by the sun through
+windows, doors and cracks and by the fire, and the glow round bright openings seen
+from the dark (DESIGN.md "How our light should look"). Worked out at an eighth of
+the picture's size each way from its depth, by the same rays as the surfaces'
+light, smoothed, and laid over the picture. Only on maps with thin walls.
+=============
+*/
+// whether the map has thin walls, windows or doors for the light to be traced through
+qboolean FPA_ThinWalls (void)
+{
+	return fpa_numfine > 0;
+}
+
+qboolean FPA_HazeOn (void)
+{
+	return fpa_numfine && fpa_seentexture && fpa_light_trace.value && framebufs.scene.samples <= 1
+		&& (fpa_haze.value > 0.f || fpa_glow.value > 0.f);
+}
+
+void FPA_DrawHaze (void)
+{
+	static GLuint	tex[4], fbo;
+	static int		tw, th;
+	qboolean		scene = GL_NeedsSceneEffects ();
+	GLuint			color = scene ? framebufs.scene.color_tex : framebufs.composite.color_tex;
+	GLuint			depth = scene ? framebufs.scene.depth_stencil_tex : framebufs.composite.depth_stencil_tex;
+	float			tx = tanf (DEG2RAD (r_fovx) * 0.5f), ty = tanf (DEG2RAD (r_fovy) * 0.5f), v[12];
+	int				i, x, y, w, h, pw, ph;
+
+	if (!FPA_HazeOn () || fpa_seenold)
+		return;
+	FPA_SkyViewport (&x, &y, &w, &h);
+	pw = (w + 7) / 8;
+	ph = (h + 7) / 8;
+	GL_BeginGroup ("fpa haze");
+	if (pw != tw || ph != th)
+	{
+		for (i = 0; i < 4; i++)
+		{
+			if (tex[i])
+				GL_DeleteNativeTexture (tex[i]);
+			glGenTextures (1, &tex[i]);
+			GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, tex[i]);
+			GL_ObjectLabelFunc (GL_TEXTURE, tex[i], -1, "fpa haze");
+			GL_TexStorage2DFunc (GL_TEXTURE_2D, 1, GL_RGBA16F, pw, ph);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+		tw = pw;
+		th = ph;
+	}
+	GL_MemoryBarrierFunc (GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
+	for (i = 0; i < 3; i++)
+	{
+		v[i] = vpn[i];
+		v[4 + i] = vright[i] * tx;
+		v[8 + i] = vup[i] * ty;
+	}
+	v[3] = r_matproj[2];		// depth = [2] + [14] / how far ahead
+	v[7] = v[11] = 0.f;
+	GL_UseProgram (glprogs.fpa_haze);
+	GL_Uniform4fFunc (0, (float) pw, (float) ph, (float) x, (float) y);
+	GL_Uniform4fvFunc (1, 3, v);
+	GL_Uniform4fFunc (4, r_matproj[14], gl_clipcontrol_able ? 1.f : 0.f, fpa_haze.value * 0.0035f, fpa_glow.value * 0.7f);
+	GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, depth);
+	GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D, color);
+	GL_BindImageTextureFunc (4, tex[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+	GL_BindImageTextureFunc (5, tex[1], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+	GL_DispatchComputeFunc ((pw + 7) / 8, (ph + 7) / 8, 1);
+	for (i = 0; i < 2; i++)
+	{
+		GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+		GL_UseProgram (glprogs.fpa_hazeblur[i]);
+		GL_Uniform4fFunc (0, (float) pw, (float) ph, (float) x, (float) y);
+		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, tex[i * 2]);
+		GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D, tex[i * 2 + 1]);
+		GL_BindImageTextureFunc (4, tex[2 - i * 2], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+		GL_BindImageTextureFunc (5, tex[3 - i * 2], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+		GL_DispatchComputeFunc ((pw + 7) / 8, (ph + 7) / 8, 1);
+	}
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+
+	// over the picture, through a framebuffer without its depth, which is read here
+	if (!fbo)
+		GL_GenFramebuffersFunc (1, &fbo);
+	GL_BindFramebufferFunc (GL_FRAMEBUFFER, fbo);
+	GL_FramebufferTexture2DFunc (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+	GL_UseProgram (glprogs.fpa_hazedraw);
+	GL_SetState (GLS_BLEND_ALPHA | GLS_NO_ZTEST | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Uniform4fFunc (0, (float) pw, (float) ph, (float) x, (float) y);
+	GL_Uniform4fFunc (1, r_matproj[2], r_matproj[14], gl_clipcontrol_able ? 1.f : 0.f, 0.f);
+	GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, tex[0]);
+	GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D, tex[1]);
+	GL_BindNative (GL_TEXTURE2, GL_TEXTURE_2D, depth);
+	glDrawArrays (GL_TRIANGLES, 0, 3);
+	GL_BindFramebufferFunc (GL_FRAMEBUFFER, scene ? framebufs.scene.fbo : framebufs.composite.fbo);
 	GL_EndGroup ();
 }
 

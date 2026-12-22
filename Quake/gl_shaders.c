@@ -344,7 +344,10 @@ void GL_CreateShaders (void)
 	for (oit = 0; oit < 2; oit++)
 		for (dither = 0; dither < 3; dither++)
 			for (mode = 0; mode < 3; mode++)
-				glprogs.world[oit][dither][mode] = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world|OIT %d; DITHER %d; MODE %d", oit, dither, mode);
+			{
+				glprogs.world[oit][dither][mode] = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world|OIT %d; DITHER %d; MODE %d; FPA_THIN 0", oit, dither, mode);
+				glprogs.fpa_thinworld[oit][dither][mode] = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world thin walls|OIT %d; DITHER %d; MODE %d; FPA_THIN 1", oit, dither, mode); // fpa
+			}
 
 	for (dither = 0; dither < 2; dither++)
 	{
@@ -375,9 +378,15 @@ void GL_CreateShaders (void)
 	glprogs.gather_indirect = GL_CreateComputeProgram (gather_indirect_compute_shader, "indirect draw gather");
 	glprogs.cull_mark = GL_CreateComputeProgram (cull_mark_compute_shader, "cull/mark");
 	glprogs.cluster_lights = GL_CreateComputeProgram (cluster_lights_compute_shader, "light cluster");
+	glprogs.fpa_depth = GL_CreateProgram (world_vertex_shader, fpa_depth_fragment_shader, "fpa world depth|OIT 0; DITHER 0; MODE 0"); // fpa
+	glprogs.fpa_haze = GL_CreateComputeProgram (fpa_haze_compute_shader, "fpa haze"); // fpa
+	glprogs.fpa_hazeblur[0] = GL_CreateComputeProgram (fpa_hazeblur_compute_shader, "fpa haze blur|PASS 0"); // fpa
+	glprogs.fpa_hazeblur[1] = GL_CreateComputeProgram (fpa_hazeblur_compute_shader, "fpa haze blur|PASS 1"); // fpa
+	glprogs.fpa_hazedraw = GL_CreateProgram (postprocess_vertex_shader, fpa_hazedraw_fragment_shader, "fpa haze draw"); // fpa
+	glprogs.fpa_seen = GL_CreateComputeProgram (fpa_seen_compute_shader, "fpa probes seen"); // fpa
 	glprogs.fpa_probes = GL_CreateComputeProgram (fpa_probes_compute_shader, "fpa light probes"); // fpa
-	glprogs.fpa_keep = GL_CreateComputeProgram (fpa_keep_compute_shader, "fpa kept light"); // fpa
-	glprogs.fpa_keepbounce = GL_CreateComputeProgram (fpa_keepbounce_compute_shader, "fpa kept bounce"); // fpa
+	glprogs.fpa_keep = GL_CreateComputeProgram (fpa_keep_compute_shader, "fpa kept light|FPA_THIN 0"); // fpa
+	glprogs.fpa_keepbounce = GL_CreateComputeProgram (fpa_keepbounce_compute_shader, "fpa kept bounce|FPA_THIN 0"); // fpa
 	glprogs.fpa_weather = GL_CreateProgram (fpa_weather_vertex_shader, fpa_weather_fragment_shader, "fpa weather"); // fpa
 	glprogs.fpa_snow = GL_CreateProgram (fpa_snow_vertex_shader, fpa_snow_fragment_shader, "fpa snow"); // fpa
 	glprogs.fpa_sky = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sky"); // fpa

@@ -355,21 +355,21 @@ static GLuint R_ChooseBModelProgram (qboolean oit, qboolean alphatest)
 	{
 	case SOFTEMU_BANDED:
 		if (r_softemu_lightmap_banding.value != 0.f)
-			return glprogs.world[oit][2][alphatest];
+			return (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][2][alphatest];
 		else
-			return glprogs.world[oit][1][alphatest];
+			return (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][1][alphatest];
 
 	case SOFTEMU_COARSE:
 		if (r_softemu_lightmap_banding.value > 0.f)
-			return glprogs.world[oit][2][alphatest];
+			return (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][2][alphatest];
 		else
-			return glprogs.world[oit][1][alphatest];
+			return (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][1][alphatest];
 
 	default:
 		if (r_softemu_lightmap_banding.value > 0.f)
-			return glprogs.world[oit][2][alphatest];
+			return (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][2][alphatest];
 		else
-			return glprogs.world[oit][0][alphatest];
+			return (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][0][alphatest];
 	}
 }
 
@@ -380,6 +380,7 @@ typedef enum {
 	BP_SKYCUBEMAP,
 	BP_SKYSTENCIL,
 	BP_SHOWTRIS,
+	BP_DEPTH,		// fpa: the solid world's depth alone, so light is worked out only for what is seen
 } brushpass_t;
 
 /*
@@ -416,6 +417,11 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
 		texend = TEXTYPE_CUTOUT;
 		program = R_ChooseBModelProgram (oit, false);
 		break;
+	case BP_DEPTH:
+		texbegin = 0;
+		texend = TEXTYPE_CUTOUT;
+		program = glprogs.fpa_depth;
+		break;
 	case BP_ALPHATEST:
 		texbegin = TEXTYPE_CUTOUT;
 		texend = TEXTYPE_CUTOUT + 1;
@@ -439,7 +445,7 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
 	case BP_SHOWTRIS:
 		texbegin = 0;
 		texend = TEXTYPE_COUNT;
-		program = glprogs.world[0][0][0];
+		program = (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[0][0][0];
 		break;
 	}
 
@@ -554,7 +560,7 @@ void R_DrawBrushModels_Water (entity_t **ents, int count, qboolean translucent)
 
 	oit = translucent && R_GetEffectiveAlphaMode () == ALPHAMODE_OIT;
 	if (cl.worldmodel->haslitwater && r_litwater.value)
-		program = glprogs.world[oit][q_max(0, (int)softemu - 1)][WORLDSHADER_WATER];
+		program = (FPA_ThinWalls () ? glprogs.fpa_thinworld : glprogs.world)[oit][q_max(0, (int)softemu - 1)][WORLDSHADER_WATER];
 	else
 		program = glprogs.water[oit][softemu == SOFTEMU_COARSE];
 
@@ -665,6 +671,12 @@ void R_DrawBrushModels (entity_t **ents, int count)
 	translucent = (ents[0] != &cl_entities[0]) && !ENTALPHA_OPAQUE (ents[0]->alpha);
 	if (!translucent || R_GetEffectiveAlphaMode () == ALPHAMODE_OIT)
 	{
+		if (!translucent && fpa_light_trace.value)
+		{
+			glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+			R_DrawBrushModels_Real (ents, count, BP_DEPTH, false);
+			glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		}
 		R_DrawBrushModels_Real (ents, count, BP_SOLID, translucent);
 		R_DrawBrushModels_Real (ents, count, BP_ALPHATEST, translucent);
 	}

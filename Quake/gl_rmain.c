@@ -886,7 +886,7 @@ GL_NeedsPostprocess
 */
 qboolean GL_NeedsPostprocess (void)
 {
-	return vid_gamma.value != 1.f || vid_contrast.value != 1.f || softemu || R_GetEffectiveAlphaMode () == ALPHAMODE_OIT;
+	return vid_gamma.value != 1.f || vid_contrast.value != 1.f || softemu || R_GetEffectiveAlphaMode () == ALPHAMODE_OIT || FPA_HazeOn ();
 }
 
 /*
@@ -1944,6 +1944,8 @@ void R_RenderScene (void)
 	R_DrawParticles (true);
 
 	R_EndTranslucency ();
+
+	FPA_DrawHaze (); // fpa: light in dusty air, bright openings glowing
 
 	FPA_DrawWeather (); // fpa: rain and snow
 
