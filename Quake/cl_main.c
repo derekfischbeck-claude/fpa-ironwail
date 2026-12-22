@@ -504,6 +504,24 @@ static void CL_RocketTrail (entity_t *ent, int type)
 	CL_ResetTrail (ent);
 }
 
+// fpa: smooth noise from -1 to 1, a new random value every whole t; each seed
+// its own, never repeating as a sum of sines does
+static float CL_FlameNoise (double t, unsigned int seed)
+{
+	unsigned int	h, i = (unsigned int) floor (t);
+	float			v[2], f = (float) (t - floor (t));
+	int				k;
+
+	for (k = 0; k < 2; k++)
+	{
+		h = (i + k) * 374761393u + seed * 668265263u;
+		h = (h ^ (h >> 13)) * 1274126177u;
+		v[k] = ((h ^ (h >> 16)) & 0xffff) / 32767.5f - 1.f;
+	}
+	f = f * f * (3.f - 2.f * f);
+	return v[0] + (v[1] - v[0]) * f;
+}
+
 /*
 ===============
 CL_CarriedLight
@@ -523,6 +541,7 @@ static void CL_CarriedLight (void)
 	dlight_t	*dl;
 	float		light = fpa_carried_light.value;
 	vec3_t		forward, right, up;
+	float		bright = 1.f;
 
 	if (light <= 0 || cls.signon != SIGNONS || !cl.viewentity)
 		return;
@@ -536,11 +555,24 @@ static void CL_CarriedLight (void)
 	dl->origin[2] -= 14.0f;
 	dl->radius = (light - 1 + 0.5f) * 128.0f;
 	if (light <= 2)
-		dl->radius *= 0.93f + 0.035f * sin (cl.time * 7.3) + 0.035f * sin (cl.time * 12.9 + 1.7);
+	{
+		// a live flame: quick, uneven licks over a slower wander, and now and
+		// then a gust that makes it duck. Its brightness and its place change,
+		// never its reach (that made the whole pool of light throb); dimmer is
+		// redder. It leans and stretches a few cm, so shadows move with it.
+		float gust = CL_FlameNoise (cl.time * 0.9, 5);
+		bright = 0.96f + 0.04f * CL_FlameNoise (cl.time * 2.3, 1)
+			+ 0.09f * CL_FlameNoise (cl.time * 11.0, 2) + 0.08f * CL_FlameNoise (cl.time * 21.0, 3);
+		if (gust < -0.45f)
+			bright -= 0.3f * (-0.45f - gust) * (1.f + 0.8f * CL_FlameNoise (cl.time * 14.0, 6));
+		VectorMA (dl->origin, 1.2f * CL_FlameNoise (cl.time * 3.1, 7), right, dl->origin);
+		VectorMA (dl->origin, 1.2f * CL_FlameNoise (cl.time * 2.7, 8), forward, dl->origin);
+		dl->origin[2] += 1.5f * CL_FlameNoise (cl.time * 6.0, 9);
+	}
 	dl->die = cl.time + 0.001;
-	dl->color[0] = 0.6f * 320.0f / dl->radius;
-	dl->color[1] = 0.47f * 320.0f / dl->radius;
-	dl->color[2] = 0.3f * 320.0f / dl->radius;
+	dl->color[0] = 0.6f * 320.0f / dl->radius * bright;
+	dl->color[1] = 0.47f * 320.0f / dl->radius * pow (bright, 1.25f);
+	dl->color[2] = 0.3f * 320.0f / dl->radius * pow (bright, 1.6f);
 }
 
 /*
