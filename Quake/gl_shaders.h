@@ -981,7 +981,7 @@ NOISE_FUNCTIONS
 "// cloud on the way is (its optical depth: 1 lets a third of the straight light\n"\
 "// through, 3 a twentieth), and how blurred the sun is by it (altostratus shows\n"\
 "// it as through ground glass, says the WMO)\n"\
-"float FPA_Thick = 0., FPA_Blur = 0.;\n"\
+"float FPA_Thick = 0.;\n"\
 "float FPA_SunAngle = 180.;	// how far the sun is from here, degrees\n"\
 "vec3 FPA_GlowColor = vec3(0.);\n"\
 "// a cloud's color with the sun's light coming through it from behind (tau its\n"\
@@ -1060,7 +1060,6 @@ NOISE_FUNCTIONS
 "			float n = FPA_Fbm(uv * 0.5, px * 0.5);\n"\
 "			a = min(FPACloudsB.z * 1.3, 1.) * (0.85 + 0.15 * n);\n"\
 "			tau = FPACloudsB.z * (1.5 + 5. * FPACloudsB.z) * (0.5 + n);\n"\
-"			FPA_Blur = max(FPA_Blur, smoothstep(0.05, 0.5, FPACloudsB.z));\n"\
 "			dark = 0.4 * FPACloudsB.z;\n"\
 "		}\n"\
 "		if (FPACloudsB.y > 0.01)\n"\
@@ -1229,22 +1228,28 @@ NOISE_FUNCTIONS
 "	FPA_SunAngle = sa;\n"\
 "	FPA_GlowColor = mix(vec3(1., 0.6, 0.28), vec3(0.98, 0.94, 0.82), low) * smoothstep(-0.1, 0., FPASun.z);\n"\
 "\n"\
+"	// the disc, far behind every cloud: they are drawn over it, as over the blue\n"\
+"	// (user, 2026-12-22); blurred as if by ground glass where altostratus veils it\n"\
+"	float rim = sa / 2.3, soft = mix(mix(0.04, 0.5, low), 1.3, smoothstep(0.05, 0.5, FPACloudsB.z));\n"\
+"	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
+"	float ondisc = (1. - smoothstep(2.3 - soft, 2.3 + soft, sa)) * up;\n"\
+"	col = mix(col, min(disc, 1.), ondisc);\n"\
 "	if (h > 0.)\n"\
 "		col = FPA_Clouds(col, d, h, cs);\n"\
-"\n"\
-"	// the disc behind the clouds: far brighter than any cloud, so it still shows\n"\
-"	// whole through one that lets a tenth of its light by, then dims and is gone\n"\
-"	float rim = sa / 2.3, soft = mix(mix(0.04, 0.5, low), 1.3, FPA_Blur);\n"\
-"	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
-"	col = mix(col, disc, (1. - smoothstep(2.3 - soft, 2.3 + soft, sa)) * up * (1. - exp(-8. * exp(-FPA_Thick))));\n"\
+"	// even a white cloud is far dimmer than the sun behind it: thin ones are grayer on\n"\
+"	// the disc; thick ones near it too, easing off around it (no outline through them),\n"\
+"	// and not where the sky hides the sun anyway\n"\
+"	float thick = smoothstep(1.4, 3.5, FPA_Thick);\n"\
+"	float against = mix(ondisc * (1. - exp(-1.5 * FPA_Thick)), exp(-max(sa - 2.5, 0.) / 2.5) * up * smoothstep(0., 0.3, FPASunThrough), thick);\n"\
+"	col *= 1. - 0.22 * against;\n"\
 "\n"\
 "	// its glare is in the eye, so it lies over the clouds too, by how much of the sun\n"\
-"	// gets through them (FPASunThrough): bright and tight round the disc, then warm\n"\
-"	// and wide, spreading along the horizon when the sun is low\n"\
+"	// gets through them (FPASunThrough): bright and tight round the disc, weaker on a\n"\
+"	// cloud in front of it, then warm and wide, along the horizon when the sun is low\n"\
 "	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
 "	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
 "	float glare = 0.6 * exp(-max(sa - 2., 0.) / 1.6) + mix(0.1, 0.4, low) * exp(-sh / mix(3., 7., low));\n"\
-"	col = mix(col, max(col, mix(vec3(1., 0.45, 0.15), vec3(1., 0.93, 0.72), low)), min(glare, 1.) * up * FPASunThrough);\n"\
+"	col = mix(col, max(col, mix(vec3(1., 0.45, 0.15), vec3(1., 0.93, 0.72), low)), min(glare, 1.) * up * FPASunThrough * (1. - against));\n"\
 "	return col + vec3(0.75, 0.8, 1.) * FPASunColor.w * 0.9;\n"\
 "}\n"\
 "#endif\n"\
