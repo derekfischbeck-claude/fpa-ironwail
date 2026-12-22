@@ -96,6 +96,9 @@ typedef struct
 	int			fromframe;			// and the frame it is blending from
 	double		switchtime;			// since a change of animation
 	const char	*weapon;			// a model held in its hand, or NULL
+	int			sign;				// what it shows: fpa-wits.h FPA_SIGN_*, 0 for nothing
+	qboolean	turned;				// its facing has been set
+	qboolean	face;				// it keeps facing you, whichever way it goes
 	entity_t	ent, held;
 } fpathing_t;
 
@@ -261,41 +264,48 @@ floor; the attack's blow lands at its strike frame
 typedef struct fpaanims_s
 {
 	int		idle[2], walk[2], run[2], attack[2];
+	int		signs[7][2];		// by sign: 0 unused, guard, point, call, left, right, beg
 	float	idle_seconds, walk_cycle, run_cycle;
 	int		strike;
 	float	recover;			// seconds from the blow to the end
 	float	run_above;			// map units a second: faster than this, a run
 } fpaanims_t;
 
-static const fpaanims_t fpa_human_anims =
+// one for each way of holding a weapon: one-handed, the two-handed axe, the two-handed spear
+static const fpaanims_t fpa_human_anims[3] =
 {
-	{0, 24}, {24, 16}, {40, 12}, {52, 12},
-	4.f, 1.00f * 28.f, 2.22f * 28.f,
-	6, 0.45f,
-	3.f * 28.f,
+	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {86, 4}},
+		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
+	{{90, 8}, {98, 12}, {110, 12}, {122, 12}, {{0, 0}, {134, 8}, {142, 2}, {144, 4}, {148, 4}, {152, 4}, {156, 4}},
+		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.55f, 3.f * 28.f},
+	{{160, 8}, {168, 12}, {180, 12}, {192, 12}, {{0, 0}, {204, 8}, {212, 2}, {214, 4}, {218, 4}, {222, 4}, {226, 4}},
+		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
 };
+static const float fpa_sign_seconds[7] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f};	// a loop of each
 
 // people differ in height (user, 2026-12-22: "some should be short, but some should be
 // tall"): of 20, one 1.56 m, three 1.67, six 1.78 (the model's own), seven 1.89, three 2.00
 static const byte fpa_human_heights[20] =
 	{14, 15, 15, 15, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18};
 
-enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK};
+enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK, FPA_ANIM_SIGN};
 
 static const struct
 {
 	const char	*race;
 	const char	*models[8];
 	int			skins;
-	const fpaanims_t *anims;
+	const fpaanims_t *anims;	// one for each hold
 	const byte	*heights;		// 20 sizes to pick from, in sixteenths of the model's
-	const char	*weapon;		// in its hand: a model with the family's own frames, each with the
-								// weapon where the hand is (human_anim.py weapon)
+	struct {int hold; const char *model;} weapons[4];	// one in its hand, picked at random: a
+								// model with the family's own frames, each with the weapon where
+								// the hands are (human_anim.py weapon)
 } fpa_looks[] =
 {
 	{"mean-looking mercenary", {"mercenary", "mercenary_cap", "mercenary_hat", "mercenary_hood",
-		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, &fpa_human_anims, fpa_human_heights,
-		"progs/human_longsword.mdl"},
+		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, fpa_human_anims, fpa_human_heights,
+		{{0, "progs/human_longsword.mdl"}, {0, "progs/human_longsword.mdl"}, {1, "progs/human_greataxe.mdl"},
+		{2, "progs/human_longspear.mdl"}}},
 };
 
 static unsigned FPA_Mix (unsigned h)
@@ -316,8 +326,9 @@ static qboolean FPA_SetLook (fpathing_t *t, const char *race)
 			;
 		q_snprintf (t->model, sizeof (t->model), "progs/%s.mdl", fpa_looks[i].models[FPA_Mix (t->id) % n]);
 		t->skin = FPA_Mix (t->id * 2654435761u + 1) % fpa_looks[i].skins;
-		t->anims = fpa_looks[i].anims;
-		t->weapon = fpa_looks[i].weapon;
+		n = FPA_Mix (t->id * 2654435761u + 3) % 4;
+		t->anims = fpa_looks[i].anims + fpa_looks[i].weapons[n].hold;
+		t->weapon = fpa_looks[i].weapons[n].model;
 		t->scale = fpa_looks[i].heights[FPA_Mix (t->id * 2654435761u + 2) % 20];
 		return true;
 	}
@@ -336,6 +347,7 @@ monster <id> <x> <y> 0
 monster <id> <x> <y> 1 <ms> <glyph> <#rrggbb> <name>
 object <id> <x> <y> <glyph> <#rrggbb> <name>
 body <id> <fx> <fy>
+mood <id> <sign> <face>
 gone monster|object <id>
 */
 static void FPA_ThingLine (const char *line)
@@ -382,6 +394,14 @@ static void FPA_ThingLine (const char *line)
 			t->target[1] = fpa_level.h * FPA_SQUARE - fy - 0.5f;
 		}
 	}
+	else if (sscanf (line, "mood %d %d %d", &id, &x, &y) == 3)
+	{
+		if ((t = FPA_Thing (fpa_monsters, id, false)) != NULL)
+		{
+			t->sign = CLAMP (0, x, (int) countof (fpa_sign_seconds) - 1);
+			t->face = y != 0;
+		}
+	}
 	else if (sscanf (line, "windup %d %d", &id, &ms) == 2)
 	{
 		// its blows land ms from now: the attack's wind-up, timed to them
@@ -407,7 +427,7 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 {
 	int			i;
 	fpathing_t	*t;
-	float		d[2], len, step;
+	float		d[2], len, step, want;
 	qmodel_t	*m;
 
 	for (i = 0, t = list; i < FPA_MAX_THINGS; i++, t++)
@@ -438,13 +458,21 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 			// that, then waits), so the feet keep step with the ground it covers
 			// (a taller one's steps are longer)
 			float pace = t->speed / 1.2f, stride = ENTSCALE_DECODE (t->scale);
-			t->phase = fmodf (t->phase + pace * dt / stride / (pace > t->anims->run_above ?
-				t->anims->run_cycle : t->anims->walk_cycle), 1.f);
+			float cycle = pace > t->anims->run_above ? t->anims->run_cycle : t->anims->walk_cycle;
+			// backing off, he steps backward
+			qboolean back = t->face && d[0] * cos (DEG2RAD (t->yaw)) + d[1] * sin (DEG2RAD (t->yaw)) < -0.3f * len;
+			t->phase = fmodf (t->phase + (back ? -1.f : 1.f) * pace * dt / stride / cycle + 1.f, 1.f);
 		}
-		if (len > step && len <= 3 * FPA_SQUARE)
-			t->yaw = RAD2DEG (atan2 (d[1], d[0]));
+		if (len > step && len <= 3 * FPA_SQUARE && !t->face)
+			want = RAD2DEG (atan2 (d[1], d[0]));
 		else
-			t->yaw = RAD2DEG (atan2 (r_refdef.vieworg[1] - t->pos[1], r_refdef.vieworg[0] - t->pos[0]));
+			want = RAD2DEG (atan2 (r_refdef.vieworg[1] - t->pos[1], r_refdef.vieworg[0] - t->pos[0]));
+		// a person turns, quickly; a letter always faces you
+		if (t->anims && t->turned)
+			t->yaw = anglemod (t->yaw + CLAMP (-540.f * dt, AngleDifference (want, t->yaw), 540.f * dt));
+		else
+			t->yaw = want;
+		t->turned = true;
 		m = Mod_ForName (t->model, false);
 		if (!m || cl_numvisedicts >= MAX_VISEDICTS)
 			continue;
@@ -487,7 +515,7 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 	i = (int) (((byte *) e - (byte *) &fpa_monsters[0]) / (ptrdiff_t) sizeof (fpathing_t));
 	if ((byte *) e < (byte *) fpa_monsters || i >= FPA_MAX_THINGS
 		|| (&fpa_monsters[i].ent != e && &fpa_monsters[i].held != e) || !(an = fpa_monsters[i].anims)
-		|| numframes < an->attack[0] + an->attack[1])
+		|| numframes < an->signs[6][0] + an->signs[6][1])
 		return false;
 	t = &fpa_monsters[i];
 
@@ -505,6 +533,11 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 			return FPA_ThingPose (e, numframes, a, b, blend);
 		}
 	}
+	else if (t->sign > 1)
+	{
+		anim = FPA_ANIM_SIGN + t->sign, first = an->signs[t->sign][0], count = an->signs[t->sign][1];
+		f = fmodf ((float) cl.time / fpa_sign_seconds[t->sign], 1.f) * count;
+	}
 	else if (cl.time - t->movetime < 0.3)
 	{
 		qboolean run = t->speed / 1.2f > an->run_above;
@@ -512,6 +545,11 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 		first = run ? an->run[0] : an->walk[0];
 		count = run ? an->run[1] : an->walk[1];
 		f = t->phase * count;
+	}
+	else if (t->sign == 1)
+	{
+		anim = FPA_ANIM_SIGN + 1, first = an->signs[1][0], count = an->signs[1][1];
+		f = fmodf ((float) cl.time / fpa_sign_seconds[1] + (t->id % 7) / 7.f, 1.f) * count;
 	}
 	else
 	{
@@ -825,7 +863,7 @@ static qboolean FPA_Apply (const char *reply)
 			}
 		}
 		else if (!strncmp (line, "monster ", 8) || !strncmp (line, "object ", 7) || !strncmp (line, "body ", 5)
-			|| !strncmp (line, "gone ", 5) || !strncmp (line, "windup ", 7))
+			|| !strncmp (line, "mood ", 5) || !strncmp (line, "gone ", 5) || !strncmp (line, "windup ", 7))
 			FPA_ThingLine (line);
 		else if (!strncmp (line, "prop ", 5))
 			FPA_PropLine (line);
