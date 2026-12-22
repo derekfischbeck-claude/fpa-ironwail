@@ -526,6 +526,7 @@ void R_NewMap (void)
 
 	GL_BuildLightmaps ();
 	FPA_BuildLightGrid (); // fpa
+	FPA_NewSky (); // fpa
 	GL_DeleteBModelBuffers ();
 	GL_BuildBModelVertexBuffer ();
 	GL_BuildBModelMarkBuffers ();

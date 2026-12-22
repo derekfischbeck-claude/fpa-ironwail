@@ -549,10 +549,18 @@ NOISE_FUNCTIONS
 "	return fract((p.x + p.y) * p.z);\n"\
 "}\n"\
 "\n"\
+"// this load's cloud pattern (gl_rlight.c FPA_NewSky), 0-1023 each way: whole\n"\
+"// cells the noise is moved by, so its scale and grain stay the same\n"\
+"vec2 FPA_CloudSeed()\n"\
+"{\n"\
+"	return vec2(floor(FPACloudsC.w / 1024.), mod(FPACloudsC.w, 1024.));\n"\
+"}\n"\
+"\n"\
 "float FPA_Noise(vec2 x)\n"\
 "{\n"\
 "	vec2 i = floor(x), f = fract(x);\n"\
 "	f = f * f * (3. - 2. * f);\n"\
+"	i += FPA_CloudSeed();\n"\
 "	float a = FPA_Hash(vec3(i, 1.)), b = FPA_Hash(vec3(i + vec2(1., 0.), 1.));\n"\
 "	float c = FPA_Hash(vec3(i + vec2(0., 1.), 1.)), d = FPA_Hash(vec3(i + vec2(1., 1.), 1.));\n"\
 "	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"\
@@ -591,7 +599,7 @@ NOISE_FUNCTIONS
 "float FPA_Cells(vec2 p)\n"\
 "{\n"\
 "	p += vec2(FPA_Noise(p * 0.7), FPA_Noise(p * 0.7 + 5.2)) * 0.8 - 0.4;\n"\
-"	vec2 i = floor(p), f = fract(p);\n"\
+"	vec2 i = floor(p) + FPA_CloudSeed(), f = fract(p);\n"\
 "	float d = 8.;\n"\
 "	for (int y = -1; y <= 1; y++)\n"\
 "		for (int x = -1; x <= 1; x++)\n"\
@@ -843,7 +851,7 @@ NOISE_FUNCTIONS
 "		bool lit = q.x > edge;\n"\
 "		vec2 g = floor(q * 6.) / 6.;\n"\
 "		float night = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
-"		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)) : col + vec3(0.015, 0.02, 0.03) * night;\n"\
+"		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7. - FPA_CloudSeed())) : col + vec3(0.015, 0.02, 0.03) * night;\n"\
 "		col = mix(col, face, 1. - cover * 0.5);\n"\
 "	}\n"\
 "\n"\
@@ -2751,7 +2759,7 @@ FPA_SKY_FUNCS
 "		return col;\n"
 "	float top = FPA_CU_BASE + 700. + 2300. * cover;\n"
 "	float t0 = FPA_CU_BASE / d.z, t1 = min(top / d.z, 40000.);\n"
-"	vec3 o = vec3(FPACloudPos.xy / 28., 0.);	// the wind's drift, units to meters\n"
+"	vec3 o = vec3(FPACloudPos.xy / 28. + FPA_CloudSeed() * 97., 0.);	// the wind's drift, units to meters, and this load's place in the pattern\n"
 "	vec4 sun = FPA_CloudSun(0.015);\n"
 "	vec3 sunc = sun.rgb * sun.a * 5. * (1. - 0.4 * FPAWeather.w);\n"
 "	vec3 amb = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.6);\n"

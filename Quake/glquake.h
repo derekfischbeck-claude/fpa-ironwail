@@ -451,7 +451,7 @@ typedef struct gpuframedata_s {
 	float	fpacloudpos[4];		// fpa: how far the low clouds have drifted (x, y, units), and the high ones (z, w)
 	float	fpacloudsa[4];		// fpa: how much sky each kind of cloud covers (0-1): cumulus, stratocumulus, stratus, nimbostratus
 	float	fpacloudsb[4];		// fpa: cumulonimbus, altocumulus, altostratus, cirrus
-	float	fpacloudsc[4];		// fpa: cirrostratus, cirrocumulus, -, -
+	float	fpacloudsc[4];		// fpa: cirrostratus, cirrocumulus, the stars' turn, this load's cloud pattern (FPA_NewSky)
 	float	fpaskyview[4];		// fpa: the view's corner in its framebuffer (x, y), -, the sky picture's pixel in screen pixels (w)
 	int		fpakeep[4];			// fpa: kept light (gl_rlight.c FPA_KeepFrame): a chunk's texels a side (0 off), tiles across the atlas, the carried light's first tile, its reach in squares (-1 not kept)
 	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)
@@ -469,6 +469,7 @@ void FPA_BuildLightGrid (void);
 void FPA_SetFrameLightGrid (void);
 void FPA_SkyInit (void);			// fpa: gl_fpasky.c
 void FPA_SetupSky (void);
+void FPA_NewSky (void);
 void FPA_DrawWeather (void);
 void FPA_DrawSnow (void);
 void FPA_DrawSkyPicture (void);

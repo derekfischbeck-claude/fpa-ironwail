@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "fpa.h"
+#include <time.h>
 
 extern cvar_t r_flatlightstyles; //johnfitz
 extern cvar_t r_lerplightstyles;
@@ -1553,6 +1554,7 @@ static double	fpa_turnnow;		// game turns, with fractions
 static float	fpa_weathermix[FPA_WEATHER_KINDS] = {1, 0, 0, 0, 0, 0};
 static float	fpa_strengthnow = 0.5f;	// how strong the weather is (0-1), changing as the kind does
 static float	fpa_cloudpos[4];	// how far the low clouds have drifted, units (x, y), and the high ones (z, w)
+static float	fpa_cloudseed;		// this load's cloud pattern, 0 to 2^20 - 1
 static double	fpa_turnease;		// a correction to the clock still to ease in, game turns
 static float	fpa_flash, fpa_flashtime;	// the lightning flash now (0-1), and when the next starts
 
@@ -1637,6 +1639,20 @@ static void FPA_Mix (const float *a, const float *b, float t, float *out)
 	int i;
 	for (i = 0; i < 3; i++)
 		out[i] = a[i] + (b[i] - a[i]) * t;
+}
+
+/*
+=============
+FPA_NewSky
+
+A new cloud pattern for each load: the same weather, its clouds elsewhere. The
+clock's second picks it (rand() starts the same every launch). fpa_holdsky 1,
+set before the load, keeps one pattern for tests
+=============
+*/
+void FPA_NewSky (void)
+{
+	fpa_cloudseed = Cvar_VariableValue ("fpa_holdsky") ? 0.f : (float) (((unsigned) time (NULL) * 2654435761u) >> 12);
 }
 
 void FPA_SetupSky (void)
@@ -1899,6 +1915,7 @@ void FPA_SetupSky (void)
 	}
 	for (i = 0; i < 4; i++)
 		r_framedata.fpacloudpos[i] = fpa_cloudpos[i];
+	r_framedata.fpacloudsc[3] = fpa_cloudseed;
 
 	// fog, and the haze of heavy rain and snow: Quake's fog, a tenth of the way
 	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20
