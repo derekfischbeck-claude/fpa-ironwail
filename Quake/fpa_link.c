@@ -95,6 +95,7 @@ typedef struct
 	int			anim, frame;		// what it last showed: which animation, nearest frame
 	int			fromframe;			// and the frame it is blending from
 	double		switchtime;			// since a change of animation
+	float		blendtime;			// and how long that blend takes
 	const char	*weapon;			// a model held in its hand, or NULL
 	int			sign;				// what it shows: fpa-wits.h FPA_SIGN_*, 0 for nothing
 	double		signtime;			// since when
@@ -284,8 +285,9 @@ floor; the attack's blow lands at its strike frame
 typedef struct fpaanims_s
 {
 	int		idle[2], walk[2], run[2], attack[2];
-	int		signs[9][2];		// by sign: 0 unused, guard, point, call, left, right, beg,
-								// sheathe (once), away (standing; moving, the two below)
+	int		signs[17][2];		// by sign: 0 unused, guard, point, call, left, right, beg,
+								// sheathe (once), away (standing; moving, the two below), beckon, and
+								// the peaceful ones: wave, eat, drink, scratch head, belly, offer, haggle
 	int		away_walk[2], away_run[2];
 	float	idle_seconds, walk_cycle, run_cycle;
 	int		strike;
@@ -295,16 +297,18 @@ typedef struct fpaanims_s
 
 // one for each way of holding a weapon: one-handed, the two-handed axe, the two-handed spear;
 // with the weapon put away all are the same
+#define FPA_PEACE_SIGNS	{290, 8}, {298, 12}, {310, 12}, {322, 8}, {330, 8}, {338, 8}, {346, 8}
 static const fpaanims_t fpa_human_anims[3] =
 {
-	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {262, 4}, {218, 8}, {234, 4}}, {238, 12}, {250, 12},
+	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {262, 4}, {218, 8}, {234, 4}, {266, 8}, FPA_PEACE_SIGNS}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
-	{{86, 8}, {94, 12}, {106, 12}, {118, 12}, {{0, 0}, {130, 8}, {138, 2}, {140, 4}, {144, 4}, {148, 4}, {262, 4}, {226, 8}, {234, 4}}, {238, 12}, {250, 12},
+	{{86, 8}, {94, 12}, {106, 12}, {118, 12}, {{0, 0}, {130, 8}, {138, 2}, {140, 4}, {144, 4}, {148, 4}, {262, 4}, {226, 8}, {234, 4}, {274, 8}, FPA_PEACE_SIGNS}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.55f, 3.f * 28.f},
-	{{152, 8}, {160, 12}, {172, 12}, {184, 12}, {{0, 0}, {196, 8}, {204, 2}, {206, 4}, {210, 4}, {214, 4}, {262, 4}, {226, 8}, {234, 4}}, {238, 12}, {250, 12},
+	{{152, 8}, {160, 12}, {172, 12}, {184, 12}, {{0, 0}, {196, 8}, {204, 2}, {206, 4}, {210, 4}, {214, 4}, {262, 4}, {226, 8}, {234, 4}, {282, 8}, FPA_PEACE_SIGNS}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
 };
-static const float fpa_sign_seconds[9] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f, 1.f, 4.f};	// a loop of each
+static const float fpa_sign_seconds[17] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f, 1.f, 4.f, 0.8f,
+	0.8f, 3.5f, 3.5f, 0.45f, 0.5f, 1.8f, 1.2f};	// a loop of each
 
 // people differ in height (user, 2026-12-22: "some should be short, but some should be
 // tall"): of 20, one 1.56 m, three 1.67, six 1.78 (the model's own), seven 1.89, three 2.00
@@ -312,7 +316,7 @@ static const byte fpa_human_heights[20] =
 	{14, 15, 15, 15, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18};
 
 enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK, FPA_ANIM_AWAY_WALK, FPA_ANIM_AWAY_RUN, FPA_ANIM_SIGN};
-enum {FPA_SIGN_SHEATHE = 7, FPA_SIGN_AWAY = 8};	// fpa-wits.h
+enum {FPA_SIGN_SHEATHE = 7, FPA_SIGN_AWAY = 8, FPA_SIGN_WAVE = 10};	// fpa-wits.h
 
 static const struct
 {
@@ -542,7 +546,7 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 	i = (int) (((byte *) e - (byte *) &fpa_monsters[0]) / (ptrdiff_t) sizeof (fpathing_t));
 	if ((byte *) e < (byte *) fpa_monsters || i >= FPA_MAX_THINGS
 		|| (&fpa_monsters[i].ent != e && &fpa_monsters[i].held != e) || !(an = fpa_monsters[i].anims)
-		|| numframes < an->signs[6][0] + an->signs[6][1])
+		|| numframes < an->signs[16][0] + an->signs[16][1])
 		return false;
 	t = &fpa_monsters[i];
 
@@ -600,16 +604,18 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 	*blend = f - f0;
 	if (anim != t->anim)
 	{
+		// an unhurried gesture is taken up and dropped slower
+		t->blendtime = anim >= FPA_ANIM_SIGN + FPA_SIGN_WAVE || t->anim >= FPA_ANIM_SIGN + FPA_SIGN_WAVE ? 0.35f : 0.15f;
 		t->fromframe = t->frame;
 		t->switchtime = cl.time;
 		t->anim = anim;
 	}
 	t->frame = *blend < 0.5f ? *a : *b;
-	if (cl.time - t->switchtime < 0.15)
+	if (cl.time - t->switchtime < t->blendtime)
 	{
 		*a = t->fromframe;
 		*b = t->frame;
-		*blend = (float) (cl.time - t->switchtime) / 0.15f;
+		*blend = (float) (cl.time - t->switchtime) / t->blendtime;
 	}
 	return true;
 }
