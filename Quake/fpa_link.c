@@ -99,6 +99,9 @@ typedef struct
 	const char	*weapon;			// a model held in its hand, or NULL
 	int			sign;				// what it shows: fpa-wits.h FPA_SIGN_*, 0 for nothing
 	double		signtime;			// since when
+	qboolean	stowed;				// its weapon is put away
+	double		stowtime;			// since when, or since it was drawn again
+	qboolean	shown;				// its first sign has come
 	qboolean	turned;				// its facing has been set
 	qboolean	face;				// it keeps facing you, whichever way it goes
 	entity_t	ent, held;
@@ -307,6 +310,10 @@ static const fpaanims_t fpa_human_anims[3] =
 	{{152, 8}, {160, 12}, {172, 12}, {184, 12}, {{0, 0}, {196, 8}, {204, 2}, {206, 4}, {210, 4}, {214, 4}, {262, 4}, {226, 8}, {234, 4}, {282, 8}, FPA_PEACE_SIGNS}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
 };
+// made with the left hand, the weapon still in the right (user, 2026-12-22): wave, eat, drink,
+// scratch head, belly; and the head with the weapon's butt, rarely and only a small one (a dagger),
+// which nobody carries yet
+static const int fpa_easy_signs[6][2] = {{354, 8}, {362, 12}, {374, 12}, {386, 8}, {394, 8}, {402, 8}};
 static const float fpa_sign_seconds[17] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f, 1.f, 4.f, 0.8f,
 	0.8f, 3.5f, 3.5f, 0.45f, 0.5f, 1.8f, 1.2f};	// a loop of each
 
@@ -315,8 +322,10 @@ static const float fpa_sign_seconds[17] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.4
 static const byte fpa_human_heights[20] =
 	{14, 15, 15, 15, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18};
 
-enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK, FPA_ANIM_AWAY_WALK, FPA_ANIM_AWAY_RUN, FPA_ANIM_SIGN};
-enum {FPA_SIGN_SHEATHE = 7, FPA_SIGN_AWAY = 8, FPA_SIGN_WAVE = 10};	// fpa-wits.h
+enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK, FPA_ANIM_AWAY_WALK, FPA_ANIM_AWAY_RUN, FPA_ANIM_SIGN,
+	FPA_ANIM_EASY = FPA_ANIM_SIGN + 17};
+enum {FPA_SIGN_BEG = 6, FPA_SIGN_SHEATHE, FPA_SIGN_AWAY, FPA_SIGN_BECKON, FPA_SIGN_WAVE,
+	FPA_SIGN_OFFER = 15};	// fpa-wits.h
 
 static const struct
 {
@@ -373,7 +382,7 @@ static void FPA_SetLetter (fpathing_t *t, char glyph, const char *hex, int units
 /*
 monster <id> <x> <y> 0
 monster <id> <x> <y> 1 <ms> <glyph> <#rrggbb> <name>
-object <id> <x> <y> <glyph> <#rrggbb> <name>
+object <id> <x> <y> <glyph> <#rrggbb> <name>	(money a person dropped is named "purse")
 body <id> <fx> <fy>
 mood <id> <sign> <face>
 gone monster|object <id>
@@ -403,7 +412,7 @@ static void FPA_ThingLine (const char *line)
 			t->speed = FPA_SQUARE * 1200.f / q_max (ms, 50);
 		}
 	}
-	else if (sscanf (line, "object %d %d %d %c %15s", &id, &x, &y, &glyph, hex) == 5)
+	else if (sscanf (line, "object %d %d %d %c %15s %n", &id, &x, &y, &glyph, hex, &n) >= 5)
 	{
 		t = FPA_Thing (fpa_objects, id, true);
 		if (!t)
@@ -411,6 +420,8 @@ static void FPA_ThingLine (const char *line)
 		t->seen = true;
 		FPA_SquareCentre (x, y, t->target);
 		FPA_SetLetter (t, glyph, hex, FPA_OBJECT_SIZE);
+		if (n && !strcmp (line + n, "purse"))
+			q_strlcpy (t->model, "progs/purse.mdl", sizeof (t->model));
 		t->speed = FPA_SQUARE * 4.f;
 	}
 	else if (sscanf (line, "body %d %d %d", &id, &fx, &fy) == 3)
@@ -431,6 +442,18 @@ static void FPA_ThingLine (const char *line)
 				t->signtime = cl.time;
 			t->sign = x;
 			t->face = y != 0;
+			// giving up and bargaining take both hands: the weapon is put away first, and
+			// drawn again after; the other peaceful signs leave it where it is
+			if (x == FPA_SIGN_BEG || x == FPA_SIGN_SHEATHE || x == FPA_SIGN_AWAY || x >= FPA_SIGN_OFFER)
+				y = true;
+			else
+				y = x >= FPA_SIGN_WAVE && t->stowed;
+			if (y != t->stowed)
+			{
+				t->stowed = y;
+				t->stowtime = t->shown ? cl.time : cl.time - 10.0;
+			}
+			t->shown = true;
 		}
 	}
 	else if (sscanf (line, "windup %d %d", &id, &ms) == 2)
@@ -503,6 +526,8 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 			t->yaw = anglemod (t->yaw + CLAMP (-540.f * dt, AngleDifference (want, t->yaw), 540.f * dt));
 		else
 			t->yaw = want;
+		if (list == fpa_objects)
+			t->yaw = (t->id * 137) % 360;	// a thing on the floor lies as it fell
 		t->turned = true;
 		m = Mod_ForName (t->model, false);
 		if (!m || cl_numvisedicts >= MAX_VISEDICTS)
@@ -546,7 +571,7 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 	i = (int) (((byte *) e - (byte *) &fpa_monsters[0]) / (ptrdiff_t) sizeof (fpathing_t));
 	if ((byte *) e < (byte *) fpa_monsters || i >= FPA_MAX_THINGS
 		|| (&fpa_monsters[i].ent != e && &fpa_monsters[i].held != e) || !(an = fpa_monsters[i].anims)
-		|| numframes < an->signs[16][0] + an->signs[16][1])
+		|| numframes < fpa_easy_signs[5][0] + fpa_easy_signs[5][1])
 		return false;
 	t = &fpa_monsters[i];
 
@@ -564,15 +589,25 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 			return FPA_ThingPose (e, numframes, a, b, blend);
 		}
 	}
-	else if (t->sign == FPA_SIGN_SHEATHE)
+	else if (t->weapon && cl.time - t->stowtime < (t->stowed ? 1.0 : 0.5))
 	{
-		anim = FPA_ANIM_SIGN + t->sign, first = an->signs[t->sign][0], count = an->signs[t->sign][1], loop = false;
-		f = q_min ((float) (cl.time - t->signtime) / fpa_sign_seconds[t->sign], 1.f) * (count - 1);
+		// put away in a second, or drawn in half of one, the same backward
+		float el = (float) (cl.time - t->stowtime);
+		anim = FPA_ANIM_SIGN + FPA_SIGN_SHEATHE, first = an->signs[FPA_SIGN_SHEATHE][0], count = an->signs[FPA_SIGN_SHEATHE][1], loop = false;
+		f = (t->stowed ? el : 1.f - el / 0.5f) * (count - 1);
+	}
+	else if (t->sign >= FPA_SIGN_WAVE && t->sign < FPA_SIGN_OFFER && t->weapon && !t->stowed)
+	{
+		int which = t->sign - FPA_SIGN_WAVE;
+		anim = FPA_ANIM_EASY + which, first = fpa_easy_signs[which][0], count = fpa_easy_signs[which][1];
+		f = fmodf ((float) (cl.time - t->signtime) / fpa_sign_seconds[t->sign], 1.f) * count;
 	}
 	else if (t->sign > 1 && !(t->sign == FPA_SIGN_AWAY && cl.time - t->movetime < 0.3))
 	{
-		anim = FPA_ANIM_SIGN + t->sign, first = an->signs[t->sign][0], count = an->signs[t->sign][1];
-		f = fmodf ((float) cl.time / fpa_sign_seconds[t->sign], 1.f) * count;
+		// put away already, he stands with open hands till the next sign
+		int sign = t->sign == FPA_SIGN_SHEATHE ? FPA_SIGN_AWAY : t->sign;
+		anim = FPA_ANIM_SIGN + sign, first = an->signs[sign][0], count = an->signs[sign][1];
+		f = fmodf ((float) cl.time / fpa_sign_seconds[sign], 1.f) * count;
 	}
 	else if (cl.time - t->movetime < 0.3)
 	{
