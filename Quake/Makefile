@@ -219,6 +219,7 @@ GLOBJS = \
 	gl_rmisc.o \
 	r_part.o \
 	r_world.o \
+	fpa_ground.o \
 	fpa_level.o \
 	fpa_link.o \
 	gl_screen.o \

@@ -487,6 +487,7 @@ void FPA_CloudsText (char *out, int size);
 void FPA_DrawWeather (void);
 void FPA_DrawSnow (void);
 void FPA_DrawGrass (void);
+void FPA_GroundLine (const char *line);	// the server's "ground" and "quarter" lines
 void FPA_DrawSkyPicture (void);
 qboolean FPA_SpotsOn (void);
 void FPA_FindSpots (void);

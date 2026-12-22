@@ -165,6 +165,9 @@
     <ClCompile Include="..\..\Quake\r_world.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\fpa_ground.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\fpa_level.c">
       <Filter>Source Files</Filter>
     </ClCompile>
