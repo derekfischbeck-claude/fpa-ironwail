@@ -148,6 +148,7 @@ static int fpa_gridcell = 8;	// units a cell: 8, or 32 in Angband's levels, whos
 #define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
+cvar_t	fpa_standgrass = {"fpa_standgrass", "1", CVAR_NONE};	// standing grass (FPA_DrawGrass; 0 off)
 cvar_t	fpa_light_spots = {"fpa_light_spots", "1", CVAR_NONE};	// light worked out once a spot, not once a pixel (FPA_FindSpots)
 cvar_t	fpa_light_rest = {"fpa_light_rest", "1", CVAR_NONE};	// where walls are thin, bounce light and haze worked out again only where something changed (FPA_FindStirs, FPA_KeepAir)
 cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 off); 2: twice what Quake's light falloff gives (user's choice, DESIGN.md)
@@ -1350,6 +1351,13 @@ static int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and highest x, y stil
 static float	fpa_treadground, fpa_treaddepth;
 static qboolean	fpa_treadsnow;		// the first byte is snow's
 static byte		*fpa_grass;			// each column of the grid: grass underfoot
+static GLuint	fpa_grasstexture, fpa_grasslight;	// that; the light on it (FPA_DrawGrass)
+static float	(*fpa_grasspatch)[2];	// the squares with any
+static int		fpa_numgrasspatches;
+static qboolean	fpa_grassdark;			// its light not worked out yet
+static float	fpa_grassdead, fpa_grassfallen;	// 0-1
+static float	fpa_groundwet;			// 0-1
+#define FPA_GRASS_PATCH	64
 static double	fpa_turnnow;
 extern double	fpa_dayturns;
 extern int		fpa_seasondays;
@@ -1438,9 +1446,27 @@ static void FPA_TreadDoors (void)
 		FPA_TreadWay (ways[i], ways[i][2], ways[i][3], ways[i][4]);
 }
 
+// smooth noise over the ground, 0-1
+static float FPA_GrassNoise (float x, float y, unsigned salt)
+{
+	int		i, ix = (int) floor (x), iy = (int) floor (y);
+	float	c[4], fx = x - ix, fy = y - iy;
+
+	for (i = 0; i < 4; i++)
+	{
+		unsigned h = (unsigned) (ix + (i & 1)) * 0x9E3779B1u ^ (unsigned) (iy + (i >> 1)) * 0x85EBCA77u ^ salt * 0xC2B2AE3Du;
+		h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+		c[i] = (h >> 16) / 65535.f;
+	}
+	fx = fx * fx * (3.f - 2.f * fx);
+	fy = fy * fy * (3.f - 2.f * fy);
+	return (c[0] + (c[1] - c[0]) * fx) * (1.f - fy) + (c[2] + (c[3] - c[2]) * fx) * fy;
+}
+
 // where the ground is grass, by its texture's name
 static void FPA_FindGrass (void)
 {
+	byte		*lies;
 	static const char *const	names[] = {"pasture", "grass", "heath", "meadow"};
 	qmodel_t	*m = cl.worldmodel;
 	int			i, j, k, x, y, lo[2], hi[2];
@@ -1465,7 +1491,173 @@ static void FPA_FindGrass (void)
 		}
 		for (y = lo[1]; y <= hi[1]; y++)
 			for (x = lo[0]; x <= hi[0]; x++)
-				fpa_grass[y * fpa_gridsize[0] + x] = 1;
+			{	// its middle inside the surface's edges
+				float	at[2] = {fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL, fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL};
+				int		left = 0, right = 0;
+				for (k = 0; k < s->numedges; k++)
+				{
+					int		e = m->surfedges[s->firstedge + k];
+					float	*a = m->vertexes[m->edges[abs (e)].v[e < 0]].position, *b = m->vertexes[m->edges[abs (e)].v[e >= 0]].position;
+					float	d = (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+					left += d > 0.01f;
+					right += d < -0.01f;
+				}
+				for (k = 0; k < 9 && !(left && right); k++)
+				{	// none under what lies on it
+					vec3_t	p = {at[0] + (k % 3 - 1) * 3.f, at[1] + (k / 3 - 1) * 3.f, fpa_treadground + 3.4f};
+					if (Mod_PointInLeaf (p, m)->contents == CONTENTS_SOLID)
+						left = right = 1;
+				}
+				if (!left || !right)
+					fpa_grass[y * fpa_gridsize[0] + x] = 255;
+			}
+	}
+
+	// for the standing grass (FPA_DrawGrass)
+	i = q_max (FPA_GRASS_PATCH / FPA_GRID_CELL, 1);
+	free (fpa_grasspatch);
+	fpa_grasspatch = (float (*)[2]) malloc ((fpa_gridsize[0] / i + 1) * (fpa_gridsize[1] / i + 1) * sizeof (*fpa_grasspatch));
+	fpa_numgrasspatches = 0;
+	for (y = 0; y < fpa_gridsize[1]; y += i)
+		for (x = 0; x < fpa_gridsize[0]; x += i)
+		{
+			for (k = 0; k < i * i; k++)
+				if (x + k % i < fpa_gridsize[0] && y + k / i < fpa_gridsize[1] && fpa_grass[(y + k / i) * fpa_gridsize[0] + x + k % i])
+					break;
+			if (k == i * i)
+				continue;
+			fpa_grasspatch[fpa_numgrasspatches][0] = fpa_gridorigin[0] + x * FPA_GRID_CELL;
+			fpa_grasspatch[fpa_numgrasspatches++][1] = fpa_gridorigin[1] + y * FPA_GRID_CELL;
+		}
+	if (!fpa_numgrasspatches)
+		return;
+	// grass there; how tall it grows, how many flowers, how dry
+	lies = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * 4);
+	for (y = 0; y < fpa_gridsize[1]; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+		{
+			byte	*t = lies + (y * fpa_gridsize[0] + x) * 4;
+			float	px = fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL, py = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL;
+			t[0] = fpa_grass[y * fpa_gridsize[0] + x];
+			t[1] = (byte) (255.f * (FPA_GrassNoise (px / 190.f, py / 190.f, 1) * 0.6f + FPA_GrassNoise (px / 60.f, py / 60.f, 2) * 0.4f));
+			t[2] = (byte) (255.f * FPA_GrassNoise (px / 75.f, py / 75.f, 3));
+			t[3] = (byte) (255.f * FPA_GrassNoise (px / 85.f, py / 85.f, 4));
+		}
+	for (i = 0; i < 2; i++)
+	{
+		GLuint *t = i ? &fpa_grasslight : &fpa_grasstexture;
+		if (!*t)
+			glGenTextures (1, t);
+		GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, *t);
+		GL_ObjectLabelFunc (GL_TEXTURE, *t, -1, i ? "fpa light on grass" : "fpa grass");
+		glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+		if (i)
+			glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, fpa_gridsize[0], fpa_gridsize[1], 0, GL_RGBA, GL_FLOAT, NULL);
+		else
+			glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], 0, GL_RGBA, GL_UNSIGNED_BYTE, lies);
+		glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
+	free (lies);
+	fpa_grassdark = true;
+}
+
+// whether boards lie on the ground at a square unit: its worn byte is then for wet footprints
+static qboolean FPA_OnBoards (int x, int y)
+{
+	int i;
+	for (i = -1; i <= 1; i++)		// not in the cracks between them
+	{
+		vec3_t	p = {fpa_gridorigin[0] + (x + 0.5f) * fpa_treadunit, fpa_gridorigin[1] + (y + 0.5f + i * 0.6f) * fpa_treadunit, fpa_treadground + 3.4f};
+		if (Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID)
+			return true;
+	}
+	return false;
+}
+
+// a foot's print at p on boards, going (c, s); less: how much an old one dries
+static void FPA_BoardPrint (const float *p, float c, float s, int less)
+{
+	int		x, y, x0 = (int) ((p[0] - fpa_gridorigin[0]) / fpa_treadunit) - 7, y0 = (int) ((p[1] - fpa_gridorigin[1]) / fpa_treadunit) - 7;
+
+	for (y = q_max (y0, 0); y < q_min (y0 + 15, fpa_treadh); y++)
+		for (x = q_max (x0, 0); x < q_min (x0 + 15, fpa_treadw); x++)
+		{
+			byte	*t = &fpa_tread[(y * fpa_treadw + x) * 2 + 1];
+			float	dx = fpa_gridorigin[0] + (x + 0.5f) * fpa_treadunit - p[0], dy = fpa_gridorigin[1] + (y + 0.5f) * fpa_treadunit - p[1];
+			float	a = dx * c + dy * s, b = dy * c - dx * s;
+			qboolean	in = (a - 1.6f) * (a - 1.6f) / 12.f + b * b / 3.4f < 1.f || (a + 3.6f) * (a + 3.6f) / 3.2f + b * b / 2.4f < 1.f;	// the sole, the heel
+			if ((less ? *t > 0 : in) && FPA_OnBoards (x, y))
+				*t = less ? q_max (*t - less, 0) : 255;
+		}
+	FPA_TreadGrow (fpa_treaddirty, q_max (x0, 0), q_max (y0, 0), q_min (x0 + 15, fpa_treadw), q_min (y0 + 15, fpa_treadh));
+}
+
+// The ways people walk every day (DESIGN.md "Paths are worn, never drawn"): fpa_path entities,
+// their "points" (x y x y ...) joined by a curve, "wide" units of bare earth down the middle.
+// Never quite straight nor even: the earth frays out into thin, short grass
+static void FPA_TreadPaths (void)
+{
+	const char	*data = cl.worldmodel->entities;
+	char		key[128], cls[64], points[1024];
+	float		wide, p[32][2];
+	int			i, k, n, used;
+
+	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
+	{
+		cls[0] = points[0] = 0;
+		wide = 16.f;
+		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
+		{
+			q_strlcpy (key, com_token, sizeof (key));
+			if ((data = COM_Parse (data)) == NULL)
+				break;
+			if (!strcmp (key, "classname"))
+				q_strlcpy (cls, com_token, sizeof (cls));
+			else if (!strcmp (key, "points"))
+				q_strlcpy (points, com_token, sizeof (points));
+			else if (!strcmp (key, "wide"))
+				wide = atof (com_token);
+		}
+		if (strcmp (cls, "fpa_path"))
+			continue;
+		for (n = i = 0; n < 32 && sscanf (points + i, "%f %f%n", &p[n][0], &p[n][1], &used) == 2; n++)
+			i += used;
+		for (i = 0; i + 1 < n; i++)
+		{
+			float	*a = p[q_max (i - 1, 0)], *b = p[i], *c = p[i + 1], *d = p[q_min (i + 2, n - 1)];
+			float	len = sqrt ((c[0] - b[0]) * (c[0] - b[0]) + (c[1] - b[1]) * (c[1] - b[1])), t;
+			for (t = 0.f; t < 1.f; t += 4.f / q_max (len, 4.f))
+			{
+				float	at[2], way[2], l, side, half;
+				for (k = 0; k < 2; k++)
+				{
+					at[k] = 0.5f * (2.f * b[k] + (c[k] - a[k]) * t + (2.f * a[k] - 5.f * b[k] + 4.f * c[k] - d[k]) * t * t + (3.f * b[k] - a[k] - 3.f * c[k] + d[k]) * t * t * t);
+					way[k] = 0.5f * (c[k] - a[k] + 2.f * (2.f * a[k] - 5.f * b[k] + 4.f * c[k] - d[k]) * t + 3.f * (3.f * b[k] - a[k] - 3.f * c[k] + d[k]) * t * t);
+				}
+				l = q_max (sqrt (way[0] * way[0] + way[1] * way[1]), 0.01f);
+				side = (FPA_GrassNoise (at[0] / 37.f, at[1] / 37.f, 5) - 0.5f) * wide * 0.5f;
+				half = wide * (0.35f + 0.4f * FPA_GrassNoise (at[0] / 23.f, at[1] / 23.f, 6));
+				at[0] -= way[1] / l * side;
+				at[1] += way[0] / l * side;
+				// thin grass beside it, then the earth itself
+				FPA_Tread (at, way[0] / l, way[1] / l, 14.f, half + wide * (0.7f + 0.8f * FPA_GrassNoise (at[0] / 31.f, at[1] / 31.f, 7)), 110.f, 255.f, 0.1f, true, 1);
+				FPA_Tread (at, way[0] / l, way[1] / l, 9.f, half + 8.f, 225.f, 255.f, 0.2f, true, 1);
+			}
+		}
+		// nothing worn into boards it comes to at either end
+		for (i = 0; i < n; i += q_max (n - 1, 1))
+		{
+			int		x0 = (int) ((p[i][0] - fpa_gridorigin[0]) / fpa_treadunit), y0 = (int) ((p[i][1] - fpa_gridorigin[1]) / fpa_treadunit), x, y;
+			for (y = q_max (y0 - 48, 0); y < q_min (y0 + 48, fpa_treadh); y++)
+				for (x = q_max (x0 - 48, 0); x < q_min (x0 + 48, fpa_treadw); x++)
+					if (fpa_tread[(y * fpa_treadw + x) * 2 + 1] && FPA_OnBoards (x, y))
+						fpa_tread[(y * fpa_treadw + x) * 2 + 1] = 0;
+		}
 	}
 }
 
@@ -1522,7 +1714,10 @@ static void FPA_TreadLevel (qboolean open, float ground)
 	}
 	fpa_tread = (byte *) calloc (fpa_treadw * 2, fpa_treadh);
 	if (open)
+	{
 		FPA_FindGrass ();
+		FPA_TreadPaths ();
+	}
 	if (!fpa_treadtexture)
 		glGenTextures (1, &fpa_treadtexture);
 	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
@@ -1546,7 +1741,9 @@ static void FPA_TreadFrame (void)
 	static vec3_t	last;
 	static float	gone;		// units walked since the last step
 	static int		steps, numpressed, grown;
-	static double	eased;
+	static double	eased, dried;
+	static struct { float at[2], way[2]; double time; } prints[32];	// on boards
+	static int		numprints;
 	double			year;
 	float			depth = r_framedata.fpaclouds[3], d;
 	int				i;
@@ -1554,6 +1751,8 @@ static void FPA_TreadFrame (void)
 
 	if (!fpa_tread || fpa_treadw <= 1)
 		return;
+	if (cl.time < dried)
+		memset (prints, 0, sizeof (prints));
 	if (fpa_treadsnow != (depth >= 1.f))
 	{
 		fpa_treadsnow = !fpa_treadsnow;
@@ -1576,9 +1775,35 @@ static void FPA_TreadFrame (void)
 	year = fpa_turnnow / (4.0 * fpa_seasondays * fpa_dayturns);
 	i = (int) (floor (year) * FPA_SPRING_STEPS + q_min ((year - floor (year)) * 4.0, 1.0) * FPA_SPRING_STEPS);
 	if (i > grown)
+	{
 		FPA_TreadEase (fpa_treadused, q_min (i - grown, FPA_SPRING_STEPS) * 256 / FPA_SPRING_STEPS, 1);
+		FPA_TreadPaths ();
+	}
 	grown = i;
 	FPA_TreadSend ();
+
+	// under snow the standing grass browns in two days, then most of it falls through a season;
+	// spring grows it green again (DESIGN.md "Standing grass")
+	{
+		static double	then;
+		float			days = (float) ((fpa_turnnow - then) / fpa_dayturns);
+		then = fpa_turnnow;
+		// wet while it rains or snows, and two hours after
+		if (r_framedata.fpaskyhorizon[3] > 0.02f || r_framedata.fpaweather[0] > 0.02f || fpa_treadsnow)
+			fpa_groundwet = 1.f;
+		else if (days > 0.f)
+			fpa_groundwet = q_max (fpa_groundwet - days * 12.f, 0.f);
+		if (days > 0.f && fpa_treadsnow)
+		{
+			fpa_grassfallen = q_min (fpa_grassfallen + q_max (days - (1.f - fpa_grassdead) * 2.f, 0.f) / fpa_seasondays, 1.f);
+			fpa_grassdead = q_min (fpa_grassdead + days / 2.f, 1.f);
+		}
+		else if (days > 0.f && year - floor (year) < 0.25)
+		{
+			fpa_grassdead = q_max (fpa_grassdead - days / (fpa_seasondays * 0.5f), 0.f);
+			fpa_grassfallen = q_min (fpa_grassfallen, fpa_grassdead);
+		}
+	}
 
 	d = sqrt ((me->origin[0] - last[0]) * (me->origin[0] - last[0]) + (me->origin[1] - last[1]) * (me->origin[1] - last[1]));
 	if (cl.onground && d > 0.01f && d < 64.f && me->origin[2] - 24.f < fpa_treadground + 20.f && (gone += d) >= 20.f)	// 70 cm, a walking step
@@ -1589,6 +1814,14 @@ static void FPA_TreadFrame (void)
 		gone = 0.f;
 		p[0] = me->origin[0] - s * out;
 		p[1] = me->origin[1] + c * out;
+		if ((fpa_treadsnow || fpa_groundwet > 0.f) && me->origin[2] - 24.f > fpa_treadground + 1.5f && me->origin[2] - 24.f < fpa_treadground + 6.f)
+		{	// wet or snowy feet on boards
+			i = numprints++ & 31;
+			prints[i].at[0] = p[0]; prints[i].at[1] = p[1];
+			prints[i].way[0] = c; prints[i].way[1] = s;
+			prints[i].time = cl.time;
+			FPA_BoardPrint (p, c, s, 0);
+		}
 		x = (int) ((p[0] - fpa_gridorigin[0]) / FPA_GRID_CELL);
 		y = (int) ((p[1] - fpa_gridorigin[1]) / FPA_GRID_CELL);
 		if (fpa_treadsnow)
@@ -1607,6 +1840,20 @@ static void FPA_TreadFrame (void)
 		FPA_TreadSend ();
 	}
 	VectorCopy (me->origin, last);
+
+	// prints on boards dry, or melt, in a minute
+	if (fabs (cl.time - dried) >= 1.0)
+	{
+		dried = cl.time;
+		for (i = 0; i < 32; i++)
+			if (prints[i].time > 0.0 && cl.time - prints[i].time > 25.0)
+			{
+				FPA_BoardPrint (prints[i].at, prints[i].way[0], prints[i].way[1], 7);
+				if (cl.time - prints[i].time > 64.0)
+					prints[i].time = 0.0;
+			}
+		FPA_TreadSend ();
+	}
 
 	// grass lies three seconds, and is up again in three more
 	if (!fpa_treadsnow && fabs (cl.time - eased) >= 0.1)
@@ -1673,6 +1920,8 @@ static void FPA_BuildSnowField (const byte *cells)
 					&& (nearest < 0 || abs (z + 1 - zref) < abs (nearest - zref)))
 				{
 					nearest = z + 1;
+					if (z == zref && z > 0 && FPA_CELL (x, y, z) == FPA_MIXED_ALPHA)
+						nearest = z;	// boards laid on the ground: the snow round them lies on it
 					open = top + 1 < nz && FPA_CELL (x, y, top + 1) == FPA_SKY_ALPHA;
 				}
 			}
@@ -3256,6 +3505,145 @@ void FPA_DrawSnow (void)
 
 /*
 =============
+FPA_DrawGrass
+
+Standing grass (DESIGN.md "Standing grass"): every blade is made on the card from its number
+(gl_shaders.h fpa_grass_vertex_shader). Here only the squares of ground in view are picked,
+nearest first, each with fewer blades the farther off it is. Its light is worked out by the
+column of the grid, a sixteenth of the map a frame and all of what is near you.
+=============
+*/
+#define FPA_GRASS_BLADES	1400	// a square, at its fullest
+#define FPA_GRASS_FULL		200.f	// units: how near
+#define FPA_GRASS_REACH		2400.f
+#define FPA_GRASS_COARSE	500.f	// past here a blade is one triangle
+
+typedef struct { float at[2], dist; } fpa_grasssquare_t;
+
+static int FPA_GrassNearer (const void *a, const void *b)
+{
+	float d = ((const fpa_grasssquare_t *) a)->dist - ((const fpa_grasssquare_t *) b)->dist;
+	return d < 0.f ? -1 : d > 0.f;
+}
+
+static void FPA_LightGrass (void)
+{
+	static int	turn;
+	int			k, all = fpa_grassdark;
+
+	GL_UseProgram (glprogs.fpa_grasslight);
+	GL_BindImageTextureFunc (6, fpa_grasslight, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+	k = turn++ * 7 & 15;
+	if (all)
+		GL_Uniform4fFunc (0, 0.f, 0.f, 1.f, 0.f);
+	else
+		GL_Uniform4fFunc (0, (float) (k & 3), (float) (k >> 2), 4.f, 0.f);
+	k = all ? 8 : 32;
+	GL_DispatchComputeFunc ((fpa_gridsize[0] + k - 1) / k, (fpa_gridsize[1] + k - 1) / k, 1);
+	if (!all)
+	{
+		GL_Uniform4fFunc (0, floor ((r_refdef.vieworg[0] - fpa_gridorigin[0]) / FPA_GRID_CELL) - 32.f, floor ((r_refdef.vieworg[1] - fpa_gridorigin[1]) / FPA_GRID_CELL) - 32.f, 1.f, 0.f);
+		GL_DispatchComputeFunc (8, 8, 1);
+	}
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+	fpa_grassdark = false;
+}
+
+void FPA_DrawGrass (void)
+{
+	static GLuint	indexes[2];
+	static fpa_grasssquare_t	*sq;
+	static float	(*sent)[2];
+	static int		room;
+	static float	blown[2];
+	static double	then;
+	int			i, k, n = 0, first;
+	float		speed, year, px;
+	GLuint		buf;
+	GLbyte		*ofs;
+
+	if (!fpa_standgrass.value || !fpa_numgrasspatches || !fpa_grass || !r_framedata.fpagridsize[3] || !glprogs.fpa_grass || !fpa_snowtexture)
+		return;
+	if (room < fpa_numgrasspatches)
+	{
+		room = fpa_numgrasspatches;
+		sq = (fpa_grasssquare_t *) realloc (sq, room * sizeof (*sq));
+		sent = (float (*)[2]) realloc (sent, room * sizeof (*sent));
+	}
+	for (i = 0; i < fpa_numgrasspatches; i++)
+	{
+		float	*p = fpa_grasspatch[i], dx, dy, d;
+		vec3_t	lo, hi;
+		dx = q_max (q_max (p[0] - r_refdef.vieworg[0], r_refdef.vieworg[0] - p[0] - FPA_GRASS_PATCH), 0.f);
+		dy = q_max (q_max (p[1] - r_refdef.vieworg[1], r_refdef.vieworg[1] - p[1] - FPA_GRASS_PATCH), 0.f);
+		d = sqrt (dx * dx + dy * dy);
+		if (d > FPA_GRASS_REACH)
+			continue;
+		lo[0] = p[0] - 20.f; lo[1] = p[1] - 20.f; lo[2] = fpa_treadground - 8.f;
+		hi[0] = p[0] + FPA_GRASS_PATCH + 20.f; hi[1] = p[1] + FPA_GRASS_PATCH + 20.f; hi[2] = fpa_treadground + 36.f;
+		if (R_CullBox (lo, hi))
+			continue;
+		sq[n].at[0] = p[0]; sq[n].at[1] = p[1];
+		sq[n++].dist = d;
+	}
+	if (!n)
+		return;
+	qsort (sq, n, sizeof (*sq), FPA_GrassNearer);
+	for (i = 0; i < n; i++)
+	{
+		sent[i][0] = sq[i].at[0];
+		sent[i][1] = sq[i].at[1];
+	}
+	if (!indexes[0])
+		for (k = 0; k < 2; k++)
+		{	// five triangles a blade, or one
+			static const byte	tri[2][15] = {{0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 4, 5, 6}, {0, 1, 6}};
+			int				m = k ? 3 : 15;
+			unsigned short	*ix = (unsigned short *) malloc (FPA_GRASS_BLADES * m * sizeof (*ix));
+			for (i = 0; i < FPA_GRASS_BLADES * m; i++)
+				ix[i] = (unsigned short) (i / m * 7 + tri[k][i % m]);
+			indexes[k] = GL_CreateBuffer (GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW, "fpa grass", FPA_GRASS_BLADES * m * sizeof (*ix), ix);
+			free (ix);
+		}
+
+	GL_BeginGroup ("fpa grass");
+	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, fpa_grasstexture);
+	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_snowtexture);
+	FPA_LightGrass ();
+	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_grasslight);
+
+	// gusts travel with the wind; their place runs on, so a turning wind makes no jump
+	speed = sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]);
+	if (cl.time > then && cl.time - then < 1.0)
+		for (i = 0; i < 2; i++)
+			blown[i] += (float) (cl.time - then) * r_framedata.fpaweather[1 + i];
+	then = cl.time;
+	year = (float) (fpa_turnnow / (4.0 * fpa_seasondays * fpa_dayturns));
+	px = 2.f / (r_refdef.vrect.height / r_refdef.scale * fabs (r_matproj[2*4 + 1]));
+
+	GL_UseProgram (glprogs.fpa_grass);
+	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, sent, n * sizeof (*sent), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*sent));
+	GL_Uniform4fFunc (1, FPA_GRASS_BLADES, FPA_GRASS_PATCH, FPA_GRASS_FULL, FPA_GRASS_REACH);
+	GL_Uniform4fFunc (2, px, fpa_grassdead, fpa_grassfallen, year - floor (year) < 0.5f ? 1.f - fpa_grassdead : 0.f);
+	for (first = 0; first < n; first = i)
+	{	// as many together as have as many blades
+		int		far_ = sq[first].dist > FPA_GRASS_COARSE, blades;
+		float	full = q_min (1.f, pow (FPA_GRASS_FULL / q_max (sq[first].dist, 1.f), 1.5f));
+		float	least = full * 0.7071f;
+		for (i = first + 1; i < n && (sq[i].dist > FPA_GRASS_COARSE) == far_ && pow (FPA_GRASS_FULL / q_max (sq[i].dist, 1.f), 1.5f) > least; i++)
+			;
+		blades = q_min ((int) ceil (full * 1.3f * FPA_GRASS_BLADES), FPA_GRASS_BLADES);
+		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, indexes[far_]);
+		GL_Uniform4fFunc (0, blown[0], blown[1], q_min (speed / 260.f, 1.f), (float) first);
+		GL_DrawElementsInstancedFunc (GL_TRIANGLES, blades * (far_ ? 3 : 15), GL_UNSIGNED_SHORT, NULL, i - first);
+	}
+	GL_EndGroup ();
+}
+
+/*
+=============
 The sky picture (DESIGN.md "3D cumulus, in the pixel look")
 
 The whole sky (its colors, the sun, the moon, the stars, the flat cloud layers
@@ -3599,6 +3987,7 @@ void FPA_DrawHaze (void)
 void FPA_SkyInit (void)
 {
 	Cvar_RegisterVariable (&fpa_sky);
+	Cvar_RegisterVariable (&fpa_standgrass);
 	Cvar_RegisterVariable (&fpa_turn);
 	Cvar_RegisterVariable (&fpa_timespeed);
 	Cvar_RegisterVariable (&fpa_weather);

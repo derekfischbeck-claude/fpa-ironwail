@@ -686,6 +686,12 @@ void R_DrawBrushModels (entity_t **ents, int count)
 		{
 			glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 			R_DrawBrushModels_Real (ents, count, BP_DEPTH, false);
+			if (ents[0] == &cl_entities[0])
+			{	// before the ground's light is worked out: what it hides needs none
+				glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+				FPA_DrawGrass ();
+				glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+			}
 			if (FPA_SpotsOn ())
 			{
 				FPA_FindSpots ();

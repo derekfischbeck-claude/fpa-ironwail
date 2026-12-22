@@ -26,7 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "q_ctype.h"
 
 glprogs_t glprogs;
-static GLuint gl_programs[128];
+static GLuint gl_programs[192];
 static GLuint gl_current_program;
 static int gl_num_programs;
 
@@ -395,6 +395,8 @@ void GL_CreateShaders (void)
 	glprogs.fpa_keepbounce = GL_CreateComputeProgram (fpa_keepbounce_compute_shader, "fpa kept bounce|FPA_THIN 0"); // fpa
 	glprogs.fpa_weather = GL_CreateProgram (fpa_weather_vertex_shader, fpa_weather_fragment_shader, "fpa weather"); // fpa
 	glprogs.fpa_snow = GL_CreateProgram (fpa_snow_vertex_shader, fpa_snow_fragment_shader, "fpa snow"); // fpa
+	glprogs.fpa_grass = GL_CreateProgram (fpa_grass_vertex_shader, fpa_grass_fragment_shader, "fpa grass"); // fpa
+	glprogs.fpa_grasslight = GL_CreateComputeProgram (fpa_grasslight_compute_shader, "fpa grass light"); // fpa
 	glprogs.fpa_sky = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sky|FPA_SUNPASS 0"); // fpa
 	glprogs.fpa_skysun = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sun through the clouds|FPA_SUNPASS 1"); // fpa
 	for (mode = 0; mode < 3; mode++)
