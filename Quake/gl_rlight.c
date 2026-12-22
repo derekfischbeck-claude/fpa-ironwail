@@ -1616,10 +1616,18 @@ cvar_t	fpa_cloudtest = {"fpa_cloudtest", "", CVAR_NONE};
 cvar_t	fpa_clouds = {"fpa_clouds", "", CVAR_NONE};
 
 static double	fpa_skyclock;		// cl.time last frame
+#define FPA_CIRCLES	4
+static qboolean	fpa_skysettled;	// a new game or a load: the sky as it is told, nothing eased from the one before
 static double	fpa_turnnow;		// game turns, with fractions
 static float	fpa_weathermix[FPA_WEATHER_KINDS] = {1, 0, 0, 0, 0, 0};
 static float	fpa_strengthnow = 0.5f;	// how strong the weather is (0-1), changing as the kind does
 static float	fpa_cloudpos[4];	// how far the low clouds have drifted, units (x, y), and the high ones (z, w)
+static struct
+{
+	float	seed;						// the pattern inside every circle
+	int		n;							// circles, oldest first
+	float	circle[FPA_CIRCLES][3];		// the drift at that load (x, y), the pattern outside it
+} fpa_pattern[3];						// low, middle and high clouds
 static double	fpa_turnease;		// a correction to the clock still to ease in, game turns
 static float	fpa_flash, fpa_flashtime;	// the lightning flash now (0-1), and when the next starts
 
@@ -1706,6 +1714,115 @@ static void FPA_Mix (const float *a, const float *b, float t, float *out)
 		out[i] = a[i] + (b[i] - a[i]) * t;
 }
 
+/*
+The clouds' patterns (DESIGN.md "Skies through a playthrough"). A new game has a
+pattern of its own, and a load shows the same clouds in the same places. Only what
+was still below the horizon at the load comes with a new pattern: outside a circle
+round you that drifts off with the clouds, so new ones blow in from upwind whichever
+way the wind turns. Low, middle and high clouds each have their circles, as they
+drift apart. A circle that has drifted out of sight is dropped.
+*/
+static const float fpa_patternreach[3] = {385000.f, 580000.f, 1700000.f};	// units to about 5 degrees over the horizon
+
+static void FPA_CloudDrift (int g, float out[2])
+{
+	int i;
+	for (i = 0; i < 2; i++)
+		out[i] = g == 0 ? fpa_cloudpos[i] : g == 2 ? fpa_cloudpos[2 + i] : (fpa_cloudpos[i] + fpa_cloudpos[2 + i]) * 0.5f;
+}
+
+static void FPA_CloudPatterns (void)
+{
+	int g, i, k;
+	for (g = 0; g < 3; g++)
+	{
+		float at[2], (*out)[4] = &r_framedata.fpapattern[g * 5];
+		FPA_CloudDrift (g, at);
+		for (i = fpa_pattern[g].n - 1; i >= 0; i--)
+		{
+			float *c = fpa_pattern[g].circle[i];
+			if (hypot (at[0] - c[0], at[1] - c[1]) < 2.2f * fpa_patternreach[g])
+				continue;
+			fpa_pattern[g].seed = c[2];
+			fpa_pattern[g].n -= i + 1;
+			memmove (fpa_pattern[g].circle[0], fpa_pattern[g].circle[i + 1], fpa_pattern[g].n * sizeof (fpa_pattern[g].circle[0]));
+			break;
+		}
+		out[0][0] = fpa_pattern[g].seed;
+		out[0][1] = (float) fpa_pattern[g].n;
+		out[0][2] = fpa_patternreach[g];
+		for (i = 0; i < fpa_pattern[g].n; i++)
+		{
+			for (k = 0; k < 2; k++)
+				out[i + 1][k] = at[k] - fpa_pattern[g].circle[i][k];
+			out[i + 1][2] = fpa_pattern[g].circle[i][2];
+		}
+	}
+}
+
+// a new game's clouds; fpa_holdsky 1, set before, keeps one pattern for tests
+void FPA_CloudsNew (float seed)
+{
+	int g;
+	memset (fpa_cloudpos, 0, sizeof (fpa_cloudpos));
+	memset (fpa_pattern, 0, sizeof (fpa_pattern));
+	fpa_skysettled = true;
+	for (g = 0; g < 3; g++)
+		fpa_pattern[g].seed = Cvar_VariableValue ("fpa_holdsky") ? 0.f : seed;
+}
+
+// where the clouds are, for the save: the drift, then each height's pattern and circles
+void FPA_CloudsText (char *out, int size)
+{
+	int g, i;
+	q_snprintf (out, size, "%.0f %.0f %.0f %.0f", fpa_cloudpos[0], fpa_cloudpos[1], fpa_cloudpos[2], fpa_cloudpos[3]);
+	for (g = 0; g < 3; g++)
+	{
+		q_strlcat (out, va (" %.0f %d", fpa_pattern[g].seed, fpa_pattern[g].n), size);
+		for (i = 0; i < fpa_pattern[g].n; i++)
+			q_strlcat (out, va (" %.0f %.0f %.0f", fpa_pattern[g].circle[i][0], fpa_pattern[g].circle[i][1], fpa_pattern[g].circle[i][2]), size);
+	}
+}
+
+// a load: "<seed> <the save's text>", the new pattern beyond the horizon
+void FPA_CloudsAt (const char *s)
+{
+	float	v[64], at[2];
+	int		n = 0, i = 5, g, k;
+	char	*end;
+	for (; n < 64; n++, s = end)
+	{
+		v[n] = (float) strtod (s, &end);
+		if (end == s)
+			break;
+	}
+	if (n < 11)
+	{
+		Con_Printf ("FPA: the save doesn't say where the clouds are\n");
+		return;
+	}
+	fpa_skysettled = true;
+	for (k = 0; k < 4; k++)
+		fpa_cloudpos[k] = v[1 + k];
+	for (g = 0; g < 3 && i + 2 <= n; g++)
+	{
+		fpa_pattern[g].seed = v[i++];
+		fpa_pattern[g].n = CLAMP (0, (int) v[i], FPA_CIRCLES);
+		i++;
+		for (k = 0; k < fpa_pattern[g].n * 3 && i < n; k++)
+			fpa_pattern[g].circle[k / 3][k % 3] = v[i++];
+	}
+	FPA_CloudPatterns ();	// drops those out of sight, for room
+	for (g = 0; g < 3; g++)
+		if (fpa_pattern[g].n < FPA_CIRCLES)	// else the last load's goes on: four loads in one sky's time
+		{
+			FPA_CloudDrift (g, at);
+			fpa_pattern[g].circle[fpa_pattern[g].n][0] = at[0];
+			fpa_pattern[g].circle[fpa_pattern[g].n][1] = at[1];
+			fpa_pattern[g].circle[fpa_pattern[g].n++][2] = v[0];
+		}
+}
+
 void FPA_SetupSky (void)
 {
 	static const float nightzen[3] = {0.012f, 0.016f, 0.04f}, nighthor[3] = {0.03f, 0.04f, 0.07f};
@@ -1731,8 +1848,13 @@ void FPA_SetupSky (void)
 	dt = CLAMP (0.0, cl.time - fpa_skyclock, 0.25);
 	fpa_skyclock = cl.time;
 	turns = dt * fpa_timespeed.value / FPA_GAME_TURN;
-	jumped = false;
-	if (fabs (fpa_turnnow - fpa_turn.value) > 2.0)
+	jumped = fpa_skysettled;
+	if (jumped)
+	{
+		fpa_turnnow = fpa_turn.value;
+		fpa_turnease = 0.0;
+	}
+	else if (fabs (fpa_turnnow - fpa_turn.value) > 2.0)
 	{
 		double off = fpa_turn.value - fpa_turnnow;
 		if (fabs (off) <= 2000.0)
@@ -1841,7 +1963,7 @@ void FPA_SetupSky (void)
 			for (i = 0; i < 10; i++)
 			{
 				k[i] *= 0.01f;
-				eased[i] = easing ? eased[i] + (k[i] - eased[i]) * q_min (1.f, (float) dt / 3.f) : k[i];
+				eased[i] = easing && !jumped ? eased[i] + (k[i] - eased[i]) * q_min (1.f, (float) dt / 3.f) : k[i];
 				k[i] = eased[i];
 			}
 			easing = true;
@@ -1966,6 +2088,8 @@ void FPA_SetupSky (void)
 	}
 	for (i = 0; i < 4; i++)
 		r_framedata.fpacloudpos[i] = fpa_cloudpos[i];
+	FPA_CloudPatterns ();
+	fpa_skysettled = false;
 
 	// fog, and the haze of heavy rain and snow: Quake's fog, a tenth of the way
 	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20

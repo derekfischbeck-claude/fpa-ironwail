@@ -11,6 +11,8 @@ decides the rules; the engine moves, aims, animates and draws.
   fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
   fpa_gotoprop <n> [squares] [side]  testing aid: stand beside prop n, facing it
   fpa_checklevel    testing aid: the built map against the level, square by square
+  fpa_save <name>   testing aid until the game has its own saves: Angband's savefile and
+  fpa_load <name>   where the clouds are; the sky carries on (DESIGN.md "Skies through a playthrough")
   fpa_testswing     testing aid: swing once, as if the attack button were pressed
 
 Melee (DESIGN.md roadmap 9b/9c, "Connecting the fork to the server" step 2):
@@ -683,6 +685,8 @@ Replies
 // fpa_snowdepth and the rest), not the server's
 static cvar_t fpa_holdsky = {"fpa_holdsky", "0", CVAR_NONE};
 
+static qboolean fpa_setclock;	// a new game or a load: take the server's time as it is
+
 static void FPA_Sky (const char *s)
 {
 	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
@@ -701,8 +705,9 @@ static void FPA_Sky (const char *s)
 	turn = day * fpa_dayturns + time * (fpa_dayturns / 1000.0);
 	if (fpa_holdsky.value)
 		return;
-	if (fabs (turn - fpa_turn.value) > 300.0)
+	if (fabs (turn - fpa_turn.value) > 300.0 || fpa_setclock)
 	{
+		fpa_setclock = false;
 		Con_DPrintf ("FPA: clock set to turn %.0f (was %.0f)\n", turn, fpa_turn.value);
 		Cvar_SetValueQuick (&fpa_turn, (float) turn);
 	}
@@ -1082,6 +1087,16 @@ static qboolean FPA_Apply (const char *reply)
 			FPA_PropLine (line);
 		else if (!strncmp (line, "sky ", 4))
 			FPA_Sky (line);
+		else if (!strncmp (line, "clouds-new ", 11))
+		{
+			fpa_setclock = true;
+			FPA_CloudsNew ((float) atof (line + 11));
+		}
+		else if (!strncmp (line, "clouds-at ", 10))
+		{
+			fpa_setclock = true;
+			FPA_CloudsAt (line + 10);
+		}
 		else if (!strncmp (line, "clouds ", 7))
 			FPA_Clouds (line);
 		else if (sscanf (line, "lightrad %d", &a) == 1)
@@ -1436,6 +1451,24 @@ static void FPA_Ask_f (void)
 	FPA_Ask (Cmd_Args ());
 }
 
+static void FPA_Save_f (void)
+{
+	char clouds[512];
+	if (Cmd_Argc () != 2 || fpa_sock == INVALID_SOCKET)
+	{
+		Con_Printf ("%s <name>\n", Cmd_Argv (0));
+		return;
+	}
+	if (!q_strcasecmp (Cmd_Argv (0), "fpa_load"))
+	{
+		fpa_dead = false;
+		FPA_Ask (va ("LOAD %s", Cmd_Argv (1)));
+		return;
+	}
+	FPA_CloudsText (clouds, sizeof (clouds));
+	FPA_Ask (va ("SAVE %s %s", Cmd_Argv (1), clouds));
+}
+
 // testing aid: fpa_goto <x> <y> [yaw]: stand on Angband's square x,y (its
 // own coordinates, as the server's gyms give them) facing yaw (0 east, 90 north)
 static void FPA_Goto_f (void)
@@ -1640,6 +1673,8 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
+	Cmd_AddCommand ("fpa_save", FPA_Save_f);
+	Cmd_AddCommand ("fpa_load", FPA_Save_f);
 	Cmd_AddCommand ("fpa_gotoprop", FPA_GotoProp_f);
 	Cmd_AddCommand ("fpa_testprop", FPA_TestProp_f);
 	Cmd_AddCommand ("fpa_gotolight", FPA_GotoLight_f);

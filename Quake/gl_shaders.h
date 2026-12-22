@@ -315,6 +315,7 @@ NOISE_FUNCTIONS
 "	ivec4	FPAKeepAt;\n"\
 "	uvec4	FPAKeepMask;\n"\
 "	vec4	FPAKeepCarried;\n"\
+"	vec4	FPAPattern[15];\n"\
 "	vec4	FPASunStrips[65];\n"\
 "};\n"\
 "\n"\
@@ -583,13 +584,59 @@ NOISE_FUNCTIONS
 "	return fract((p.x + p.y) * p.z);\n"\
 "}\n"\
 "\n"\
+"// the clouds' pattern where they are being drawn (gl_rlight.c FPA_CloudPatterns):\n"\
+"// the noise is moved by whole cells, 0-1023 each way, so its scale and grain stay\n"\
+"// the same; at a circle's edge one pattern eases into the other\n"\
+"vec2 FPA_PatA = vec2(0.), FPA_PatB = vec2(0.);\n"\
+"float FPA_PatT = 0.;\n"\
+"vec2 FPA_PatCells(float seed)\n"\
+"{\n"\
+"	return vec2(floor(seed / 1024.), mod(seed, 1024.));\n"\
+"}\n"\
+"// g: low, middle or high clouds; at: how far they are over the ground, units\n"\
+"void FPA_Pattern(int g, vec2 at)\n"\
+"{\n"\
+"	vec4 own = FPAPattern[g * 5];\n"\
+"	FPA_PatT = 0.;\n"\
+"	FPA_PatA = FPA_PatCells(own.x);\n"\
+"	for (int i = int(own.y); i > 0; i--)\n"\
+"	{\n"\
+"		vec4 c = FPAPattern[g * 5 + i];\n"\
+"		float t = smoothstep(own.z, own.z * 1.15, length(at - c.xy));\n"\
+"		if (t <= 0.)\n"\
+"			continue;\n"\
+"		if (FPA_PatT > 0.)		// an older circle, under the edge of a newer\n"\
+"		{\n"\
+"			if (t > 0.5)\n"\
+"			{\n"\
+"				FPA_PatA = FPA_PatCells(c.z);\n"\
+"				return;\n"\
+"			}\n"\
+"			continue;\n"\
+"		}\n"\
+"		FPA_PatB = FPA_PatCells(c.z);\n"\
+"		if (t >= 1.)\n"\
+"		{\n"\
+"			FPA_PatA = FPA_PatB;\n"\
+"			return;\n"\
+"		}\n"\
+"		FPA_PatT = t;\n"\
+"	}\n"\
+"}\n"\
+"\n"\
+"float FPA_NoiseCells(vec2 i, vec2 f)\n"\
+"{\n"\
+"	float a = FPA_Hash(vec3(i, 1.)), b = FPA_Hash(vec3(i + vec2(1., 0.), 1.));\n"\
+"	float c = FPA_Hash(vec3(i + vec2(0., 1.), 1.)), d = FPA_Hash(vec3(i + vec2(1., 1.), 1.));\n"\
+"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"\
+"}\n"\
+"\n"\
 "float FPA_Noise(vec2 x)\n"\
 "{\n"\
 "	vec2 i = floor(x), f = fract(x);\n"\
 "	f = f * f * (3. - 2. * f);\n"\
-"	float a = FPA_Hash(vec3(i, 1.)), b = FPA_Hash(vec3(i + vec2(1., 0.), 1.));\n"\
-"	float c = FPA_Hash(vec3(i + vec2(0., 1.), 1.)), d = FPA_Hash(vec3(i + vec2(1., 1.), 1.));\n"\
-"	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"\
+"	float n = FPA_NoiseCells(i + FPA_PatA, f);\n"\
+"	return FPA_PatT > 0. ? mix(n, FPA_NoiseCells(i + FPA_PatB, f), FPA_PatT) : n;\n"\
 "}\n"\
 "\n"\
 "// several octaves of noise, 0-1\n"\
@@ -622,10 +669,10 @@ NOISE_FUNCTIONS
 "	return vec2(body, shade);\n"\
 "}\n"\
 "// the distance to the nearest of points scattered one a cell: puffs and cells\n"\
-"float FPA_Cells(vec2 p)\n"\
+"float FPA_CellsOf(vec2 p, vec2 cells)\n"\
 "{\n"\
 "	p += vec2(FPA_Noise(p * 0.7), FPA_Noise(p * 0.7 + 5.2)) * 0.8 - 0.4;\n"\
-"	vec2 i = floor(p), f = fract(p);\n"\
+"	vec2 i = floor(p) + cells, f = fract(p);\n"\
 "	float d = 8.;\n"\
 "	for (int y = -1; y <= 1; y++)\n"\
 "		for (int x = -1; x <= 1; x++)\n"\
@@ -635,6 +682,11 @@ NOISE_FUNCTIONS
 "			d = min(d, length(g + o - f) / (0.75 + 0.5 * FPA_Hash(vec3(i + g, 13.))));\n"\
 "		}\n"\
 "	return d;\n"\
+"}\n"\
+"float FPA_Cells(vec2 p)\n"\
+"{\n"\
+"	float d = FPA_CellsOf(p, FPA_PatA);\n"\
+"	return FPA_PatT > 0. ? mix(d, FPA_CellsOf(p, FPA_PatB), FPA_PatT) : d;\n"\
 "}\n"\
 "\n"\
 "// the sun's light on a cloud layer, by the sun's height (FPASun.z) over the\n"\
@@ -688,6 +740,7 @@ NOISE_FUNCTIONS
 "		// about 9 km up: six times as far as the low clouds, so its shapes look\n"\
 "		// small and fine, and it drifts slowly across the sky\n"\
 "		vec2 uv = d.xy / (h + 0.08) * 4. - FPACloudPos.zw * 0.0000147;\n"\
+"		FPA_Pattern(2, d.xy / (h + 0.08) * (4. / 0.0000147));\n"\
 "		vec4 sun = FPA_CloudSun(0.06);\n"\
 "		vec3 c = FPA_CloudColor(sun, 1., 0., cs);\n"\
 "		float a = 0.;\n"\
@@ -730,6 +783,7 @@ NOISE_FUNCTIONS
 "	if (FPACloudsB.y + FPACloudsB.z > 0.01)\n"\
 "	{\n"\
 "		vec2 uv = d.xy / (h + 0.1) * 2.2 - (FPACloudPos.xy + FPACloudPos.zw) * 0.5 * 0.000021;	// about 4 km up\n"\
+"		FPA_Pattern(1, d.xy / (h + 0.1) * (2.2 / 0.000021));\n"\
 "		vec4 sun = FPA_CloudSun(0.035);\n"\
 "		float a = 0., shade = 1., dark = 0.;\n"\
 "		if (FPACloudsB.z > 0.01)\n"\
@@ -758,6 +812,7 @@ NOISE_FUNCTIONS
 "	if (FPACloudsA.y + FPACloudsA.z + FPACloudsA.w + FPACloudsB.x > 0.01)\n"\
 "	{\n"\
 "		vec2 uv = d.xy / (h + 0.12) * 1.2 - FPACloudPos.xy * 0.000032;	// about 1.5 km up\n"\
+"		FPA_Pattern(0, d.xy / (h + 0.12) * (1.2 / 0.000032));\n"\
 "		vec4 sun = FPA_CloudSun(0.015);\n"\
 "		float a = 0., shade = 1., dark = 0.;\n"\
 "		float big = FPA_Fbm(uv * 0.7), puff = 1. - FPA_Cells(uv * 1.6);\n"\
@@ -2761,10 +2816,14 @@ FPA_SKY_FUNCS
 "	if (prof <= 0.)\n"
 "		return 0.;\n"
 "	float c = 0.2 + 0.4 * cover;\n"
-"	float d = clamp((texture(FPACloudShape, p / 7000.).r * prof - (1. - c)) / c, 0., 1.);\n"
+"	vec3 a = p + vec3(FPA_PatA * 97., 0.), b = p + vec3(FPA_PatB * 97., 0.);	// each pattern's place in the shapes\n"
+"	float n = texture(FPACloudShape, a / 7000.).r;\n"
+"	if (FPA_PatT > 0.)\n"
+"		n = mix(n, texture(FPACloudShape, b / 7000.).r, FPA_PatT);\n"
+"	float d = clamp((n * prof - (1. - c)) / c, 0., 1.);\n"
 "	if (d <= 0.)\n"
 "		return 0.;\n"
-"	float e = texture(FPACloudDetail, p / 1400.).r * 0.3 * (0.6 + h);	// billows a sky pixel or more across, not fuzz\n"
+"	float e = texture(FPACloudDetail, a / 1400.).r * 0.3 * (0.6 + h);	// billows a sky pixel or more across, not fuzz\n"
 "	// thick as soon as it is cloud at all: the sharp outline the WMO gives cumulus\n"
 "	return 1. - exp(-clamp((d - e) / (1. - e), 0., 1.) * 10.);\n"
 "}\n"
@@ -2785,7 +2844,7 @@ FPA_SKY_FUNCS
 "		return col;\n"
 "	float top = FPA_CU_BASE + 700. + 2300. * cover;\n"
 "	float t0 = FPA_CU_BASE / d.z, t1 = min(top / d.z, 40000.);\n"
-"	vec3 o = vec3(FPACloudPos.xy / 28., 0.);	// the wind's drift, units to meters\n"
+"	vec3 o = vec3(-FPACloudPos.xy / 28., 0.);	// the wind's drift, units to meters\n"
 "	vec4 sun = FPA_CloudSun(0.015);\n"
 "	vec3 sunc = sun.rgb * sun.a * 5. * (1. - 0.4 * FPAWeather.w);\n"
 "	vec3 amb = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.6);\n"
@@ -2803,6 +2862,7 @@ FPA_SKY_FUNCS
 "	for (int i = 0; i < STEPS && trans > 0.03; i++)\n"
 "	{\n"
 "		vec3 p = o + d * (t0 + (float(i) + jit) * dt);\n"
+"		FPA_Pattern(0, (p.xy - o.xy) * 28.);\n"
 "		float rho = FPA_CuDensity(p, top, cover);\n"
 "		if (rho < 0.003)\n"
 "			continue;\n"

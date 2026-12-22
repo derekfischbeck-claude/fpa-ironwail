@@ -457,6 +457,7 @@ typedef struct gpuframedata_s {
 	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)
 	unsigned	fpakeepmask[4];	// fpa: which of Lights are kept: wall torches (x, y), the carried light (z, w)
 	float	fpakeepcarried[4];	// fpa: the carried light's color now; w = 1 while bounce is kept
+	float	fpapattern[15][4];		// fpa: the clouds' patterns (gl_rlight.c FPA_CloudPatterns)
 	float	fpasunstrips[65][4];	// fpa: gl_rlight.c FPA_BuildSunStrips
 } gpuframedata_t;
 
@@ -470,6 +471,9 @@ void FPA_BuildLightGrid (void);
 void FPA_SetFrameLightGrid (void);
 void FPA_SkyInit (void);			// fpa: gl_fpasky.c
 void FPA_SetupSky (void);
+void FPA_CloudsNew (float seed);
+void FPA_CloudsAt (const char *s);
+void FPA_CloudsText (char *out, int size);
 void FPA_DrawWeather (void);
 void FPA_DrawSnow (void);
 void FPA_DrawSkyPicture (void);
