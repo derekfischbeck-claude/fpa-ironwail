@@ -5,7 +5,7 @@ line out, reply lines back up to a line "done", with the same lines UZDoom
 used (angband-server src/fpa/fpa-server.c, its header lists them). Angband
 decides the rules; the engine moves, aims, animates and draws.
 
-  fpa_connect       connect to 127.0.0.1:47390 and start a new character
+  fpa_connect       connect to 127.0.0.1:47390 (or -fpa_port) and start a new character
   fpa_use           Interact (E): take the stairs, open or close a door
   fpa_ask <line>    testing aid: send any request (GYM, JUMP, TUNE, WAKE ...)
   fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
@@ -127,6 +127,13 @@ static void FPA_Close (void)
 	fpa_sock = INVALID_SOCKET;
 }
 
+// -fpa_port <n>: a test run's own server
+static int FPA_Port (void)
+{
+	int i = COM_CheckParm ("-fpa_port");
+	return (i && i < com_argc - 1) ? atoi (com_argv[i + 1]) : FPA_PORT;
+}
+
 static qboolean FPA_Connect (void)
 {
 	struct sockaddr_in	addr;
@@ -147,7 +154,7 @@ static qboolean FPA_Connect (void)
 	memset (&addr, 0, sizeof (addr));
 	addr.sin_family = AF_INET;
 	addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-	addr.sin_port = htons (FPA_PORT);
+	addr.sin_port = htons (FPA_Port ());
 	if (connect (fpa_sock, (struct sockaddr *) &addr, sizeof (addr)) != 0)
 	{
 		FPA_Close ();
@@ -1135,7 +1142,7 @@ static void FPA_Connect_f (void)
 		Sys_Sleep (200);	// the server may still be starting
 	if (fpa_sock == INVALID_SOCKET)
 	{
-		Con_Printf ("FPA: no Angband server on 127.0.0.1:%d\n", FPA_PORT);
+		Con_Printf ("FPA: no Angband server on 127.0.0.1:%d\n", FPA_Port ());
 		return;
 	}
 	Cvar_SetValueQuick (&fpa_timespeed, 1);

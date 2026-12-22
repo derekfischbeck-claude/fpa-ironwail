@@ -99,6 +99,11 @@ static wchar_t error_buffer[1024];
 void PL_ErrorDialog(const char *errorMsg)
 {
 	wchar_t *msg;
+	if (fpa_background)
+	{
+		fprintf (stderr, "%s\n", errorMsg);
+		return;
+	}
 	if (!MultiByteToWideChar (CP_UTF8, 0, errorMsg, -1, error_buffer, countof (error_buffer)))
 		msg = L"An unknown error occurred";
 	else

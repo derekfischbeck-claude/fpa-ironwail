@@ -441,6 +441,7 @@ extern int		current_skill;	// skill level for currently loaded level (in case
 					//  running, this reflects the level actually in use)
 
 extern qboolean		isDedicated;
+extern qboolean		fpa_background;	// main_sdl.c: a test run whose window never shows
 
 extern int		minimum_memory;
 

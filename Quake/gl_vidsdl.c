@@ -196,6 +196,8 @@ static void VID_FreeMouseCursors (void)
 
 void VID_SetMouseCursor (mousecursor_t cursor)
 {
+	if (fpa_background)
+		return;
 	switch (cursor)
 	{
 	case MOUSECURSOR_DEFAULT:
@@ -440,6 +442,9 @@ static qboolean VID_SetMode (int width, int height, int refreshrate, qboolean fu
 	int		depthbits, stencilbits;
 	int		previous_display;
 
+	if (fpa_background)
+		fullscreen = false;
+
 	// so Con_Printfs don't mess us up by forcing vid and snd updates
 	temp = scr_disabled_for_loading;
 	scr_disabled_for_loading = true;
@@ -511,8 +516,11 @@ static qboolean VID_SetMode (int width, int height, int refreshrate, qboolean fu
 			Sys_Error ("Couldn't set fullscreen state mode");
 	}
 
-	SDL_ShowWindow (draw_context);
-	SDL_RaiseWindow (draw_context);
+	if (!fpa_background)
+	{
+		SDL_ShowWindow (draw_context);
+		SDL_RaiseWindow (draw_context);
+	}
 
 	/* Create GL context if needed */
 	if (!gl_context) {
@@ -1378,7 +1386,9 @@ void GL_EndRendering (void)
 	GL_PostProcess ();
 	GL_ReleaseFrameResources ();
 
-	if (!scr_skipupdate)
+	if (fpa_background)
+		glFlush ();
+	else if (!scr_skipupdate)
 	{
 		SDL_GL_SwapWindow(draw_context);
 	}

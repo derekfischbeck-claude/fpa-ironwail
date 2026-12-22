@@ -161,6 +161,8 @@ static int SDLCALL IN_SDL2_FilterMouseEvents (void *userdata, SDL_Event *event)
 
 void IN_ShowCursor (void)
 {
+	if (fpa_background)
+		return;
 	VID_SetMouseCursor (MOUSECURSOR_DEFAULT);
 
 	if (!SDL_GetRelativeMouseMode ())
@@ -179,6 +181,8 @@ void IN_ShowCursor (void)
 
 void IN_HideCursor (void)
 {
+	if (fpa_background)
+		return;
 #ifdef __APPLE__
 	{
 		// Work around https://github.com/sezero/quakespasm/issues/48
@@ -721,6 +725,8 @@ void IN_Init (void)
 	Cmd_AddCommand ("+altmodifier", IN_JoyAltModifierDown);
 	Cmd_AddCommand ("-altmodifier", IN_JoyAltModifierUp);
 
+	if (fpa_background)
+		return;
 	IN_Activate();
 	IN_StartupJoystick();
 	Sys_ActivateKeyFilter(true);

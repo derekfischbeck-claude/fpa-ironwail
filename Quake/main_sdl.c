@@ -117,6 +117,7 @@ static double Sys_Throttle (double oldtime)
 #define DEFAULT_MEMORY (384 * 1024 * 1024) // ericw -- was 72MB (64-bit) / 64MB (32-bit)
 
 static quakeparms_t	parms;
+qboolean fpa_background;	// a test run: the window never shows and leaves the mouse alone
 
 // On OS X we call SDL_main from the launcher, but SDL2 doesn't redefine main
 // as SDL_main on OS X anymore, so we do it ourselves.
@@ -138,6 +139,7 @@ int main(int argc, char *argv[])
 	parms.errstate = 0;
 
 	COM_InitArgv(parms.argc, parms.argv);
+	fpa_background = COM_CheckParm ("-fpa_background") != 0;
 
 	isDedicated = (COM_CheckParm("-dedicated") != 0);
 
@@ -189,12 +191,12 @@ int main(int argc, char *argv[])
 	while (1)
 	{
 		/* If we have no input focus at all, sleep a bit */
-		if (!VID_HasMouseOrInputFocus() || cl.paused)
+		if ((!VID_HasMouseOrInputFocus() || cl.paused) && !fpa_background)
 		{
 			SDL_Delay(16);
 		}
 		/* If we're minimised, sleep a bit more */
-		if (VID_IsMinimized())
+		if (VID_IsMinimized() && !fpa_background)
 		{
 			scr_skipupdate = 1;
 			SDL_Delay(32);
