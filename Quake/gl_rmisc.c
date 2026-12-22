@@ -300,6 +300,7 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_fullbright);
 	Cvar_RegisterVariable (&fpa_light_trace); // fpa
 	Cvar_RegisterVariable (&fpa_light_spots); // fpa
+	Cvar_RegisterVariable (&fpa_light_rest); // fpa
 	Cvar_RegisterVariable (&fpa_bounce); // fpa
 	Cvar_RegisterVariable (&fpa_ao); // fpa
 	Cvar_RegisterVariable (&fpa_haze); // fpa

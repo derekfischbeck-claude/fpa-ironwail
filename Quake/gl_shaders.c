@@ -384,6 +384,7 @@ void GL_CreateShaders (void)
 	glprogs.cull_mark = GL_CreateComputeProgram (cull_mark_compute_shader, "cull/mark");
 	glprogs.cluster_lights = GL_CreateComputeProgram (cluster_lights_compute_shader, "light cluster");
 	glprogs.fpa_depth = GL_CreateProgram (world_vertex_shader, fpa_depth_fragment_shader, "fpa world depth|OIT 0; DITHER 0; MODE 0"); // fpa
+	glprogs.fpa_air = GL_CreateComputeProgram (fpa_air_compute_shader, "fpa light in the air"); // fpa
 	glprogs.fpa_haze = GL_CreateComputeProgram (fpa_haze_compute_shader, "fpa haze"); // fpa
 	glprogs.fpa_hazeblur[0] = GL_CreateComputeProgram (fpa_hazeblur_compute_shader, "fpa haze blur|PASS 0"); // fpa
 	glprogs.fpa_hazeblur[1] = GL_CreateComputeProgram (fpa_hazeblur_compute_shader, "fpa haze blur|PASS 1"); // fpa

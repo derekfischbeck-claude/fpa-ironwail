@@ -148,7 +148,8 @@ static int fpa_gridcell = 8;	// units a cell: 8, or 32 in Angband's levels, whos
 #define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
-cvar_t	fpa_light_spots = {"fpa_light_spots", "0", CVAR_NONE};	// 1: light worked out once a spot, not once a pixel (FPA_FindSpots); off until checked and timed
+cvar_t	fpa_light_spots = {"fpa_light_spots", "1", CVAR_NONE};	// light worked out once a spot, not once a pixel (FPA_FindSpots)
+cvar_t	fpa_light_rest = {"fpa_light_rest", "1", CVAR_NONE};	// where walls are thin, bounce light and haze worked out again only where something changed (FPA_FindStirs, FPA_KeepAir)
 cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 off); 2: twice what Quake's light falloff gives (user's choice, DESIGN.md)
 cvar_t	fpa_ao = {"fpa_ao", "1", CVAR_NONE};			// how much shut-in texels darken bounce (0 off)
 cvar_t	fpa_haze = {"fpa_haze", "1", CVAR_NONE};		// how dusty the air under roofs is (0 off)
@@ -967,6 +968,11 @@ static qboolean FPA_RefreshNow (int i)
 	return (i + fpa_probeframe) % q_max (FPA_PROBE_FRAMES, fpa_numprobes / 4096) == 0;
 }
 
+#define FPA_STIR_FRAMES	150		// how long a probe is refreshed quickly once its light changes: fifteen times, by when all but a thirtieth of the change is in
+#define FPA_REST_SLOWER	8		// and how many times slower one at rest is, which follows the sun
+static int	*fpa_stirred;		// by fpa_probelist's number: the frame it goes back to rest
+static int	fpa_airstirred;		// the haze's, the same (FPA_KeepAir)
+
 static void FPA_BuildProbes (void)
 {
 	int		i, n;
@@ -1006,6 +1012,9 @@ static void FPA_BuildProbes (void)
 		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~FPA_MIXED_ALPHA) == 0)
 			fpa_probelist[fpa_numprobes++] = i;
 	}
+	fpa_stirred = (int *) realloc (fpa_stirred, q_max (fpa_numprobes, 1) * sizeof (int));
+	for (i = 0; i < fpa_numprobes; i++)
+		fpa_stirred[i] = fpa_probeframe + FPA_STIR_FRAMES;
 }
 
 /*
@@ -1059,6 +1068,137 @@ static void FPA_FindSeen (void)
 
 /*
 =============
+FPA_FindStirs
+
+Where walls are thin, what has changed since the last frame, and the probes near enough
+for it to matter: a light that moved, changed or went, a door on the move, or the sky all
+at once (a new map, a rest, a test). The sun's own slow way is left to the probes at rest.
+=============
+*/
+static void FPA_Stir (const float *at, float reach)
+{
+	int		i, k;
+
+	for (i = 0; i < fpa_numprobes; i++)
+	{
+		float	d = 0.f, v;
+		int		q[3] = {fpa_probelist[i] % fpa_probesize[0], fpa_probelist[i] / fpa_probesize[0] % fpa_probesize[1], fpa_probelist[i] / (fpa_probesize[0] * fpa_probesize[1])};
+		for (k = 0; at && k < 3; k++)
+		{
+			v = fpa_probeorigin[k] + q[k] * FPA_PROBE_SPACING - at[k];
+			d += v * v;
+		}
+		if (d <= reach * reach)
+			fpa_stirred[i] = fpa_probeframe + FPA_STIR_FRAMES;
+	}
+}
+
+static void FPA_FindStirs (const gpulight_t *all, int n, qboolean newmap)
+{
+	static gpulight_t	was[MAX_DLIGHTS];
+	static float		sky[12];
+	static int			numwas;
+	float				now[12];
+	int					i, k;
+	qboolean			jump = newmap;
+
+	for (i = 0; i < 3; i++)
+	{
+		now[i] = r_framedata.fpasun[i];
+		now[3 + i] = r_framedata.fpasuncolor[i];
+		now[6 + i] = r_framedata.fpamooncolor[i];
+		now[9 + i] = r_framedata.fpaskylight[i];
+	}
+	for (i = 0; i < 12; i++)
+		jump |= fabs (now[i] - sky[i]) > 0.01f;		// a frame's own share of the day is far less
+	memcpy (sky, now, sizeof (sky));
+	if (jump)
+	{
+		FPA_Stir (NULL, 0.f);
+		fpa_airstirred = fpa_probeframe + FPA_STIR_FRAMES;
+	}
+	for (i = 0; i < q_max (n, numwas); i++)
+	{
+		static const gpulight_t	none;
+		const gpulight_t		*a = i < numwas ? &was[i] : &none, *b = i < n ? &all[i] : &none;
+		qboolean				changed = fabs (a->radius - b->radius) > 0.05f * b->radius;
+		for (k = 0; k < 3; k++)
+			changed |= fabs (a->pos[k] - b->pos[k]) > 6.f || fabs (a->color[k] - b->color[k]) > 0.05f;
+		if (!changed)
+			continue;
+		if (a->radius)
+			FPA_Stir (a->pos, a->radius + FPA_PROBE_SPACING);
+		if (b->radius)
+			FPA_Stir (b->pos, b->radius + FPA_PROBE_SPACING);
+		was[i] = *b;
+	}
+	numwas = n;
+	for (i = 0; i < r_framedata.fpaboxcount[0]; i++)
+		if ((int) r_framedata.fpabox[i * 3 + 2][3] == (r_framecount & 0xffff))
+		{
+			FPA_Stir (r_framedata.fpabox[i * 3], 400.f);	// a room's length
+			fpa_airstirred = fpa_probeframe + 20;
+		}
+}
+
+/*
+=============
+FPA_KeepAir
+
+The haze's share of light (DESIGN.md "Modernizing the engine: what the measurements
+say", part 2): for every cell of still air, how much of it the sun and the first two
+of the map's lights reach, kept on the card and worked out again a slice of the map a
+frame: all of it in eight frames while a door swings, in 128 at rest, for the sun.
+=============
+*/
+#define FPA_AIR_LIGHTS	2
+static GLuint	fpa_airtexture;
+
+static void FPA_KeepAir (qboolean newmap)
+{
+	static int	at;
+	int			i, n = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2], share;
+	float		lights[FPA_AIR_LIGHTS][4];
+
+	if (newmap || !fpa_airtexture)
+	{
+		if (!fpa_airtexture)
+			glGenTextures (1, &fpa_airtexture);
+		GL_BindNative (GL_TEXTURE2, GL_TEXTURE_3D, fpa_airtexture);
+		GL_ObjectLabelFunc (GL_TEXTURE, fpa_airtexture, -1, "fpa light in the air");
+		GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+		at = 0;
+	}
+	share = newmap ? n : (n + 127) / (fpa_airstirred > fpa_probeframe ? 8 : 128);
+	for (i = 0; i < FPA_AIR_LIGHTS; i++)
+	{
+		VectorCopy (fpa_fixed[i].origin, lights[i]);
+		lights[i][3] = i < fpa_numfixed ? fpa_fixed[i].radius : 0.f;
+	}
+	GL_BeginGroup ("fpa light in the air");
+	GL_UseProgram (glprogs.fpa_air);
+	GL_Uniform4fvFunc (1, FPA_AIR_LIGHTS, lights[0]);
+	GL_BindImageTextureFunc (2, fpa_airtexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
+	for (share = q_min (share, n - at); share > 0; share -= i, at += i)
+	{
+		i = q_min ((share + 3) & ~3, 65532 * 4);	// four cells a group, as many groups as a card must take
+		GL_Uniform1iFunc (0, at);
+		GL_DispatchComputeFunc (i / 4, 1, 1);
+	}
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+	GL_EndGroup ();
+	if (at >= n)
+		at = 0;
+}
+
+/*
+=============
 FPA_UpdateProbes
 
 Refreshes the next share of probes, lit by every light (not only those in
@@ -1072,6 +1212,7 @@ void FPA_UpdateProbes (void)
 	dlight_t	*l, *lit;
 	GLuint		buf;
 	GLbyte		*ofs;
+	qboolean	rest = fpa_numfine && fpa_light_rest.value, newmap = fpa_numfine && fpa_seenold;
 
 	if (!fpa_probetexture || !fpa_gridsize[0] || !glprogs.fpa_probes || !r_framedata.fpaprobesize[3])
 		return;
@@ -1100,6 +1241,8 @@ void FPA_UpdateProbes (void)
 	for (i = 0; i < fpa_numfixed && n < MAX_DLIGHTS; i++, n++)
 	{
 		float scale = d_lightstylevalue[fpa_fixed[i].style] / 256.f;
+		if (rest && cl_lightstyle[fpa_fixed[i].style].length)
+			scale = (cl_lightstyle[fpa_fixed[i].style].average - 'a') * 22 / 256.f;	// its flicker's average
 		VectorCopy (fpa_fixed[i].origin, all[n].pos);
 		all[n].radius = fpa_fixed[i].radius;
 		VectorScale (fpa_fixed[i].color, scale, all[n].color);
@@ -1107,9 +1250,13 @@ void FPA_UpdateProbes (void)
 	}
 
 	fpa_probeframe++;
+	if (rest)
+		FPA_FindStirs (all, n, newmap);
+	if (rest && FPA_HazeOn ())
+		FPA_KeepAir (newmap);
 	list = (int *) malloc (q_max (fpa_numprobes, 1) * sizeof (int));
 	for (i = job[1] = 0; i < fpa_numprobes; i++)
-		if (FPA_RefreshNow (i))
+		if (rest && fpa_stirred[i] <= fpa_probeframe ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER) == 0 : FPA_RefreshNow (i))
 			list[job[1]++] = fpa_probelist[i];
 	if (!job[1])
 	{
@@ -3106,6 +3253,9 @@ void FPA_DrawHaze (void)
 	GL_Uniform4fFunc (0, (float) pw, (float) ph, (float) x, (float) y);
 	GL_Uniform4fvFunc (1, 3, v);
 	GL_Uniform4fFunc (4, r_matproj[14], gl_clipcontrol_able ? 1.f : 0.f, fpa_haze.value * 0.0035f, fpa_glow.value * 0.7f);
+	GL_Uniform1iFunc (5, fpa_light_rest.value && fpa_airtexture);
+	if (fpa_airtexture)
+		GL_BindNative (GL_TEXTURE2, GL_TEXTURE_3D, fpa_airtexture);
 	GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D, depth);
 	GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D, color);
 	GL_BindImageTextureFunc (4, tex[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);

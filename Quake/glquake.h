@@ -466,7 +466,7 @@ typedef struct gpuframedata_s {
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
-extern cvar_t fpa_light_spots;
+extern cvar_t fpa_light_spots, fpa_light_rest;
 extern cvar_t fpa_bounce;
 extern cvar_t fpa_ao;
 extern cvar_t fpa_haze, fpa_glow;
@@ -611,6 +611,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_spotworld[3];		// the same, its light worked out by the spot
 	GLuint		fpa_spotfind;
 	GLuint		fpa_spots;
+	GLuint		fpa_air;
 	GLuint		fpa_haze, fpa_hazeblur[2], fpa_hazedraw;
 	GLuint		fpa_seen;
 	GLuint		fpa_probes;
