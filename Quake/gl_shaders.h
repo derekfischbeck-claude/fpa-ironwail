@@ -464,6 +464,46 @@ NOISE_FUNCTIONS
 #define FPA_PROBE_READ \
 "layout(binding=4) uniform sampler3D FPAProbeTex;\n"\
 "\n"\
+"// fpa: how strongly the player's own light falls on a point, v from its flame. It dies away\n"\
+"// softly, never at a line. wob: 1 for a torch, 0 for a steady lantern. A torch reaches\n"\
+"// further one way than another, and those tongues of light lick and shift with the\n"\
+"// flame; the edge is ragged by the texel\n"\
+"float FPA_FlameHash(vec3 p)\n"\
+"{\n"\
+"	p = fract(p * vec3(.1031, .1030, .0973));\n"\
+"	p += dot(p, p.yxz + 33.33);\n"\
+"	return fract((p.x + p.y) * p.z);\n"\
+"}\n"\
+"float FPA_FlameNoise(vec3 p)\n"\
+"{\n"\
+"	vec3 i = floor(p), f = fract(p);\n"\
+"	f = f * f * (3. - 2. * f);\n"\
+"	vec4 a = vec4(FPA_FlameHash(i), FPA_FlameHash(i + vec3(1., 0., 0.)), FPA_FlameHash(i + vec3(0., 1., 0.)), FPA_FlameHash(i + vec3(1., 1., 0.)));\n"\
+"	i.z += 1.;\n"\
+"	vec4 b = vec4(FPA_FlameHash(i), FPA_FlameHash(i + vec3(1., 0., 0.)), FPA_FlameHash(i + vec3(0., 1., 0.)), FPA_FlameHash(i + vec3(1., 1., 0.)));\n"\
+"	a = mix(a, b, f.z);\n"\
+"	a.xy = mix(a.xz, a.yw, f.x);\n"\
+"	return mix(a.x, a.y, f.y) * 2. - 1.;\n"\
+"}\n"\
+"float FPA_FlameFall(vec3 v, vec3 p, float radius, float wob)\n"\
+"{\n"\
+"	float d = length(v), x = d / radius;\n"\
+"	if (x >= 1.)\n"\
+"		return 0.;\n"\
+"	float reach = 1.;\n"\
+"	if (wob > 0.)\n"\
+"	{\n"\
+"		vec3 dir = v / max(d, 1.);\n"\
+"		float t = mod(Time, 512.);\n"\
+"		reach = 0.82 + 0.26 * FPA_FlameNoise(dir * 1.7 + vec3(40., 40., 40. + t * 2.1))\n"\
+"			+ 0.13 * FPA_FlameNoise(dir * 4.1 + vec3(80., 80. - t * 1.3, 80. + t * 5.3))\n"\
+"			+ 0.12 * (FPA_FlameHash(floor(p) + 500.) - 0.5);\n"\
+"	}\n"\
+"	float y = x / clamp(reach, 0.6, 1.);\n"\
+"	float edge = max(0., 1. - y * y);\n"\
+"	return radius / 256. * edge * edge / (1. + x * x * 7.);\n"\
+"}\n"\
+"\n"\
 "// fpa: bounce light arriving at a surface at p facing n, from the probes\n"\
 "// around a point half a probe spacing in front of it (each keeps light from six\n"\
 "// directions); probes inside walls or behind the surface are skipped\n"\
@@ -1274,6 +1314,9 @@ OIT_OUTPUT (out_fragcolor)
 "						if (FPA_Blocked(l.origin, fpa_pos + fpa_front))\n"
 "							continue;\n"
 "					}\n"
+"					if (l.minlight < 0.)	// fpa: the player's own light\n"
+"						dynamic_light += FPA_FlameFall(fpa_pos - l.origin, fpa_pos, l.radius, -1. - l.minlight) * l.color;\n"
+"					else\n"
 "					dynamic_light += clamp((minlight - dist) / 16.0, 0.0, 1.0) * max(0., rad - dist) / 256. * l.color;\n"
 "				}\n"
 "			}\n"
@@ -1820,7 +1863,8 @@ OIT_OUTPUT (out_fragcolor)
 "		float ndl = dot(d, n) / max(len, 1e-3);\n"
 "		if (ndl <= 0. || len >= l.radius || FPA_Blocked(l.origin, p + n))\n"
 "			continue;\n"
-"		dyn += (l.radius - len) / 256. * (0.4 + 0.6 * ndl) * l.color;\n"
+"		float fall = l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight) : (l.radius - len) / 256.;\n"
+"		dyn += fall * (0.4 + 0.6 * ndl) * l.color;\n"
 "	}\n"
 "	total += max(min(dyn, 1. - total), 0.);\n"
 "	if (FPASun.w != 0.)\n"

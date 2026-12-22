@@ -570,9 +570,13 @@ static void CL_CarriedLight (void)
 		dl->origin[2] += 1.5f * CL_FlameNoise (cl.time * 6.0, 9);
 	}
 	dl->die = cl.time + 0.001;
+	// its own falloff (gl_shaders.h FPA_FlameFall): soft, out to a quarter further,
+	// and for a torch uneven and moving
+	dl->minlight = light <= 2 ? -2.f : -1.f;
 	dl->color[0] = 0.6f * 320.0f / dl->radius * bright;
 	dl->color[1] = 0.47f * 320.0f / dl->radius * pow (bright, 1.25f);
 	dl->color[2] = 0.3f * 320.0f / dl->radius * pow (bright, 1.6f);
+	dl->radius *= 1.25f;
 }
 
 /*

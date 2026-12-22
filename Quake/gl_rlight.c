@@ -507,7 +507,7 @@ void FPA_UpdateProbes (void)
 			if (l->spawn > cl.time || l->die < cl.time || !l->radius)
 				continue;
 			VectorCopy (l->origin, all[n].pos);
-			all[n].radius = l->radius;
+			all[n].radius = l->minlight < 0.f ? l->radius / 1.25f : l->radius;	// the player's own: CL_CarriedLight
 			VectorCopy (l->color, all[n].color);
 			all[n].minlight = 0.f;
 			n++;
