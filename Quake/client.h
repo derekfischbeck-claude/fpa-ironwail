@@ -314,6 +314,14 @@ extern	entity_t		cl_static_entities[MAX_STATIC_ENTITIES];
 extern	lightstyle_t	cl_lightstyle[MAX_LIGHTSTYLES];
 extern	dlight_t		cl_dlights[MAX_DLIGHTS];
 extern	dlight_t		cl_carriedsteady;	// fpa: cl_main.c CL_CarriedLight
+// fpa: one flame's flicker: what it does now, since when, until when, its next
+typedef struct
+{
+	int		kind;
+	double	start, end, next;
+	float	size, skew;
+} fpaflame_t;
+float	CL_TorchFlicker (fpaflame_t *f, unsigned int seed);	// 1 its usual brightness
 extern	entity_t		cl_temp_entities[MAX_TEMP_ENTITIES];
 extern	beam_t			cl_beams[MAX_BEAMS];
 extern	entity_t		*cl_visedicts[MAX_VISEDICTS];

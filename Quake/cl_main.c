@@ -524,8 +524,9 @@ static float CL_FlameNoise (double t, unsigned int seed)
 
 // fpa: how bright the torch burns now, 1 its usual. It burns nearly still, and
 // at random moments does one of six things, never the same twice running, each
-// time with its own length, strength and pace, and a random rest after it
-static float CL_TorchFlicker (void)
+// time with its own length, strength and pace, and a random rest after it. Each
+// flame has its own state and noise (seed), so no two burn in step
+float CL_TorchFlicker (fpaflame_t *f, unsigned int seed)
 {
 	static const struct { float shortest, longest; } kinds[6] =
 	{
@@ -536,36 +537,33 @@ static float CL_TorchFlicker (void)
 		{0.3f, 0.5f},	// dip: short and dark
 		{0.8f, 1.6f},	// gutter: nearly blown out, sputtering
 	};
-	static int		kind;
-	static double	start, end, next;
-	static float	size, skew;
 	float			bright, u;
 
-	if (cl.time >= next || cl.time < start)
+	if (cl.time >= f->next || cl.time < f->start)
 	{
 		int pick = rand () % 11;	// the gutter is the rare one
 		pick = pick == 10 ? 5 : pick / 2;
-		kind = pick == kind ? (kind + 1 + rand () % 4) % 5 : pick;
-		start = cl.time;
-		end = start + kinds[kind].shortest + (kinds[kind].longest - kinds[kind].shortest) * (rand () % 1000) / 1000.0;
-		next = end + 0.2 + 1.6 * (rand () % 1000) / 1000.0;
-		size = 0.5f + 0.5f * (rand () % 1000) / 1000.f;
-		skew = 0.7f + 0.7f * (rand () % 1000) / 1000.f;	// it peaks early or late
+		f->kind = pick == f->kind ? (f->kind + 1 + rand () % 4) % 5 : pick;
+		f->start = cl.time;
+		f->end = f->start + kinds[f->kind].shortest + (kinds[f->kind].longest - kinds[f->kind].shortest) * (rand () % 1000) / 1000.0;
+		f->next = f->end + 0.2 + 1.6 * (rand () % 1000) / 1000.0;
+		f->size = 0.5f + 0.5f * (rand () % 1000) / 1000.f;
+		f->skew = 0.7f + 0.7f * (rand () % 1000) / 1000.f;	// it peaks early or late
 	}
 
-	bright = 1.f + 0.012f * CL_FlameNoise (cl.time * 3.0, 1) + 0.012f * CL_FlameNoise (cl.time * 11.0, 2);
-	if (cl.time >= end)
+	bright = 1.f + 0.012f * CL_FlameNoise (cl.time * 3.0, seed + 1) + 0.012f * CL_FlameNoise (cl.time * 11.0, seed + 2);
+	if (cl.time >= f->end)
 		return bright;
-	u = sin (M_PI * pow ((cl.time - start) / (end - start), skew));
-	u *= u * size;
-	switch (kind)
+	u = sin (M_PI * pow ((cl.time - f->start) / (f->end - f->start), f->skew));
+	u *= u * f->size;
+	switch (f->kind)
 	{
-	case 0: return bright + u * 0.09f * CL_FlameNoise (cl.time * 17.0, 3);
-	case 1: return bright - u * (0.13f + 0.04f * CL_FlameNoise (cl.time * 6.0, 4));
-	case 2: return bright + u * (0.10f + 0.03f * CL_FlameNoise (cl.time * 7.0, 5));
+	case 0: return bright + u * 0.09f * CL_FlameNoise (cl.time * 17.0, seed + 3);
+	case 1: return bright - u * (0.13f + 0.04f * CL_FlameNoise (cl.time * 6.0, seed + 4));
+	case 2: return bright + u * (0.10f + 0.03f * CL_FlameNoise (cl.time * 7.0, seed + 5));
 	case 3: return bright + u * 0.15f;
 	case 4: return bright - u * 0.17f;
-	default: return bright - u * (0.24f + 0.13f * CL_FlameNoise (cl.time * 10.0, 6));
+	default: return bright - u * (0.24f + 0.13f * CL_FlameNoise (cl.time * 10.0, seed + 6));
 	}
 }
 
@@ -614,7 +612,8 @@ static void CL_CarriedLight (void)
 		// same everywhere; its reach never changes (that made the whole pool of
 		// light throb). Dimmer is redder. The flame stands taller when it burns
 		// brighter and quivers a little, so shadows tremble in place.
-		float bright = 0.95f * CL_TorchFlicker ();
+		static fpaflame_t flame;
+		float bright = 0.95f * CL_TorchFlicker (&flame, 0);
 		dl->color[0] *= bright;
 		dl->color[1] *= pow (bright, 1.25f);
 		dl->color[2] *= pow (bright, 1.6f);

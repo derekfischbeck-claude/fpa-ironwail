@@ -120,6 +120,25 @@ static float		fpa_posts[FPA_MAX_POSTS][4];	// what stands in the snow: x, y, rad
 static int			fpa_numposts = -1;			// -1 until worked out for these props
 static void			FPA_DrawProps (void);
 
+// lights: the torches on the dungeon's walls (the server's fpa-lights.c)
+#define FPA_MAX_LIGHTS	256		// the server's FPA_LIGHTS_MAX
+typedef struct
+{
+	qboolean	used;
+	float		origin[3], yaw, radius;		// the flame's middle
+	float		share;						// of its light that is added to the picture
+	float		bright;						// its flicker now, 1 its usual
+	float		dist;						// from the eye
+	fpaflame_t	flame;
+	entity_t	torch, fire;
+} fpalight_t;
+
+static cvar_t		fpa_nearest_lights = {"fpa_nearest_lights", "24", CVAR_NONE};	// so many light the picture at once
+static fpalight_t	fpa_lights[FPA_MAX_LIGHTS];
+static int			fpa_nearlights[FPA_MAX_LIGHTS], fpa_numnear;	// nearest first
+static void			FPA_LightLine (const char *line);
+static void			FPA_DrawLights (void);
+
 /*
 =============
 The socket
@@ -593,6 +612,7 @@ void FPA_AddThings (void)
 	FPA_DrawList (fpa_monsters, dt);
 	FPA_DrawList (fpa_objects, dt);
 	FPA_DrawProps ();
+	FPA_DrawLights ();
 }
 
 /*
@@ -690,6 +710,8 @@ static void FPA_ClearThings (void)
 	memset (fpa_objects, 0, sizeof (fpa_objects));
 	fpa_numprops = 0;
 	fpa_numposts = -1;
+	memset (fpa_lights, 0, sizeof (fpa_lights));
+	fpa_numnear = 0;
 }
 
 /*
@@ -792,6 +814,111 @@ static void FPA_DrawProps (void)
 	}
 }
 
+/*
+light <id> torch <fx> <fy> <yaw> <light>: a torch on the wall at that point (as
+prop's), facing that way, as bright and far as a carried light of that value
+(cl_main.c CL_CarriedLight); gone light <id>. Its flame burns TORCH_OUT units
+off the wall and TORCH_UP off the floor (polearms_blend.py walltorch).
+*/
+#define TORCH_OUT	11.f
+#define TORCH_UP	82.f
+
+static void FPA_LightLine (const char *line)
+{
+	int			id, fx, fy, yaw, light;
+	fpalight_t	*l;
+
+	if (sscanf (line, "gone light %d", &id) == 1)
+	{
+		if (id >= 0 && id < FPA_MAX_LIGHTS)
+			fpa_lights[id].used = false;
+		return;
+	}
+	if (sscanf (line, "light %d torch %d %d %d %d", &id, &fx, &fy, &yaw, &light) != 5 || id < 0 || id >= FPA_MAX_LIGHTS)
+		return;
+	l = &fpa_lights[id];
+	memset (l, 0, sizeof (*l));
+	l->used = true;
+	l->yaw = yaw;
+	l->origin[0] = fx + TORCH_OUT * cos (DEG2RAD (yaw));
+	l->origin[1] = fpa_level.h * FPA_SQUARE - fy + TORCH_OUT * sin (DEG2RAD (yaw));
+	l->origin[2] = TORCH_UP;
+	l->radius = (light - 1 + 0.5f) * FPA_SQUARE;
+	l->bright = 1.f;
+	// a lit room's even light is its torches' already: the rest burnt the wall out
+	fx = (int) (l->origin[0] / FPA_SQUARE);
+	fy = fpa_level.h - 1 - (int) (l->origin[1] / FPA_SQUARE);
+	l->share = fx >= 0 && fy >= 0 && fx < fpa_level.w && fy < fpa_level.h && fpa_level.glow[fy * fpa_level.w + fx] ? 0.4f : 0.85f;
+}
+
+static int FPA_NearerLight (const void *a, const void *b)
+{
+	float x = fpa_lights[*(const int *) a].dist, y = fpa_lights[*(const int *) b].dist;
+	return x < y ? -1 : x > y;
+}
+
+// each torch and its flame, taller when it burns brighter; the nearest light
+// the picture (FPA_Lights)
+static void FPA_DrawLights (void)
+{
+	int			i;
+	fpalight_t	*l;
+	vec3_t		d;
+
+	fpa_numnear = 0;
+	for (i = 0, l = fpa_lights; i < FPA_MAX_LIGHTS; i++, l++)
+	{
+		if (!l->used)
+			continue;
+		VectorSubtract (l->origin, r_refdef.vieworg, d);
+		l->dist = VectorLength (d);
+		l->bright = 0.95f * CL_TorchFlicker (&l->flame, 16 * (i + 1));
+		fpa_nearlights[fpa_numnear++] = i;
+		if (cl_numvisedicts + 2 > MAX_VISEDICTS)
+			continue;
+		l->torch.model = Mod_ForName ("progs/walltorch.mdl", false);
+		l->fire.model = Mod_ForName ("progs/flame.mdl", false);
+		if (!l->torch.model || !l->fire.model)
+			continue;
+		l->torch.scale = ENTSCALE_DEFAULT;
+		l->torch.origin[0] = l->origin[0] - TORCH_OUT * cos (DEG2RAD (l->yaw));
+		l->torch.origin[1] = l->origin[1] - TORCH_OUT * sin (DEG2RAD (l->yaw));
+		l->torch.origin[2] = 0.f;
+		l->torch.angles[1] = l->yaw;
+		cl_visedicts[cl_numvisedicts++] = &l->torch;
+		l->fire.scale = CLAMP (12, (int) (ENTSCALE_DEFAULT * (0.25f + 0.8f * l->bright) + 0.5f), 20);
+		VectorCopy (l->origin, l->fire.origin);
+		l->fire.origin[2] -= 7.f;		// the flame's foot, in the torch's head
+		l->fire.angles[1] = l->yaw;
+		l->fire.frame = (int) (cl.time * 14.0 + i * 5) % q_max (l->fire.model->numframes, 1);
+		cl_visedicts[cl_numvisedicts++] = &l->fire;
+	}
+	qsort (fpa_nearlights, fpa_numnear, sizeof (fpa_nearlights[0]), FPA_NearerLight);
+	fpa_numnear = CLAMP (0, (int) fpa_nearest_lights.value, fpa_numnear);
+}
+
+int FPA_Lights (float (*out)[8], int max, qboolean steady)
+{
+	int		i, n = q_min (fpa_numnear, max);
+
+	if (!cl.worldmodel || !FPA_IsLevel (cl.worldmodel->name))
+		return 0;
+	for (i = 0; i < n; i++)
+	{
+		// the carried light's color, and dimmer is redder (cl_main.c CL_CarriedLight)
+		const fpalight_t *l = &fpa_lights[fpa_nearlights[i]];
+		float bright = steady ? 0.95f : l->bright, scale = l->share * 320.f / l->radius;
+		VectorCopy (l->origin, out[i]);
+		out[i][2] += 6.f * (bright - 0.95f);
+		out[i][3] = l->radius * 1.25f;
+		out[i][4] = 0.6f * scale * bright;
+		out[i][5] = 0.47f * scale * pow (bright, 1.25f);
+		out[i][6] = 0.3f * scale * pow (bright, 1.6f);
+		out[i][7] = steady ? 0.f : -2.f;	// a torch's falloff (gl_shaders.h FPA_FlameFall)
+	}
+	return n;
+}
+
 // takes in a reply; true if it held a new level
 static qboolean FPA_Apply (const char *reply)
 {
@@ -862,6 +989,8 @@ static qboolean FPA_Apply (const char *reply)
 				fpa_piecesdirty = true;
 			}
 		}
+		else if (!strncmp (line, "light ", 6) || !strncmp (line, "gone light ", 11))
+			FPA_LightLine (line);
 		else if (!strncmp (line, "monster ", 8) || !strncmp (line, "object ", 7) || !strncmp (line, "body ", 5)
 			|| !strncmp (line, "mood ", 5) || !strncmp (line, "gone ", 5) || !strncmp (line, "windup ", 7))
 			FPA_ThingLine (line);
@@ -1269,6 +1398,27 @@ static void FPA_GotoProp_f (void)
 	Con_Printf ("prop %d %s: square %d %d\n", n, p->name, fpa_movedx, fpa_movedy);
 }
 
+// testing aid: fpa_gotolight <n> [squares] [turn]: stand some squares (2) in
+// front of the level's nth torch, facing it, turned by turn degrees
+static void FPA_GotoLight_f (void)
+{
+	int		i, n = atoi (Cmd_Argv (1)), d = Cmd_Argc () > 2 ? atoi (Cmd_Argv (2)) : 2;
+	float	yaw;
+
+	if (Cmd_Argc () < 2 || n < 0 || n >= FPA_MAX_LIGHTS || !fpa_lights[n].used)
+	{
+		for (i = n = 0; i < FPA_MAX_LIGHTS; i++)
+			n += fpa_lights[i].used;
+		Con_Printf ("fpa_gotolight <n> [squares] [turn]: %d lights\n", n);
+		return;
+	}
+	yaw = DEG2RAD (fpa_lights[n].yaw);
+	fpa_moved = true;
+	fpa_movedx = (int) floor ((fpa_lights[n].origin[0] + d * FPA_SQUARE * cos (yaw)) / FPA_SQUARE);
+	fpa_movedy = fpa_level.h - 1 - (int) floor ((fpa_lights[n].origin[1] + d * FPA_SQUARE * sin (yaw)) / FPA_SQUARE);
+	fpa_gotoyaw = anglemod (fpa_lights[n].yaw + 180.f + (Cmd_Argc () > 3 ? (float) atof (Cmd_Argv (3)) : 0.f));
+}
+
 // testing aid: fpa_testprop <model> [ahead] [left] [turn] [skin]: the model
 // progs/<model>.mdl stood on the floor ahead units (96) in front of you and
 // left units (0) to your left, facing you, turned by turn degrees (0), in its
@@ -1408,7 +1558,9 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_gotoprop", FPA_GotoProp_f);
 	Cmd_AddCommand ("fpa_testprop", FPA_TestProp_f);
+	Cmd_AddCommand ("fpa_gotolight", FPA_GotoLight_f);
 	Cvar_RegisterVariable (&fpa_holdsky);
+	Cvar_RegisterVariable (&fpa_nearest_lights);
 	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
 	Cmd_AddCommand ("fpa_testswing", FPA_TestSwing_f);
 }

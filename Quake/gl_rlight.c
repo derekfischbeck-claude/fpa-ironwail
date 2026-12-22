@@ -515,6 +515,8 @@ void FPA_UpdateProbes (void)
 			all[n].minlight = 0.f;
 			n++;
 		}
+	// the level's own, as the player's: without their flicker
+	n += FPA_Lights ((float (*)[8]) (all + n), MAX_DLIGHTS - n, true);
 	for (i = 0; i < fpa_numfixed && n < MAX_DLIGHTS; i++, n++)
 	{
 		float scale = d_lightstylevalue[fpa_fixed[i].style] / 256.f;
@@ -854,6 +856,20 @@ void R_PushDlights (void)
 		out->color[1] = l->color[1] * scale;
 		out->color[2] = l->color[2] * scale;
 		out->minlight = 0.f;
+	}
+
+	// fpa: the lights standing in the level (wall torches)
+	{
+		float	lights[MAX_DLIGHTS][8];
+		int		count = FPA_Lights (lights, MAX_DLIGHTS - r_framedata.numlights, false);
+		for (i = 0; i < count; i++)
+		{
+			for (j = 0; j < 4; j++)
+				if (DotProduct (frustum[j].normal, lights[i]) - frustum[j].dist + lights[i][3] < 0.f)
+					break;
+			if (j == 4)
+				memcpy (&r_lightbuffer.lights[r_framedata.numlights++], lights[i], sizeof (lights[i]));
+		}
 	}
 
 	GL_BeginGroup ("Light clustering");

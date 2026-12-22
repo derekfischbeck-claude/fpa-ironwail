@@ -40,6 +40,7 @@ qboolean	FPA_IsLevel (const char *modelname);	// a map built from Angband's leve
 void		FPA_DrawRing (void);		// gl_screen.c, with the crosshair: the energy ring
 float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon in view, -1 at rest
 qboolean	FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend);	// a monster model's pose
+int			FPA_Lights (float (*out)[8], int max, qboolean steady);	// gl_rlight.c: the lights standing in the level, nearest first, as gpulight_t: place, radius, color, falloff
 int			FPA_SnowPosts (const vec3_t eye, float range, float *out, int max);	// gl_rlight.c: the props' posts within range, x y radius height each
 
 // fpa_level.c
