@@ -921,6 +921,13 @@ NOISE_FUNCTIONS
 "	return vec4(c, smoothstep(-0.03, 0.02, z) * (1. - 0.6 * FPASkyLight.w * smoothstep(0., 0.3, FPASun.z)));\n"\
 "}\n"\
 "\n"\
+"// what brings a cloud's brightest down under white, their shading kept: only\n"\
+"// the sun is white\n"\
+"float FPA_UnderWhite(float m)\n"\
+"{\n"\
+"	return m > 0.5 ? (0.5 + 0.38 * (1. - exp(-(m - 0.5) / 0.5))) / m : 1.;\n"\
+"}\n"\
+"\n"\
 "// one layer's color: the open sky's light, and the sun's by how lit it is,\n"\
 "// shaded on the side away from the sun (shade) and darker where it is thick\n"\
 "vec3 FPA_CloudColor(vec4 sun, float shade, float dark, float cs)\n"\
@@ -930,7 +937,8 @@ NOISE_FUNCTIONS
 "	vec3 c = amb * 0.75 + sun.rgb * 0.8 * sun.a * shade * (1. - dark);\n"\
 "	c += sun.rgb * pow(max(cs, 0.), 6.) * 0.35 * sun.a;\n"\
 "	c += FPAMoonColor.rgb * 3.;\n"\
-"	return c * (1. - dark) * (1. - 0.4 * FPAWeather.w);\n"\
+"	c *= (1. - dark) * (1. - 0.4 * FPAWeather.w);\n"\
+"	return c * FPA_UnderWhite(max(c.r, max(c.g, c.b)));\n"\
 "}\n"\
 "\n"\
 "// how much a density covers at a given cover (0 none, 1 all)\n"\
@@ -1156,26 +1164,27 @@ NOISE_FUNCTIONS
 "		col = mix(col, face, 1. - cover * 0.5);\n"\
 "	}\n"\
 "\n"\
-"	// the sun (DESIGN.md \"The sun's disc\"): a disc 3.6 degrees across\n"\
-"	// (7 times the real sun, which looks far bigger than it is), crisp low\n"\
-"	// down and melting into its own glare high up, where it can't be looked at, its rim a little darker and redder; warm white and\n"\
-"	// brightest high up, deep orange and dimmer low down; a tight halo (gone by\n"\
-"	// about 6 degrees) and a faint haze (by about 8), the haze spreading along\n"\
-"	// the horizon rather than up when the sun is low; all hidden by cloud\n"\
+"	// the sun (DESIGN.md \"The sun's disc\"): a disc 4.6 degrees across, the\n"\
+"	// moon's size, warm and brightest high up, deep orange and dimmer low down; crisp\n"\
+"	// low down, melting into its own glare high up, where it can't be looked at\n"\
 "	float cs = dot(d, FPASun.xyz);\n"\
 "	float low = smoothstep(0., 0.34, FPASun.z);	// 0 on the horizon, 1 from 20 degrees up\n"\
-"	vec3 suncol = mix(vec3(1., 0.4, 0.1), vec3(1., 0.95, 0.84), low);\n"\
+"	vec3 suncol = mix(vec3(1., 0.4, 0.1), vec3(1., 0.95, 0.8), low);\n"\
 "	float sa = degrees(acos(clamp(dot(dt, st), -1., 1.)));\n"\
-"	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
-"	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
 "	float up = clear * step(-0.1, FPASun.z);\n"\
-"	col += suncol * (0.45 * exp(-sa / 1.5) + mix(0.07, 0.3, low) * exp(-sh / mix(3., 4.5, low))) * up;\n"\
-"	float rim = sa / 1.8, soft = mix(0.04, 0.5, low);\n"\
+"	float rim = sa / 2.3, soft = mix(0.04, 0.5, low);\n"\
 "	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
-"	col = mix(col, disc, (1. - smoothstep(1.8 - soft, 1.8 + soft, sa)) * up);\n"\
+"	col = mix(col, disc, (1. - smoothstep(2.3 - soft, 2.3 + soft, sa)) * up);\n"\
 "\n"\
 "	if (h > 0.)\n"\
 "		col = FPA_Clouds(col, d, h, cs);\n"\
+"\n"\
+"	// its glare is in the eye, so it lies over the clouds too: bright and tight round\n"\
+"	// the disc, then warm and wide, spreading along the horizon when the sun is low\n"\
+"	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
+"	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
+"	float glare = 0.6 * exp(-max(sa - 2., 0.) / 1.6) + mix(0.1, 0.4, low) * exp(-sh / mix(3., 7., low));\n"\
+"	col = mix(col, max(col, mix(vec3(1., 0.45, 0.15), vec3(1., 0.93, 0.72), low)), min(glare, 1.) * up);\n"\
 "	return col + vec3(0.75, 0.8, 1.) * FPASunColor.w * 0.9;\n"\
 "}\n"\
 
@@ -3232,11 +3241,11 @@ FPA_SKY_FUNCS
 "		float powder = 1. - exp(-rho * 16.);\n"
 "		float h = clamp((p.z - FPA_CU_BASE) / (top - FPA_CU_BASE), 0., 1.);\n"
 "		vec3 lit = sunc * tl * powder * phase * 0.3 + amb * mix(0.36, 0.8, h);\n"
-"		// the brightest eased toward a little over white, keeping their color (a\n"
+"		// the brightest eased toward a little under white, keeping their color (a\n"
 "		// gold edge stays gold)\n"
 "		float m = max(lit.r, max(lit.g, lit.b));\n"
-"		if (m > 0.8)\n"
-"			lit *= (0.8 + 0.35 * (1. - exp(-(m - 0.8) / 0.35))) / m;\n"
+"		if (m > 0.7)\n"
+"			lit *= (0.7 + 0.25 * (1. - exp(-(m - 0.7) / 0.35))) / m;\n"
 "		float a = 1. - exp(-rho * SIG * dt);\n"
 "		acc += trans * a * lit;\n"
 "		trans *= 1. - a;\n"
