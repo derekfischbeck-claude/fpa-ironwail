@@ -97,6 +97,7 @@ typedef struct
 	double		switchtime;			// since a change of animation
 	const char	*weapon;			// a model held in its hand, or NULL
 	int			sign;				// what it shows: fpa-wits.h FPA_SIGN_*, 0 for nothing
+	double		signtime;			// since when
 	qboolean	turned;				// its facing has been set
 	qboolean	face;				// it keeps facing you, whichever way it goes
 	entity_t	ent, held;
@@ -283,7 +284,9 @@ floor; the attack's blow lands at its strike frame
 typedef struct fpaanims_s
 {
 	int		idle[2], walk[2], run[2], attack[2];
-	int		signs[7][2];		// by sign: 0 unused, guard, point, call, left, right, beg
+	int		signs[9][2];		// by sign: 0 unused, guard, point, call, left, right, beg,
+								// sheathe (once), away (standing; moving, the two below)
+	int		away_walk[2], away_run[2];
 	float	idle_seconds, walk_cycle, run_cycle;
 	int		strike;
 	float	recover;			// seconds from the blow to the end
@@ -291,24 +294,25 @@ typedef struct fpaanims_s
 } fpaanims_t;
 
 // one for each way of holding a weapon: one-handed, the two-handed axe, the two-handed spear;
-// begging is the same for all, the weapon put away
+// with the weapon put away all are the same
 static const fpaanims_t fpa_human_anims[3] =
 {
-	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {262, 4}},
+	{{0, 24}, {24, 16}, {40, 12}, {52, 12}, {{0, 0}, {64, 8}, {72, 2}, {74, 4}, {78, 4}, {82, 4}, {262, 4}, {218, 8}, {234, 4}}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
-	{{86, 8}, {94, 12}, {106, 12}, {118, 12}, {{0, 0}, {130, 8}, {138, 2}, {140, 4}, {144, 4}, {148, 4}, {262, 4}},
+	{{86, 8}, {94, 12}, {106, 12}, {118, 12}, {{0, 0}, {130, 8}, {138, 2}, {140, 4}, {144, 4}, {148, 4}, {262, 4}, {226, 8}, {234, 4}}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.55f, 3.f * 28.f},
-	{{152, 8}, {160, 12}, {172, 12}, {184, 12}, {{0, 0}, {196, 8}, {204, 2}, {206, 4}, {210, 4}, {214, 4}, {262, 4}},
+	{{152, 8}, {160, 12}, {172, 12}, {184, 12}, {{0, 0}, {196, 8}, {204, 2}, {206, 4}, {210, 4}, {214, 4}, {262, 4}, {226, 8}, {234, 4}}, {238, 12}, {250, 12},
 		4.f, 1.00f * 28.f, 2.22f * 28.f, 6, 0.45f, 3.f * 28.f},
 };
-static const float fpa_sign_seconds[7] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f};	// a loop of each
+static const float fpa_sign_seconds[9] = {1.f, 3.f, 0.7f, 0.5f, 0.6f, 0.6f, 0.45f, 1.f, 4.f};	// a loop of each
 
 // people differ in height (user, 2026-12-22: "some should be short, but some should be
 // tall"): of 20, one 1.56 m, three 1.67, six 1.78 (the model's own), seven 1.89, three 2.00
 static const byte fpa_human_heights[20] =
 	{14, 15, 15, 15, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18};
 
-enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK, FPA_ANIM_SIGN};
+enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK, FPA_ANIM_AWAY_WALK, FPA_ANIM_AWAY_RUN, FPA_ANIM_SIGN};
+enum {FPA_SIGN_SHEATHE = 7, FPA_SIGN_AWAY = 8};	// fpa-wits.h
 
 static const struct
 {
@@ -418,7 +422,10 @@ static void FPA_ThingLine (const char *line)
 	{
 		if ((t = FPA_Thing (fpa_monsters, id, false)) != NULL)
 		{
-			t->sign = CLAMP (0, x, (int) countof (fpa_sign_seconds) - 1);
+			x = CLAMP (0, x, (int) countof (fpa_sign_seconds) - 1);
+			if (x != t->sign)
+				t->signtime = cl.time;
+			t->sign = x;
 			t->face = y != 0;
 		}
 	}
@@ -553,7 +560,12 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 			return FPA_ThingPose (e, numframes, a, b, blend);
 		}
 	}
-	else if (t->sign > 1)
+	else if (t->sign == FPA_SIGN_SHEATHE)
+	{
+		anim = FPA_ANIM_SIGN + t->sign, first = an->signs[t->sign][0], count = an->signs[t->sign][1], loop = false;
+		f = q_min ((float) (cl.time - t->signtime) / fpa_sign_seconds[t->sign], 1.f) * (count - 1);
+	}
+	else if (t->sign > 1 && !(t->sign == FPA_SIGN_AWAY && cl.time - t->movetime < 0.3))
 	{
 		anim = FPA_ANIM_SIGN + t->sign, first = an->signs[t->sign][0], count = an->signs[t->sign][1];
 		f = fmodf ((float) cl.time / fpa_sign_seconds[t->sign], 1.f) * count;
@@ -561,9 +573,14 @@ qboolean FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend
 	else if (cl.time - t->movetime < 0.3)
 	{
 		qboolean run = t->speed / 1.2f > an->run_above;
+		const int *gait = run ? an->run : an->walk;
 		anim = run ? FPA_ANIM_RUN : FPA_ANIM_WALK;
-		first = run ? an->run[0] : an->walk[0];
-		count = run ? an->run[1] : an->walk[1];
+		if (t->sign == FPA_SIGN_AWAY)
+		{
+			gait = run ? an->away_run : an->away_walk;
+			anim = run ? FPA_ANIM_AWAY_RUN : FPA_ANIM_AWAY_WALK;
+		}
+		first = gait[0], count = gait[1];
 		f = t->phase * count;
 	}
 	else if (t->sign == 1)
