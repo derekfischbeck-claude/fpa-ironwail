@@ -49,6 +49,7 @@ byte		*FPA_MakeModel (const char *name, int *size);	// gl_model.c: a model made 
 int			FPA_PieceSquare (int submodel, int *kind);	// the square a door or block piece sits on
 void		FPA_CheckLevel_f (void);	// testing aid fpa_checklevel: the built map against the level
 qboolean	FPA_HasFace (int ix, int iy, int face);	// gl_rlight.c: the square (iy north) is open and has that face: 0 +x, 1 -x, 2 +y, 3 -y (a wall facing that way), 4 the floor, 5 the ceiling
+int			FPA_ShopDoors (float (*out)[5], int max);	// gl_rlight.c: the town's shop entrances: x y, the way out of each, how wide
 #define FPA_PIECE_PANEL	0		// a door's panel, shown while the door is closed
 #define FPA_PIECE_BLOCK	1		// a secret door's stone or rubble, a whole square
 

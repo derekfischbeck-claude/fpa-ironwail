@@ -147,6 +147,26 @@ static int WallTexture (char c)
 	}
 }
 
+int FPA_ShopDoors (float (*out)[5], int max)
+{
+	static const int	side[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	int					ix, iy, i, n = 0;
+
+	for (iy = 0; iy < fpa_level.h && !fpa_level.depth; iy++)
+		for (ix = 0; ix < fpa_level.w; ix++)
+			for (i = 0; i < 4 && n < max; i++)
+			{
+				if (WallTexture (Square (ix, iy)) != TX_SHOP || Square (ix + side[i][0], iy + side[i][1]) != '.')
+					continue;
+				out[n][0] = (ix + 0.5f + 0.5f * side[i][0]) * FPA_SQUARE;
+				out[n][1] = (iy + 0.5f + 0.5f * side[i][1]) * FPA_SQUARE;
+				out[n][2] = side[i][0];
+				out[n][3] = side[i][1];
+				out[n++][4] = 48.f;
+			}
+	return n;
+}
+
 static int FloorTexture (char c)
 {
 	switch (c)

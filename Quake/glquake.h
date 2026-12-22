@@ -455,6 +455,7 @@ typedef struct gpuframedata_s {
 	float	fpacloudsb[4];		// fpa: cumulonimbus, altocumulus, altostratus, cirrus
 	float	fpacloudsc[4];		// fpa: cirrostratus, cirrocumulus, -, -
 	float	fpaskyview[4];		// fpa: the view's corner in its framebuffer (x, y), in town the height the sky starts at (0: no short cuts), the sky picture's pixel in screen pixels (w)
+	float	fpaground[4];		// fpa: x: no lying snow above this is trodden
 	int		fpakeep[4];			// fpa: kept light (gl_rlight.c FPA_KeepFrame): a chunk's texels a side (0 off), tiles across the atlas, the carried light's first tile, its reach in squares (-1 not kept)
 	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)
 	unsigned	fpakeepmask[4];	// fpa: which of Lights are kept: wall torches (x, y), the carried light (z, w)

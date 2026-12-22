@@ -1327,6 +1327,303 @@ static qboolean FPA_SnowStopped (int x, int y, int dx, int dy, float z)
 	return false;
 }
 
+/*
+=============
+fpa: trodden snow
+
+How trodden the lying snow is everywhere on the map, a byte for each square unit: 0 as
+it fell, 255 cleared. The snow stands that much lower there, and thin snow wears through
+(gl_shaders.h, FPATreadTex). Each step leaves a print and packs the snow round it a
+little, so a way often walked lies flat; new snow fills it all in again. People keep the
+way to a door clear.
+With no snow, grass is pressed down by a step and springs back in a few seconds; what
+each step wears off it stays off, a trail in the end, until spring grows it back.
+Two bytes a unit: how trodden the snow is, or while there is none how pressed the grass;
+and how worn the grass.
+=============
+*/
+#define FPA_TREAD_WALKED	230		// the most that feet do
+static byte		*fpa_tread;
+static int		fpa_treadw, fpa_treadh, fpa_treadunit;
+static GLuint	fpa_treadtexture;
+static int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and highest x, y still to send; ever trodden
+static float	fpa_treadground, fpa_treaddepth;
+static qboolean	fpa_treadsnow;		// the first byte is snow's
+static byte		*fpa_grass;			// each column of the grid: grass underfoot
+static double	fpa_turnnow;
+extern double	fpa_dayturns;
+extern int		fpa_seasondays;
+static struct
+{
+	int		box[4];
+	double	time;
+} fpa_pressed[64];					// the last steps on grass
+
+
+static void FPA_TreadGrow (int box[4], int x0, int y0, int x1, int y1)
+{
+	if (box[2] <= box[0])
+	{
+		box[0] = x0; box[1] = y0; box[2] = x1; box[3] = y1;
+		return;
+	}
+	box[0] = q_min (box[0], x0); box[1] = q_min (box[1], y0);
+	box[2] = q_max (box[2], x1); box[3] = q_max (box[3], y1);
+}
+
+// an oval at p, long by wide, lying along (c, s): much more trodden in its middle, none at its
+// rim; at most most. hard: the share of it that is flat. clear: no less than much, not added. worn: 1 for the grass's wear
+static void FPA_Tread (const float *p, float c, float s, float length, float wide, float much, float most, float hard, qboolean clear, int worn)
+{
+	float	unit = fpa_treadunit, r = q_max (length, wide) + unit;
+	int		x, y, x0, x1, y0, y1;
+
+	x0 = (int) floor ((p[0] - r - fpa_gridorigin[0]) / unit); x1 = (int) ceil ((p[0] + r - fpa_gridorigin[0]) / unit);
+	y0 = (int) floor ((p[1] - r - fpa_gridorigin[1]) / unit); y1 = (int) ceil ((p[1] + r - fpa_gridorigin[1]) / unit);
+	x0 = q_max (x0, 0); y0 = q_max (y0, 0); x1 = q_min (x1, fpa_treadw); y1 = q_min (y1, fpa_treadh);
+	if (!fpa_tread || x0 >= x1 || y0 >= y1)
+		return;
+	for (y = y0; y < y1; y++)
+		for (x = x0; x < x1; x++)
+		{
+			byte	*t = &fpa_tread[(y * fpa_treadw + x) * 2 + worn];
+			float	dx = fpa_gridorigin[0] + (x + 0.5f) * unit - p[0], dy = fpa_gridorigin[1] + (y + 0.5f) * unit - p[1];
+			float	a = (dx * c + dy * s) / length, b = (dy * c - dx * s) / wide, d = sqrt (a * a + b * b), v;
+			if (d >= 1.f || *t >= most)
+				continue;
+			v = much * q_min (1.f, (1.f - d) / (1.f - hard));
+			v = clear ? q_max (v, *t) : *t + v;
+			*t = (byte) q_min (v, most);
+		}
+	FPA_TreadGrow (fpa_treaddirty, x0, y0, x1, y1);
+	FPA_TreadGrow (fpa_treadused, x0, y0, x1, y1);
+}
+
+// the way out from a door at p, wide across, the way (c, s): cleared at the door, only trodden farther out
+static void FPA_TreadWay (const float *p, float c, float s, float wide)
+{
+	float	d, at[2];
+
+	for (d = 0.f; d < 300.f; d += 2.f)
+	{
+		float	turn = 6.f * sin (d * 0.031f + p[0]) * q_min (d / 60.f, 1.f), far_ = CLAMP (0.f, (d - 110.f) / 190.f, 1.f);
+		float	rag = far_ > 0.f ? sin (d * 0.37f + p[0]) * 5.f + sin (d * 0.91f + p[1]) * 3.f : 0.f;	// nobody shovels straight
+		at[0] = p[0] + c * d - s * (turn + rag);
+		at[1] = p[1] + s * d + c * (turn + rag);
+		FPA_Tread (at, c, s, 16.f, (wide * 0.5f + 12.f) * (1.f - 0.45f * far_), far_ > 0.f ? 232.f - 160.f * far_ - fabs (rag) * 3.f : 255.f, 255.f, 0.6f, true, 0);
+	}
+}
+
+static void FPA_TreadDoors (void)
+{
+	int		i, k, n;
+	float	ways[64][5];
+
+	for (i = 0; i < fpa_numboxes; i++)
+	{
+		float	p[2], across[2];
+		if (fpa_box[i].at[2] + fpa_box[i].mins[2] > fpa_treadground + 24.f)
+			continue;		// a shutter
+		for (k = 0; k < 2; k++)
+		{
+			p[k] = fpa_box[i].at[k] + (fpa_box[i].mins[k] + fpa_box[i].maxs[k]) * 0.5f;
+			across[k] = fpa_box[i].maxs[k] - fpa_box[i].mins[k];
+		}
+		k = across[0] > across[1];		// both ways: indoors there is none to clear
+		FPA_TreadWay (p, k ? 0.f : 1.f, k ? 1.f : 0.f, q_max (across[0], across[1]));
+		FPA_TreadWay (p, k ? 0.f : -1.f, k ? -1.f : 0.f, q_max (across[0], across[1]));
+	}
+	n = FPA_IsLevel (cl.worldmodel->name) ? FPA_ShopDoors (ways, 64) : 0;
+	for (i = 0; i < n; i++)
+		FPA_TreadWay (ways[i], ways[i][2], ways[i][3], ways[i][4]);
+}
+
+// where the ground is grass, by its texture's name
+static void FPA_FindGrass (void)
+{
+	static const char *const	names[] = {"pasture", "grass", "heath", "meadow"};
+	qmodel_t	*m = cl.worldmodel;
+	int			i, j, k, x, y, lo[2], hi[2];
+
+	free (fpa_grass);
+	fpa_grass = (byte *) calloc (fpa_gridsize[0], fpa_gridsize[1]);
+	for (i = 0; i < m->nummodelsurfaces; i++)
+	{
+		msurface_t	*s = &m->surfaces[m->firstmodelsurface + i];
+		float		up = s->flags & SURF_PLANEBACK ? -s->plane->normal[2] : s->plane->normal[2];
+		if (up < 0.9f || s->texinfo->texnum < 0 || s->texinfo->texnum >= m->numtextures || !m->textures[s->texinfo->texnum]
+			|| fabs (s->mins[2] - fpa_treadground) > 24.f)
+			continue;
+		for (j = 0; j < (int) countof (names) && !strstr (m->textures[s->texinfo->texnum]->name, names[j]); j++)
+			;
+		if (j == countof (names))
+			continue;
+		for (k = 0; k < 2; k++)
+		{
+			lo[k] = q_max ((int) floor ((s->mins[k] + 0.5f - fpa_gridorigin[k]) / FPA_GRID_CELL), 0);
+			hi[k] = q_min ((int) floor ((s->maxs[k] - 0.5f - fpa_gridorigin[k]) / FPA_GRID_CELL), fpa_gridsize[k] - 1);
+		}
+		for (y = lo[1]; y <= hi[1]; y++)
+			for (x = lo[0]; x <= hi[0]; x++)
+				fpa_grass[y * fpa_gridsize[0] + x] = 1;
+	}
+}
+
+// takes less off one of the two bytes over a box
+static void FPA_TreadEase (const int box[4], int less, int worn)
+{
+	int		x, y;
+
+	for (y = box[1]; y < box[3]; y++)
+		for (x = box[0]; x < box[2]; x++)
+		{
+			byte *t = &fpa_tread[(y * fpa_treadw + x) * 2 + worn];
+			*t = q_max (*t - less, 0);
+		}
+	if (box[2] > box[0])
+		FPA_TreadGrow (fpa_treaddirty, box[0], box[1], box[2], box[3]);
+}
+
+// and sends what changed to the card
+static void FPA_TreadSend (void)
+{
+	int		*u = fpa_treaddirty;
+
+	if (u[2] <= u[0])
+		return;
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, fpa_treadw);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, u[0], u[1], u[2] - u[0], u[3] - u[1], GL_RG, GL_UNSIGNED_BYTE, fpa_tread + (u[1] * fpa_treadw + u[0]) * 2);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
+}
+
+static void FPA_TreadLevel (qboolean open, float ground)
+{
+	float	w = fpa_gridsize[0] * FPA_GRID_CELL, h = fpa_gridsize[1] * FPA_GRID_CELL;
+
+	free (fpa_tread);
+	fpa_tread = NULL;
+	fpa_treadw = fpa_treadh = fpa_treadunit = 1;
+	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
+	memset (fpa_treadused, 0, sizeof (fpa_treadused));
+	memset (fpa_pressed, 0, sizeof (fpa_pressed));
+	fpa_treadground = ground;
+	fpa_treaddepth = 0.f;
+	fpa_treadsnow = false;
+	if (open)
+	{
+		while (w * h / (fpa_treadunit * fpa_treadunit) > 64e6f || q_max (w, h) / fpa_treadunit > 16384.f)
+			fpa_treadunit *= 2;
+		fpa_treadw = (int) w / fpa_treadunit;
+		fpa_treadh = (int) h / fpa_treadunit;
+	}
+	fpa_tread = (byte *) calloc (fpa_treadw * 2, fpa_treadh);
+	if (open)
+		FPA_FindGrass ();
+	if (!fpa_treadtexture)
+		glGenTextures (1, &fpa_treadtexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_treadtexture, -1, "fpa trodden snow");
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RG8, fpa_treadw, fpa_treadh, 0, GL_RG, GL_UNSIGNED_BYTE, fpa_tread);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
+}
+
+// each frame: the player's steps, new snow filling the old ones in, grass springing back
+#define FPA_SPRING_STEPS	50		// spring grows worn grass back a fiftieth at a time
+
+static void FPA_TreadFrame (void)
+{
+	static vec3_t	last;
+	static float	gone;		// units walked since the last step
+	static int		steps, numpressed, grown;
+	static double	eased;
+	double			year;
+	float			depth = r_framedata.fpaclouds[3], d;
+	int				i;
+	entity_t		*me = &cl_entities[cl.viewentity];
+
+	if (!fpa_tread || fpa_treadw <= 1)
+		return;
+	if (fpa_treadsnow != (depth >= 1.f))
+	{
+		fpa_treadsnow = !fpa_treadsnow;
+		FPA_TreadEase (fpa_treadused, 255, 0);
+		memset (fpa_pressed, 0, sizeof (fpa_pressed));
+		if (fpa_treadsnow)
+			FPA_TreadDoors ();
+		fpa_treaddepth = depth;
+	}
+	else if (fpa_treadsnow && depth - fpa_treaddepth >= 1.f)
+	{	// 12 cm hides everything
+		FPA_TreadEase (fpa_treadused, (int) (255.f * q_min ((depth - fpa_treaddepth) / 12.f, 1.f)), 0);
+		FPA_TreadDoors ();
+		fpa_treaddepth = depth;
+	}
+	else
+		fpa_treaddepth = q_min (fpa_treaddepth, depth);		// melting: the prints stay
+
+	// the first quarter of the year is spring (FPA_SetupSky)
+	year = fpa_turnnow / (4.0 * fpa_seasondays * fpa_dayturns);
+	i = (int) (floor (year) * FPA_SPRING_STEPS + q_min ((year - floor (year)) * 4.0, 1.0) * FPA_SPRING_STEPS);
+	if (i > grown)
+		FPA_TreadEase (fpa_treadused, q_min (i - grown, FPA_SPRING_STEPS) * 256 / FPA_SPRING_STEPS, 1);
+	grown = i;
+	FPA_TreadSend ();
+
+	d = sqrt ((me->origin[0] - last[0]) * (me->origin[0] - last[0]) + (me->origin[1] - last[1]) * (me->origin[1] - last[1]));
+	if (cl.onground && d > 0.01f && d < 64.f && me->origin[2] - 24.f < fpa_treadground + 20.f && (gone += d) >= 20.f)	// 70 cm, a walking step
+	{
+		float	c = (me->origin[0] - last[0]) / d, s = (me->origin[1] - last[1]) / d, p[2];
+		float	out = (steps++ & 1 ? 4.2f : -4.2f) + 1.6f * sin (steps * 2.3f);	// no two alike
+		int		x, y;
+		gone = 0.f;
+		p[0] = me->origin[0] - s * out;
+		p[1] = me->origin[1] + c * out;
+		x = (int) ((p[0] - fpa_gridorigin[0]) / FPA_GRID_CELL);
+		y = (int) ((p[1] - fpa_gridorigin[1]) / FPA_GRID_CELL);
+		if (fpa_treadsnow)
+		{
+			FPA_Tread (p, c, s, 5.2f, 2.7f, 135.f, FPA_TREAD_WALKED, 0.5f, false, 0);
+			FPA_Tread (p, c, s, 11.f, 8.f, 26.f, FPA_TREAD_WALKED, 0.3f, false, 0);
+		}
+		else if (x >= 0 && y >= 0 && x < fpa_gridsize[0] && y < fpa_gridsize[1] && fpa_grass[y * fpa_gridsize[0] + x])
+		{
+			FPA_Tread (p, c, s, 6.f, 3.4f, 230.f, 255.f, 0.5f, true, 0);
+			FPA_Tread (p, c, s, 13.f, 8.f, 14.f, 255.f, 0.3f, false, 1);
+			i = numpressed++ & 63;
+			memcpy (fpa_pressed[i].box, fpa_treaddirty, sizeof (fpa_treaddirty));
+			fpa_pressed[i].time = cl.time;
+		}
+		FPA_TreadSend ();
+	}
+	VectorCopy (me->origin, last);
+
+	// grass lies three seconds, and is up again in three more
+	if (!fpa_treadsnow && fabs (cl.time - eased) >= 0.1)
+	{
+		eased = cl.time;
+		for (i = 0; i < 64; i++)
+			if (fpa_pressed[i].time > 0.0 && cl.time - fpa_pressed[i].time > 3.0)
+			{
+				FPA_TreadEase (fpa_pressed[i].box, 9, 0);
+				FPA_TreadSend ();
+				if (cl.time - fpa_pressed[i].time > 6.2)
+					fpa_pressed[i].time = 0.0;
+			}
+	}
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
+}
+
 static void FPA_BuildSnowField (const byte *cells)
 {
 	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
@@ -1470,10 +1767,14 @@ static void FPA_BuildSnowField (const byte *cells)
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	r_framedata.fpaground[0] = fpa_gridorigin[2] + zref * cell + 24.f;
 	free (count);
-	free (kind);
 	free (blown);
 	free (field);
+	for (x = 0; x < nx * ny && kind[x] != 1; x++)
+		;
+	FPA_TreadLevel (x < nx * ny, fpa_gridorigin[2] + zref * cell);
+	free (kind);
 }
 
 void FPA_BuildLightGrid (void)
@@ -2006,6 +2307,7 @@ void FPA_SetFrameLightGrid (void)
 			GL_BindNative (GL_TEXTURE14, GL_TEXTURE_2D, fpa_leadtexture);
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	}
+	FPA_TreadFrame ();
 	FPA_BuildSunStrips ();
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
@@ -2918,12 +3220,14 @@ FPA_DrawSnow
 
 The lying snow raised where it is deep enough to show, and banked into drifts
 by the wind it fell in (the shader reads the ground, what stands in the snow
-and the open sky from FPA_BuildSnowField): a square of quads round the eye, fixed to the world, a strip
-for each row.
+and the open sky from FPA_BuildSnowField): rings of quads round the eye, fixed to the world,
+each twice as coarse and as wide as the one inside it, a strip for each row; past the
+last, 8192 units off, the snow lies flat.
 =============
 */
-#define FPA_SNOW_QUADS	160		// a side
-#define FPA_SNOW_QUAD	8.f		// units a quad
+#define FPA_SNOW_QUADS	128		// a side of each ring
+#define FPA_SNOW_QUAD	8.f		// units a quad of the nearest
+#define FPA_SNOW_RINGS	5
 
 void FPA_DrawSnow (void)
 {
@@ -2937,15 +3241,16 @@ void FPA_DrawSnow (void)
 	GL_UseProgram (glprogs.fpa_snow);
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_snowtexture);
+	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_treadtexture);
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	GL_Uniform4fFunc (0, sin (a), cos (a), CLAMP (0.f, fpa_driftstrength.value, 100.f) / 100.f, depth);
-	n = FPA_SnowPosts (r_refdef.vieworg, FPA_SNOW_QUADS * FPA_SNOW_QUAD, posts, 64);
-	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, (float) n, 0.f);
+	n = FPA_SnowPosts (r_refdef.vieworg, 640.f, posts, 64);
+	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, (float) n, (float) FPA_SNOW_RINGS);
 	if (n)
 		GL_Uniform4fvFunc (2, n, posts);
-	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 2 * (FPA_SNOW_QUADS + 1), FPA_SNOW_QUADS);
+	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 2 * (FPA_SNOW_QUADS + 1), FPA_SNOW_QUADS * FPA_SNOW_RINGS);
 	GL_EndGroup ();
 }
 
