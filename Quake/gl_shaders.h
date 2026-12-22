@@ -1156,10 +1156,10 @@ NOISE_FUNCTIONS
 "		col = mix(col, face, 1. - cover * 0.5);\n"\
 "	}\n"\
 "\n"\
-"	// the sun (DESIGN.md \"The sun's disc\"): a crisp disc 1.2 degrees across\n"\
-"	// (twice the real sun), its rim a little darker and redder; warm white and\n"\
+"	// the sun (DESIGN.md \"The sun's disc\"): a crisp disc 2.4 degrees across\n"\
+"	// (4 times the real sun: easy to find), its rim a little darker and redder; warm white and\n"\
 "	// brightest high up, deep orange and dimmer low down; a tight halo (gone by\n"\
-"	// about 2 degrees) and a faint haze (by about 8), the haze spreading along\n"\
+"	// about 4 degrees) and a faint haze (by about 8), the haze spreading along\n"\
 "	// the horizon rather than up when the sun is low; all hidden by cloud\n"\
 "	float cs = dot(d, FPASun.xyz);\n"\
 "	float low = smoothstep(0., 0.34, FPASun.z);	// 0 on the horizon, 1 from 20 degrees up\n"\
@@ -1168,10 +1168,10 @@ NOISE_FUNCTIONS
 "	float de = degrees(asin(clamp(d.z, -1., 1.)) - asin(clamp(FPASun.z, -1., 1.)));\n"\
 "	float sh = sqrt(sa * sa + mix(3., 0., low) * de * de);\n"\
 "	float up = clear * step(-0.1, FPASun.z);\n"\
-"	col += suncol * (0.45 * exp(-sa / 0.5) + mix(0.07, 0.1, low) * exp(-sh / 3.)) * up;\n"\
-"	float rim = sa / 0.6;\n"\
+"	col += suncol * (0.45 * exp(-sa) + mix(0.07, 0.1, low) * exp(-sh / 3.)) * up;\n"\
+"	float rim = sa / 1.2;\n"\
 "	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
-"	col = mix(col, disc, (1. - smoothstep(0.57, 0.63, sa)) * up);\n"\
+"	col = mix(col, disc, (1. - smoothstep(1.17, 1.23, sa)) * up);\n"\
 "\n"\
 "	if (h > 0.)\n"\
 "		col = FPA_Clouds(col, d, h, cs);\n"\
@@ -3915,7 +3915,7 @@ FRAMEDATA_BUFFER
 "	vec3 nrm = vec3(0., 0., 1.);\n"
 "	if (col.a > 0.5)\n"
 "	{\n"
-"		// open ground 1, under a roof 2, in what stands in the snow 3 (hidden by it)\n"
+"		// open ground 1, under a roof 2, in what stands in the snow 3 (hidden by it), 4 with shelter behind\n"
 "		float e = col.a > 1.5 && col.a < 2.5 ? 0.8 * FPA_Shape(1. - FPA_Field(xy).g / 56.) : 1.;\n"
 "		e *= fade;\n"
 "		h = FPA_SnowHeight(xy, base, depth, hmax, hbank) * e;\n"
@@ -3934,6 +3934,7 @@ FRAMEDATA_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
 "\n"
+"layout(binding=6) uniform sampler2D FPASnowTex;\n"
 "layout(location=0) in vec3 in_pos;\n"
 "layout(location=1) in vec3 in_nrm;\n"
 "layout(location=2) in float in_h;\n"
@@ -3961,6 +3962,10 @@ FPA_PROBE_READ
 "void main()\n"
 "{\n"
 "	if (in_h < 0.8)\n"
+"		discard;\n"
+"	// none in a sheltered column, though the quad leans in from the wall\n"
+"	vec4 col = texelFetch(FPASnowTex, ivec2(floor((in_pos.xy - FPAGrid.xy) / FPAGrid.w)), 0);\n"
+"	if (col.a > 3.5 || (col.a > 1.5 && col.a < 2.5 && col.g > 60.))\n"
 "		discard;\n"
 "	vec3 n = normalize(in_nrm);\n"
 "	vec2 g = in_pos.xy;\n"

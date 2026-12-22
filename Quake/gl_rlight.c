@@ -474,7 +474,7 @@ A window is a brush entity, fpa_window, whose see-through texture is its lead.
 static struct
 {
 	char	model[16];
-	vec3_t	mins, maxs, color;
+	vec3_t	mins, maxs, color, at;	// at: where it hangs when shut
 	float	stood[2][4];			// where it was last frame
 	int		moved;					// the frame it last moved in
 } fpa_box[FPA_MAX_BOXES];			// the map's doors and shutters: every other brush entity
@@ -644,6 +644,7 @@ static void FPA_BuildFine (byte *cells)
 	vec3_t		corner, lo, hi;
 	const char	*data;
 	char		key[128], value[128], cls[64], model[16];
+	vec3_t		hung;
 
 	n = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2];
 	free (fpa_filled);
@@ -689,6 +690,7 @@ static void FPA_BuildFine (byte *cells)
 	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
 	{
 		cls[0] = model[0] = 0;
+		VectorCopy (vec3_origin, hung);
 		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
 		{
 			q_strlcpy (key, com_token, sizeof (key));
@@ -699,6 +701,8 @@ static void FPA_BuildFine (byte *cells)
 				q_strlcpy (cls, value, sizeof (cls));
 			else if (!strcmp (key, "model"))
 				q_strlcpy (model, value, sizeof (model));
+			else if (!strcmp (key, "origin"))
+				sscanf (value, "%f %f %f", &hung[0], &hung[1], &hung[2]);
 		}
 		k = model[0] == '*' ? atoi (model + 1) : 0;
 		if (k <= 0 || k >= cl.worldmodel->numsubmodels || !strcmp (cls, "fpa_glass"))
@@ -716,6 +720,7 @@ static void FPA_BuildFine (byte *cells)
 				fpa_box[fpa_numboxes].mins[i] = m->mins[i];
 				fpa_box[fpa_numboxes].maxs[i] = m->maxs[i];
 				fpa_box[fpa_numboxes].color[i] = color[i] / 255.f;
+				fpa_box[fpa_numboxes].at[i] = hung[i];
 			}
 			fpa_numboxes++;
 		}
@@ -1067,18 +1072,47 @@ For the lying snow (FPA_DrawSnow), a column of the grid each: the ground (the
 floor of the open space nearest the usual ground level), whether the sky is open over it, under a roof
 or neither, what stands in the snow (solid a little above the usual ground
 level), and, smoothly read in the shader, how far each column is from what
-stands in the snow and from open sky.
+stands in the snow and from open sky: under a roof, the way the snow would
+blow in, round walls and shut doors, not through them.
 =============
 */
 static GLuint	fpa_snowtexture;
 #define FPA_SNOW_REACH	160.f	// units: the farthest a drift looks for what it lies behind
 #define FPA_OPEN_REACH	64.f	// units: the farthest snow reaches in under a roof
 
+// whether a wall or a shut door parts the middles of two columns, at height z; a
+// gap must be a hand wide or so to let the snow through
+static qboolean FPA_SnowStopped (int x, int y, int dx, int dy, float z)
+{
+	float	cell = FPA_GRID_CELL, len = sqrt (dx * dx + dy * dy);
+	int		i, j, k, side;
+
+	for (i = 1; i <= (int) cell; i++)
+		for (side = -1; side <= 1; side++)
+		{
+			vec3_t p;
+			p[0] = fpa_gridorigin[0] + (x + 0.5f) * cell + dx * (i - 0.5f) - dy / len * side * 2.5f;
+			p[1] = fpa_gridorigin[1] + (y + 0.5f) * cell + dy * (i - 0.5f) + dx / len * side * 2.5f;
+			p[2] = z;
+			if (Mod_PointInLeaf (p, cl.worldmodel)->contents == CONTENTS_SOLID)
+				return true;
+			for (j = 0; j < fpa_numboxes; j++)
+			{
+				for (k = 0; k < 3; k++)
+					if (p[k] < fpa_box[j].at[k] + fpa_box[j].mins[k] - 0.5f || p[k] > fpa_box[j].at[k] + fpa_box[j].maxs[k] + 0.5f)
+						break;
+				if (k == 3)
+					return true;
+			}
+		}
+	return false;
+}
+
 static void FPA_BuildSnowField (const byte *cells)
 {
 	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
-	int		x, y, z, dx, dy, r, best, zref, zc, *count;
-	float	cell = FPA_GRID_CELL, *field, d, ex, ey;
+	int		x, y, z, dx, dy, r, best, zref, zc, pass, *count;
+	float	cell = FPA_GRID_CELL, *field, *blown, d, ex, ey;
 	byte	*kind;
 
 #define FPA_CELL(x, y, z) cells[((((z) * ny + (y)) * nx) + (x)) * 4 + 3]
@@ -1141,6 +1175,44 @@ static void FPA_BuildSnowField (const byte *cells)
 				kind[y * nx + x] = 3;
 				field[(y * nx + x) * 4 + 2] = fpa_gridorigin[2] + zref * cell;
 			}
+	// how far the snow has blown in under a roof to each column, from the
+	// nearest open ground, column to column
+	blown = (float *) malloc (nx * ny * sizeof (float));
+	for (x = 0; x < nx * ny; x++)
+		blown[x] = kind[x] == 1 ? -cell * 0.5f : FPA_OPEN_REACH;
+	for (pass = 0; pass <= (int) (FPA_OPEN_REACH / cell) + 1; pass++)
+		for (y = 1; y < ny - 1; y++)
+			for (x = 1; x < nx - 1; x++)
+				if (kind[y * nx + x] == 2)
+					for (dy = -1; dy <= 1; dy++)
+						for (dx = -1; dx <= 1; dx++)
+						{
+							int q = (y + dy) * nx + x + dx;
+							d = blown[q] + sqrt (dx * dx + dy * dy) * cell;
+							if (kind[q] != 3 && d < blown[y * nx + x] - 0.01f
+								&& (cell > 8.f || !FPA_SnowStopped (x, y, dx, dy, fpa_gridorigin[2] + zref * cell + 12.f)))
+								blown[y * nx + x] = d;
+						}
+	// a wall with shelter behind it, or what stands in there: the snow against
+	// its far side doesn't show through
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+			if (kind[y * nx + x] == 3)
+			{
+				qboolean out = false, in = false;
+				for (dy = -1; dy <= 1; dy++)
+					for (dx = -1; dx <= 1; dx++)
+						if (x + dx >= 0 && y + dy >= 0 && x + dx < nx && y + dy < ny)
+						{
+							int q = (y + dy) * nx + x + dx;
+							if (kind[q] == 1 || (kind[q] == 2 && blown[q] < FPA_OPEN_REACH))
+								out = true;
+							else if (kind[q] == 2)
+								in = true;
+						}
+				if (in || !out)
+					kind[y * nx + x] = 4;
+			}
 	// distances from each column's middle to the nearest edge of a column of
 	// what stands in the snow (less than none inside it), and of open ground
 	r = (int) ceil (FPA_SNOW_REACH / cell);
@@ -1158,13 +1230,13 @@ static void FPA_BuildSnowField (const byte *cells)
 					ex = q_max (abs (dx) * cell - cell * 0.5f, 0.f);
 					ey = q_max (abs (dy) * cell - cell * 0.5f, 0.f);
 					d = sqrt (ex * ex + ey * ey);
-					if (kind[qy * nx + qx] == 3 && d < dobs)
+					if (kind[qy * nx + qx] >= 3 && d < dobs)
 						dobs = d;
 					if (kind[qy * nx + qx] == 1 && d < dopen)
 						dopen = d;
 				}
-			f[0] = k == 3 ? -cell * 0.5f : dobs;
-			f[1] = k == 1 ? 0.f : dopen;
+			f[0] = k >= 3 ? -cell * 0.5f : dobs;
+			f[1] = k == 1 ? 0.f : k == 2 ? blown[y * nx + x] : dopen;
 			f[3] = k;
 		}
 #undef FPA_CELL
@@ -1181,6 +1253,7 @@ static void FPA_BuildSnowField (const byte *cells)
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	free (count);
 	free (kind);
+	free (blown);
 	free (field);
 }
 
@@ -1188,7 +1261,7 @@ void FPA_BuildLightGrid (void)
 {
 	int		x, y, z, i, requested[3];
 	qboolean	clamped = false;
-	byte	*cells;
+	byte	*cells, *whole;
 	vec3_t	p;
 	mleaf_t	*leaf;
 
@@ -1227,8 +1300,12 @@ void FPA_BuildLightGrid (void)
 				else
 					cells[i] = cells[i+1] = cells[i+2] = cells[i+3] = 0;
 			}
-	FPA_BuildSnowField (cells);
-	FPA_BuildFine (cells);
+	i = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4;
+	whole = (byte *) malloc (i);	// before the partly filled cells are marked
+	memcpy (whole, cells, i);
+	FPA_BuildFine (cells);			// finds the doors, which stop the snow
+	FPA_BuildSnowField (whole);
+	free (whole);
 	FPA_PaintSurfaceColors (cells);
 	FPA_BuildOpenness (cells);
 	if (fpa_gridcell == 8)
