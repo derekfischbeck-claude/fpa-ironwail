@@ -86,6 +86,7 @@ typedef struct
 	qboolean	placed;
 	char		model[64];
 	int			skin;				// a model's skin; a letter has none
+	int			scale;			// its size, in sixteenths (ENTSCALE_DEFAULT)
 	float		yaw;				// a model's facing, degrees
 	const struct fpaanims_s *anims;	// a model's animations, or NULL
 	double		movetime;			// when it last moved
@@ -273,6 +274,11 @@ static const fpaanims_t fpa_human_anims =
 	3.f * 28.f,
 };
 
+// people differ in height (user, 2026-12-22: "some should be short, but some should be
+// tall"): of 20, one 1.56 m, three 1.67, six 1.78 (the model's own), seven 1.89, three 2.00
+static const byte fpa_human_heights[20] =
+	{14, 15, 15, 15, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18};
+
 enum {FPA_ANIM_IDLE, FPA_ANIM_WALK, FPA_ANIM_RUN, FPA_ANIM_ATTACK};
 
 static const struct
@@ -281,10 +287,11 @@ static const struct
 	const char	*models[8];
 	int			skins;
 	const fpaanims_t *anims;
+	const byte	*heights;		// 20 sizes to pick from, in sixteenths of the model's
 } fpa_looks[] =
 {
 	{"mean-looking mercenary", {"mercenary", "mercenary_cap", "mercenary_hat", "mercenary_hood",
-		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, &fpa_human_anims},
+		"mercenary_long", "mercenary_tied", "mercenary_curls", NULL}, 28, &fpa_human_anims, fpa_human_heights},
 };
 
 static unsigned FPA_Mix (unsigned h)
@@ -306,6 +313,7 @@ static qboolean FPA_SetLook (fpathing_t *t, const char *race)
 		q_snprintf (t->model, sizeof (t->model), "progs/%s.mdl", fpa_looks[i].models[FPA_Mix (t->id) % n]);
 		t->skin = FPA_Mix (t->id * 2654435761u + 1) % fpa_looks[i].skins;
 		t->anims = fpa_looks[i].anims;
+		t->scale = fpa_looks[i].heights[FPA_Mix (t->id * 2654435761u + 2) % 20];
 		return true;
 	}
 	return false;
@@ -314,6 +322,7 @@ static qboolean FPA_SetLook (fpathing_t *t, const char *race)
 static void FPA_SetLetter (fpathing_t *t, char glyph, const char *hex, int units)
 {
 	t->units = units;
+	t->scale = ENTSCALE_DEFAULT;
 	q_snprintf (t->model, sizeof (t->model), "fpa_glyph_%02x_%d_%d.spr", (byte) glyph, FPA_PaletteIndex (hex), units);
 }
 
@@ -421,8 +430,9 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 		{
 			// the gait's cycle at its pace over a turn (it moves a little faster than
 			// that, then waits), so the feet keep step with the ground it covers
-			float pace = t->speed / 1.2f;
-			t->phase = fmodf (t->phase + pace * dt / (pace > t->anims->run_above ?
+			// (a taller one's steps are longer)
+			float pace = t->speed / 1.2f, stride = ENTSCALE_DECODE (t->scale);
+			t->phase = fmodf (t->phase + pace * dt / stride / (pace > t->anims->run_above ?
 				t->anims->run_cycle : t->anims->walk_cycle), 1.f);
 		}
 		if (len > step && len <= 3 * FPA_SQUARE)
@@ -434,7 +444,7 @@ static void FPA_DrawList (fpathing_t *list, float dt)
 			continue;
 		memset (&t->ent, 0, sizeof (t->ent));
 		t->ent.model = m;
-		t->ent.scale = ENTSCALE_DEFAULT;
+		t->ent.scale = t->scale;
 		t->ent.origin[0] = t->pos[0];
 		t->ent.origin[1] = t->pos[1];
 		t->ent.origin[2] = 0.f;

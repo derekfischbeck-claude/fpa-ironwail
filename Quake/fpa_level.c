@@ -22,6 +22,8 @@ of the License, or (at your option) any later version.
 #include "fpa.h"
 
 #define FPA_LIT			112		// lightmap value on a lit square (Angband's glow)
+#define FPA_FAINT		8		// on an unlit one: walls and shapes just made out;
+								// picture only, never light in the rules (DESIGN.md "Ambient light")
 #define FPA_SKY_TOP		(FPA_HEIGHT + 64)	// the town's sky reaches this high
 #define FPA_BELOW		(-32)	// the rock under the floor, so the light grid holds it
 #define FPA_PANEL		8		// half a door panel's thickness
@@ -116,7 +118,7 @@ static byte Light (int ix, int iy)
 		return 0;
 	if (ix < 0 || iy < 0 || ix >= fpa_level.w || iy >= fpa_level.h)
 		return 0;
-	return fpa_level.glow[(fpa_level.h - 1 - iy) * fpa_level.w + ix] ? FPA_LIT : 0;
+	return fpa_level.glow[(fpa_level.h - 1 - iy) * fpa_level.w + ix] ? FPA_LIT : FPA_FAINT;
 }
 
 static int WallTexture (char c)
