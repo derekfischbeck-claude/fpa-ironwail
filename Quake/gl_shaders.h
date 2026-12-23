@@ -310,6 +310,8 @@ NOISE_FUNCTIONS
 "	vec4	FPACloudsA;\n"\
 "	vec4	FPACloudsB;\n"\
 "	vec4	FPACloudsC;\n"\
+"	vec4	FPAClearZenith;\n"\
+"	vec4	FPAClearHorizon;\n"\
 "	vec4	FPASkyView;\n"\
 "	vec4	FPAGround;\n"\
 "	ivec4	FPAKeep;\n"\
@@ -924,6 +926,53 @@ NOISE_FUNCTIONS
 "	return FPA_PatT > 0. ? mix(d, FPA_CellsOf(p, FPA_PatB), FPA_PatT) : d;\n"\
 "}\n"\
 "\n"\
+"// Where the clouds are (gl_rlight.c FPA_PlaceClouds): over each place round the\n"\
+"// town, how much of the sky each kind covers: cumulus, stratocumulus,\n"\
+"// nimbostratus, altocumulus; altostratus, cirrus, cirrostratus, cirrocumulus\n"\
+"layout(binding=21) uniform sampler2DArray FPACloudMap;\n"\
+"float FPA_ReachHeight(float dz, float z);\n"\
+"vec2 FPA_PlaceOf(vec2 m)	// meters east and north of the town\n"\
+"{\n"\
+"	return clamp(m / 256000. + 0.5, 0.5 / 64., 1. - 0.5 / 64.);\n"\
+"}\n"\
+"vec4 FPA_PlaceA(vec2 m)\n"\
+"{\n"\
+"	return textureLod(FPACloudMap, vec3(FPA_PlaceOf(m), 0.), 0.);\n"\
+"}\n"\
+"vec4 FPA_PlaceB(vec2 m)\n"\
+"{\n"\
+"	return textureLod(FPACloudMap, vec3(FPA_PlaceOf(m), 1.), 0.);\n"\
+"}\n"\
+"// a color of the open sky under so much gray cloud (0-1)\n"\
+"vec3 FPA_Under(vec3 c, float gray)\n"\
+"{\n"\
+"	return mix(c, dot(c, vec3(0.333)) * vec3(1., 1., 1.04) * (1. - 0.6 * FPAWeather.w), gray * 0.95);\n"\
+"}\n"\
+"float FPA_GrayHere = 0.;	// how gray the sky is where the cloud in hand stands\n"\
+"vec3 FPA_HazeHere = vec3(0.);	// the air far off this way, which all that is far fades into\n"\
+"vec3 FPA_RainVeil()	// the air full of rain or snow under a low gray sheet\n"\
+"{\n"\
+"	return FPA_Under(mix(FPAClearHorizon.rgb, FPAClearZenith.rgb, 0.4), 1.) * 0.72;\n"\
+"}\n"\
+"vec3 FPA_Haze(vec3 d)\n"\
+"{\n"\
+"	// taken from a wide stretch of the country that way, so one shower makes no stripe\n"\
+"	vec2 m = d.xy / max(length(d.xy), 1e-3) * 24000., side = vec2(-m.y, m.x) * 0.35;\n"\
+"	vec4 a = vec4(0.), b = vec4(0.);\n"\
+"	for (int i = 1; i < 5; i++)\n"\
+"		for (int j = -1; j < 2; j++)\n"\
+"		{\n"\
+"			a += FPA_PlaceA((m + side * float(j)) * float(i)) / 12.;\n"\
+"			b += FPA_PlaceB((m + side * float(j)) * float(i)) / 12.;\n"\
+"		}\n"\
+"	return mix(FPA_Under(FPAClearHorizon.rgb, 1. - (1. - 0.9 * a.y) * (1. - 0.8 * b.x) * (1. - max(FPACloudsA.z, FPACloudsB.x))), FPA_RainVeil(), a.z);\n"\
+"}\n"\
+"// so much of a cloud's own color is left through the air, t meters off\n"\
+"float FPA_Clearness(float t)\n"\
+"{\n"\
+"	return exp(-t / 70000.);\n"\
+"}\n"\
+"\n"\
 "// the sun's light on a cloud layer, by the sun's height (FPASun.z) over the\n"\
 "// layer's own horizon (dip: higher clouds stay lit after sunset): white high\n"\
 "// up, gold low, orange and pink at the horizon; rgb, and how lit (0-1)\n"\
@@ -933,7 +982,7 @@ NOISE_FUNCTIONS
 "	vec3 c = mix(vec3(0.95, 0.42, 0.45), vec3(1., 0.52, 0.3), smoothstep(-0.03, 0.02, z));\n"\
 "	c = mix(c, vec3(1., 0.78, 0.5), smoothstep(0.02, 0.1, z));\n"\
 "	c = mix(c, vec3(1., 0.97, 0.92), smoothstep(0.1, 0.3, z));\n"\
-"	return vec4(c, smoothstep(-0.03, 0.02, z) * (1. - 0.6 * FPASkyLight.w * smoothstep(0., 0.3, FPASun.z)));\n"\
+"	return vec4(c, smoothstep(-0.03, 0.02, z) * (1. - 0.6 * FPA_GrayHere * smoothstep(0., 0.3, FPASun.z)));\n"\
 "}\n"\
 "\n"\
 "// what brings a cloud's brightest down under white, their shading kept: only\n"\
@@ -947,7 +996,7 @@ NOISE_FUNCTIONS
 "// shaded on the side away from the sun (shade) and darker where it is thick\n"\
 "vec3 FPA_CloudColor(vec4 sun, float shade, float dark, float cs)\n"\
 "{\n"\
-"	vec3 amb = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.5);\n"\
+"	vec3 amb = FPA_Under(mix(FPAClearHorizon.rgb, FPAClearZenith.rgb, 0.5), FPA_GrayHere);\n"\
 "	amb = mix(vec3(dot(amb, vec3(0.333))), amb, 0.3);\n"\
 "	vec3 c = amb * 0.75 + sun.rgb * 0.8 * sun.a * shade * (1. - dark);\n"\
 "	c += sun.rgb * pow(max(cs, 0.), 6.) * 0.35 * sun.a;\n"\
@@ -965,7 +1014,8 @@ NOISE_FUNCTIONS
 "\n"\
 "// The clouds, in three layers each drifting with the wind at its height (low\n"\
 "// with the wind a few hundred meters up, high with the upper wind, middle\n"\
-"// between), in the sky's own coarse pixels; how much of each kind is in the\n"\
+"// between), in the sky's own coarse pixels, each as thick as the map has it where\n"\
+"// it is seen; the most there is of each kind anywhere on the\n"\
 "// sky: FPACloudsA (cumulus, stratocumulus, stratus, nimbostratus), FPACloudsB\n"\
 "// (cumulonimbus, altocumulus, altostratus, cirrus), FPACloudsC\n"\
 "// (cirrostratus, cirrocumulus); FPAClouds.xy the upper wind's direction\n"\
@@ -999,11 +1049,15 @@ NOISE_FUNCTIONS
 "{\n"\
 "	vec2 sd = length(FPASun.xy) > 1e-3 ? normalize(FPASun.xy) : vec2(1., 0.);\n"\
 "	vec2 w = length(FPAClouds.xy) > 1e-3 ? normalize(FPAClouds.xy) : vec2(1., 0.);\n"\
-"	float fade = smoothstep(0., 0.08, h);\n"\
+"	// where this way meets each layer's height\n"\
+"	float thigh = FPA_ReachHeight(h, 9000.), tmid = FPA_ReachHeight(h, 4000.), tlow = FPA_ReachHeight(h, 1500.);\n"\
+"	vec4 mid = FPA_PlaceA(d.xy * tmid), midb = FPA_PlaceB(d.xy * tmid), high = FPA_PlaceB(d.xy * thigh), lows = FPA_PlaceA(d.xy * tlow);\n"\
+"	FPA_GrayHere = 0.;\n"\
+"	FPA_HazeHere = FPA_Haze(d);\n"\
 "\n"\
 "	// high: cirrus streaks along the upper wind, a milky cirrostratus veil\n"\
 "	// with its 22-degree halo, fine cirrocumulus grains\n"\
-"	if (FPACloudsB.w + FPACloudsC.x + FPACloudsC.y > 0.01)\n"\
+"	if (high.y + high.z + high.w > 0.01)\n"\
 "	{\n"\
 "		// about 9 km up: six times as far as the low clouds, so its shapes look\n"\
 "		// small and fine, and it drifts slowly across the sky\n"\
@@ -1012,33 +1066,33 @@ NOISE_FUNCTIONS
 "		vec4 sun = FPA_CloudSun(0.06);\n"\
 "		vec3 c = FPA_CloudColor(sun, 1., 0., cs);\n"\
 "		float a = 0., px = FPA_LayerPixel(d, 0.08) * 4., tau = 0.;\n"\
-"		if (FPACloudsB.w > 0.01)\n"\
+"		if (high.y > 0.01)\n"\
 "		{\n"\
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
 "			// short curved fibrous wisps (mares' tails) in scattered patches,\n"\
 "			// combed out along the upper wind\n"\
-"			float patchy = smoothstep(0.4, 0.62, FPA_Fbm(uv * 0.3 + 3., px * 0.3) + FPACloudsB.w * 0.4 - 0.15);\n"\
+"			float patchy = smoothstep(0.4, 0.62, FPA_Fbm(uv * 0.3 + 3., px * 0.3) + high.y * 0.4 - 0.15);\n"\
 "			vec2 r = q * 1.6;\n"\
 "			r.y += 1.5 * FPA_Fbm(r * 0.35 + 7., px * 0.56);\n"\
 "			float fib = FPA_Fbm(vec2(r.x * 0.9, r.y * 3.5), px * 5.6);\n"\
 "			float n = FPA_Fbm(r * 0.8, px * 1.3) * 0.6 + fib * 0.4;\n"\
-"			a = max(a, FPA_Cover(n, FPACloudsB.w * 0.85, 0.25) * patchy * 0.75);\n"\
+"			a = max(a, FPA_Cover(n, high.y * 0.85, 0.25) * patchy * 0.75);\n"\
 "		}\n"\
-"		if (FPACloudsC.x > 0.01)\n"\
-"			a = max(a, FPACloudsC.x * 0.35 * (0.8 + 0.2 * FPA_Fbm(uv * 0.7, px * 0.7)));\n"\
-"		if (FPACloudsC.y > 0.01)\n"\
+"		if (high.z > 0.01)\n"\
+"			a = max(a, high.z * 0.35 * (0.8 + 0.2 * FPA_Fbm(uv * 0.7, px * 0.7)));\n"\
+"		if (high.w > 0.01)\n"\
 "		{\n"\
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
-"			float g = clamp(FPA_Fbm(uv * 0.5, px * 0.5) * 1.6 - 1.05 + FPACloudsC.y, 0., 1.);\n"\
+"			float g = clamp(FPA_Fbm(uv * 0.5, px * 0.5) * 1.6 - 1.05 + high.w, 0., 1.);\n"\
 "			vec2 sc = FPA_ScaleCloud(q * vec2(16., 22.) + vec2(0., 0.9 * sin(q.x * 4.5)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g, px * 22.);	// grains under a degree (WMO)\n"\
 "			a = max(a, sc.x * 0.7);\n"\
 "		}\n"\
-"		a = mix(min(FPACloudsB.w * 0.5 + FPACloudsC.x * 0.35 + FPACloudsC.y * 0.4, 1.), a, smoothstep(0.03, 0.3, h));\n"\
+"		a = mix(min(high.y * 0.5 + high.z * 0.35 + high.w * 0.4, 1.), a, smoothstep(0.03, 0.3, h));\n"\
 "		// thin ice cloud: the sun shows clear through it\n"\
-"		tau = 1.3 * a * fade;\n"\
+"		tau = 1.3 * a;\n"\
 "		FPA_Thick += tau;\n"\
 "		c = FPA_Lit(mix(c, col, 0.2), tau);\n"\
-"		col = mix(col, c, a * 0.85 * fade);\n"\
+"		col = mix(col, mix(FPA_HazeHere, c, FPA_Clearness(thigh * 0.4)), a * 0.85);\n"\
 "		float ang = acos(clamp(cs, -1., 1.));\n"\
 "		// the 22-degree halo: faint, a thin reddish inner edge fading out into\n"\
 "		// the veil, broken where the veil thins; only in a thick enough veil\n"\
@@ -1046,38 +1100,40 @@ NOISE_FUNCTIONS
 "		float ring = r < 0. ? exp(-r * r / 0.000036) : exp(-r / 0.03);\n"\
 "		vec3 tint = mix(vec3(1., 0.78, 0.62), vec3(0.95, 0.95, 1.), smoothstep(0., 0.03, r));\n"\
 "		float broken = smoothstep(0.35, 0.75, FPA_Fbm(uv * 0.6 + 11., px * 0.6));\n"\
-"		col += tint * ring * broken * smoothstep(0.3, 0.9, FPACloudsC.x) * 0.045 * sun.a * fade;\n"\
+"		col += tint * ring * broken * smoothstep(0.3, 0.9, high.z) * 0.045 * sun.a;\n"\
 "	}\n"\
 "\n"\
 "	// middle: altocumulus in rows of small puffs (a mackerel sky), and the\n"\
 "	// gray altostratus veil\n"\
-"	if (FPACloudsB.y + FPACloudsB.z > 0.01)\n"\
+"	if (mid.w + midb.x > 0.01)\n"\
 "	{\n"\
+"		FPA_GrayHere = midb.x;\n"\
 "		vec2 uv = d.xy / (h + 0.1) * 2.2 - (FPACloudPos.xy + FPACloudPos.zw) * 0.5 * 0.000021;	// about 4 km up\n"\
 "		FPA_Pattern(1, d.xy / (h + 0.1) * (2.2 / 0.000021));\n"\
 "		vec4 sun = FPA_CloudSun(0.035);\n"\
 "		float a = 0., shade = 1., dark = 0., px = FPA_LayerPixel(d, 0.1) * 2.2, tau = 0.;\n"\
-"		if (FPACloudsB.z > 0.01)\n"\
+"		if (midb.x > 0.01)\n"\
 "		{\n"\
 "			float n = FPA_Fbm(uv * 0.5, px * 0.5);\n"\
-"			a = min(FPACloudsB.z * 1.3, 1.) * (0.85 + 0.15 * n);\n"\
-"			tau = FPACloudsB.z * (1.5 + 5. * FPACloudsB.z) * (0.5 + n);\n"\
-"			dark = 0.4 * FPACloudsB.z;\n"\
+"			// ragged where it thins out: the edge of the sheet\n"\
+"			float as = mix(midb.x, smoothstep(0.25, 0.75, midb.x + (n - 0.5) * 4.8 * midb.x * (1. - midb.x)), 0.6);\n"\
+"			a = min(as * 1.3, 1.) * (0.85 + 0.15 * n);\n"\
+"			tau = as * (1.5 + 5. * as) * (0.5 + n);\n"\
+"			dark = 0.4 * as;\n"\
 "		}\n"\
-"		if (FPACloudsB.y > 0.01)\n"\
+"		if (mid.w > 0.01)\n"\
 "		{\n"\
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
 "			// in wavy rows across the wind, closing up where the field is thick\n"\
-"			float g = clamp(FPA_Fbm(uv * 0.3, px * 0.3) * 1.6 - 1.05 + FPACloudsB.y, 0., 1.);\n"\
+"			float g = clamp(FPA_Fbm(uv * 0.3, px * 0.3) * 1.6 - 1.05 + mid.w, 0., 1.);\n"\
 "			vec2 sc = FPA_ScaleCloud(q * vec2(6., 9.) + vec2(0., 0.5 * sin(q.x * 1.3)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g, px * 9.);\n"\
 "			tau += 6. * sc.x * sc.x;\n"\
 "			shade = mix(shade, sc.y, sc.x);\n"\
 "			a = max(a, sc.x * 0.95);\n"\
 "		}\n"\
-"		a = mix(max(FPACloudsB.z, FPACloudsB.y * 0.6), a, smoothstep(0.03, 0.3, h));\n"\
-"		tau *= fade;\n"\
+"		a = mix(max(min(midb.x * 1.3, 1.), mid.w * 0.6), a, smoothstep(0.02, 0.15, h));\n"\
 "		FPA_Thick += tau;\n"\
-"		col = mix(col, FPA_Lit(FPA_CloudColor(sun, shade, dark, cs), tau), a * fade);\n"\
+"		col = mix(col, FPA_Lit(mix(FPA_HazeHere, FPA_CloudColor(sun, shade, dark, cs), FPA_Clearness(tmid)), tau), a);\n"\
 "	}\n"\
 "\n"\
 "	// cumulus, stratocumulus and storms, as volumes (the sky picture's compute shader)\n"\
@@ -1085,8 +1141,10 @@ NOISE_FUNCTIONS
 "\n"\
 "	// low: flat gray stratus, dark\n"\
 "	// nimbostratus with ragged scud, and the cumulonimbus's dark base\n"\
-"	if (FPACloudsA.z + FPACloudsA.w + FPACloudsB.x > 0.01)\n"\
+"	float far = lows.y * smoothstep(28000., 48000., tlow);	// stratocumulus past where its lumps are drawn\n"\
+"	if (FPACloudsA.z + lows.z + FPACloudsB.x + far > 0.01)\n"\
 "	{\n"\
+"		FPA_GrayHere = 1. - (1. - FPA_PlaceB(d.xy * tlow).x) * (1. - max(max(FPACloudsA.z, lows.z), max(FPACloudsB.x, far)));\n"\
 "		vec2 uv = d.xy / (h + 0.12) * 1.2 - FPACloudPos.xy * 0.000032;	// about 1.5 km up\n"\
 "		FPA_Pattern(0, d.xy / (h + 0.12) * (1.2 / 0.000032));\n"\
 "		vec4 sun = FPA_CloudSun(0.015);\n"\
@@ -1102,10 +1160,17 @@ NOISE_FUNCTIONS
 "			tau += 6. * st * st;\n"\
 "			dark = max(dark, 0.45 * st);\n"\
 "		}\n"\
-"		if (FPACloudsA.w > 0.01)		// nimbostratus, scud racing under it\n"\
+"		if (far > 0.01)\n"\
+"		{\n"\
+"			a = max(a, far);\n"\
+"			tau += 4. * far;\n"\
+"			dark = max(dark, 0.35 * far);\n"\
+"		}\n"\
+"		if (lows.z > 0.01)		// nimbostratus, scud racing under it\n"\
 "		{\n"\
 "			float scud = FPA_Fbm(uv * 1.5 - FPACloudPos.xy * 0.00004, px * 1.5);	// scud lower and faster\n"\
-"			float ns = min(FPACloudsA.w * 1.4, 1.);\n"\
+"			float ns = mix(lows.z, smoothstep(0.2, 0.7, lows.z + (big - 0.5) * 4. * lows.z * (1. - lows.z)), 0.6);\n"\
+"			ns = min(ns * 1.4, 1.);\n"\
 "			a = max(a, ns);\n"\
 "			tau += 30. * ns * ns;	// it blots out the sun (WMO)\n"\
 "			dark = max(dark, (0.55 + 0.15 * smoothstep(0.5, 0.75, scud)) * ns);\n"\
@@ -1117,10 +1182,28 @@ NOISE_FUNCTIONS
 "			tau += 40. * cb;\n"\
 "			dark = max(dark, (0.7 + 0.1 * puff) * cb);\n"\
 "		}\n"\
-"		a = mix(max(max(FPACloudsA.z, FPACloudsA.w), FPACloudsB.x), a, smoothstep(0.03, 0.3, h));\n"\
-"		tau *= fade;\n"\
+"		a = mix(max(max(max(FPACloudsA.z, min(lows.z * 1.4, 1.)), FPACloudsB.x), far), a, smoothstep(0.02, 0.15, h));\n"\
 "		FPA_Thick += tau;\n"\
-"		col = mix(col, FPA_Lit(FPA_CloudColor(sun, shade, dark, cs), tau), a * fade);\n"\
+"		col = mix(col, FPA_Lit(mix(FPA_HazeHere, FPA_CloudColor(sun, shade, dark, cs), FPA_Clearness(tlow)), tau), a);\n"\
+"	}\n"\
+"\n"\
+"	// the rain or snow falling from the low gray sheet: a dim veil under it, from\n"\
+"	// where it falls, so clear air this side of it stays clear\n"\
+"	if (FPACloudsA.w > 0.01)\n"\
+"	{\n"\
+"		float most = min(FPA_ReachHeight(h, 1200.), 80000.), wet = 0., wetfar = 0.;\n"\
+"		for (int i = 0; i < 8; i++)\n"\
+"		{\n"\
+"			float t = (float(i) + 0.5) / 8.;\n"\
+"			float m = FPA_PlaceA(d.xy * most * t * t).z * 2. * t / 8. * most / 18000.;\n"\
+"			wet += m;\n"\
+"			wetfar += m * t * t * most;\n"\
+"		}\n"\
+"		if (wet > 0.01)\n"\
+"		{\n"\
+"			col = mix(mix(FPA_HazeHere, FPA_RainVeil(), FPA_Clearness(wetfar / wet)), col, exp(-wet));\n"\
+"			FPA_Thick += wet;\n"\
+"		}\n"\
 "	}\n"\
 "\n"\
 "	return FPA_BehindRain(col);\n"\
@@ -1147,11 +1230,10 @@ NOISE_FUNCTIONS
 "{\n"\
 "	vec3 d = normalize(vec3(dir.xy, dir.z / 3.)); // the layer shader flattens the sphere\n"\
 "	float h = d.z;\n"\
-"	float cover = FPASkyLight.w, clear = 1. - cover;\n"\
 "	vec3 dt = FPA_Unrefract(d), st = FPA_Unrefract(FPASun.xyz), mt = FPA_Unrefract(FPAMoon.xyz);	// where they truly point\n"\
-"	vec3 col = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, sqrt(clamp(h, 0., 1.)));\n"\
-"	if (h < 0.)\n"\
-"		col = FPASkyHorizon.rgb * (1. + h);\n"\
+"	// the open sky, whatever clouds are drawn over it; far off, the air under them\n"\
+"	vec3 col = FPA_Haze(d);\n"\
+"	col = h < 0. ? col * (1. + h) : mix(col, FPAClearZenith.rgb, sqrt(clamp(h, 0., 1.)));\n"\
 "\n"\
 "	// stars, more where the night is clear, turning with the night round the pole\n"\
 "	// (fixed to the sun's place round it, turned on by FPACloudsC.z: slowly through\n"\
@@ -1207,7 +1289,7 @@ NOISE_FUNCTIONS
 "		vec2 g = floor(q * 6.) / 6.;\n"\
 "		float night = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
 "		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)) : col + vec3(0.015, 0.02, 0.03) * night;\n"\
-"		col = mix(col, face, 1. - cover * 0.5);\n"\
+"		col = face;\n"\
 "	}\n"\
 "\n"\
 "	// the sun (DESIGN.md \"The sun's disc\"): a disc 4.6 degrees across, the\n"\
@@ -1223,7 +1305,7 @@ NOISE_FUNCTIONS
 "\n"\
 "	// the disc, far behind every cloud: they are drawn over it, as over the blue\n"\
 "	// (user, 2026-12-22); blurred as if by ground glass where altostratus veils it\n"\
-"	float rim = sa / 2.3, soft = mix(mix(0.04, 0.5, low), 1.3, smoothstep(0.05, 0.5, FPACloudsB.z));\n"\
+"	float rim = sa / 2.3, soft = mix(mix(0.04, 0.5, low), 1.3, smoothstep(0.05, 0.5, FPA_PlaceB(FPASun.xy * FPA_ReachHeight(max(FPASun.z, 0.), 4000.)).x));\n"\
 "	vec3 disc = mix(suncol, suncol * vec3(1., 0.8, 0.65), rim * rim) * mix(0.85, 1.5, low);\n"\
 "	float ondisc = (1. - smoothstep(2.3 - soft, 2.3 + soft, sa)) * up;\n"\
 "	col = mix(col, min(disc, 1.), ondisc);\n"\
@@ -3521,7 +3603,7 @@ FPA_STORM_COMMON
 "	vec3 u = (vec3(c) + 0.5) / FPA_FIELDVOX;\n"
 "	vec3 p = vec3(u.xy * FPA_FIELDWIDE, mix(FPA_FIELDLOW, FPA_FIELDHIGH, u.z));\n"
 "	float a = textureLod(FPACloudShape, p / 6000., 1.).r, b = textureLod(FPACloudShape, p / 2400., 2.).r;\n"
-"	float d = -FPA_FIELDFAR, gray = 0.;\n"
+"	float d = -FPA_FIELDFAR, sc = -FPA_FIELDFAR;	// kept apart: each wears away by how much there is of it at the place\n"
 "	if (Storm[0].x > 0.01)\n"
 "	{\n"
 "		float cover = Storm[0].x, bulge = 1.1 * (0.6 * a + 0.4 * b - 0.5);\n"
@@ -3540,14 +3622,9 @@ FPA_STORM_COMMON
 "		float th = (lump - mix(0.62, 0.13, cover) + 0.35 * (big - 0.5)) * 1500.;	// how thick here, meters\n"
 "		th = min(th, 420. + 500. * lump);\n"
 "		float mid = 1560. + 0.3 * max(th, 0.);\n"
-"		float s = min(th * 0.8, (th * 0.62 - abs(p.z - mid) * (p.z < mid ? 1.7 : 1.)) + 120. * (b - 0.5));\n"
-"		if (s > d)\n"
-"		{\n"
-"			d = s;\n"
-"			gray = 0.25 + 0.45 * cover;\n"
-"		}\n"
+"		sc = min(th * 0.8, (th * 0.62 - abs(p.z - mid) * (p.z < mid ? 1.7 : 1.)) + 120. * (b - 0.5));\n"
 "	}\n"
-"	imageStore(Out, c, vec4(d / (2. * FPA_FIELDFAR) + 0.5, gray, 0., 0.));\n"
+"	imageStore(Out, c, vec4(vec2(d, sc) / (2. * FPA_FIELDFAR) + 0.5, 0., 0.));\n"
 "}\n"
 "#elif FPA_PASS == 3\n"
 "float Inside(vec3 p)\n"
@@ -3555,7 +3632,8 @@ FPA_STORM_COMMON
 "	vec3 u = vec3(p.xy / FPA_FIELDWIDE, (p.z - FPA_FIELDLOW) / (FPA_FIELDHIGH - FPA_FIELDLOW));\n"
 "	if (u.z > 1. || p.z < FPA_FIELDBASE)\n"
 "		return 0.;\n"
-"	return sat((textureLod(FPAStormShape, u, 0.).r - 0.5) * 2. * FPA_FIELDFAR / 160. + 0.3);\n"
+"	vec2 s = textureLod(FPAStormShape, u, 0.).rg;\n"
+"	return sat((max(s.r, s.g) - 0.5) * 2. * FPA_FIELDFAR / 160. + 0.3);\n"
 "}\n"
 "void main()\n"
 "{\n"
@@ -3689,9 +3767,22 @@ FPA_STORM_COMMON
 "	vec2 v = textureLod(s, FPA_FieldPlace(p, FPA_PatA), 0.).rg;\n"
 "	return FPA_PatT > 0. ? mix(v, textureLod(s, FPA_FieldPlace(p, FPA_PatB), 0.).rg, FPA_PatT) : v;\n"
 "}\n"
+"// How far in from its surface, meters, each kind is worn away where there is less of\n"
+"// it than the block was made with (the numbers fit how much ground cumulus of either\n"
+"// cover stands over), and how gray what is there now is\n"
+"vec2 FPA_Worn = vec2(0.);\n"
+"float FPA_FieldGray = 0., FPA_ScHere = 0.;\n"
+"void FPA_WearAt(vec2 m)\n"
+"{\n"
+"	vec2 c = FPA_PlaceA(m).xy;\n"
+"	FPA_ScHere = c.y;\n"
+"	FPA_Worn = vec2(750., 515.) * max(FPACloudsA.xy - c, 0.) + 900. * (1. - smoothstep(vec2(0.), vec2(0.1, 0.15), c));\n"
+"}\n"
 "float FPA_FieldSurface(vec3 p)\n"
 "{\n"
-"	float s = (FPA_Field(FPAFieldShape, p).r - 0.5) * 2. * FPA_FIELDFAR;\n"
+"	vec2 v = (FPA_Field(FPAFieldShape, p) - 0.5) * 2. * FPA_FIELDFAR - FPA_Worn;\n"
+"	float s = max(v.x, v.y);\n"
+"	FPA_FieldGray = v.y > v.x ? 0.25 + 0.45 * FPA_ScHere : 0.;\n"
 "	// none where a storm stands, and sky between it and the storm's skirt\n"
 "	for (int i = 0; i < FPAStormCount; i++)\n"
 "		s = min(s, length(p.xy - FPAStorm[i * 4].xy) - 0.93 * FPAStorm[i * 4].z);\n"
@@ -3770,8 +3861,9 @@ FPA_STORM_COMMON
 "	float tl = FPA_ReachHeight(d.z, FPA_FIELDBASE), tb = FPA_ReachHeight(d.z, FPA_STORMBASE), te = FPA_ReachHeight(d.z, FPA_STORMHIGH);\n"
 "	float lo[FPA_STORMS], hi[FPA_STORMS], t0 = 1e9, t1 = 0., a = max(dot(d.xy, d.xy), 1e-5);\n"
 "	float dark = 0.4 * FPAWeather.w;\n"
+"	FPA_GrayHere = 1. - (1. - 0.8 * FPA_PlaceB(d.xy * min(tl, 30000.)).x) * (1. - 0.8 * FPA_PlaceA(d.xy * min(tl, 30000.)).z);\n"
 "	vec4 slow = FPA_CloudSun(0.02), shigh = FPA_CloudSun(0.07);	// the tops see the sun longer\n"
-"	vec3 amb = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.6);\n"
+"	vec3 amb = FPA_Under(mix(FPAClearHorizon.rgb, FPAClearZenith.rgb, 0.6), FPA_GrayHere);\n"
 "	amb = mix(vec3(dot(amb, vec3(0.333))), amb, 0.45) * 0.85 + FPAMoonColor.rgb * 3.;\n"
 "	ivec2 bp = ivec2(gl_GlobalInvocationID.xy) & 3;\n"
 "	float jit = (FPA_BAYER[bp.y * 4 + bp.x] + 0.5) / 16.;\n"
@@ -3842,7 +3934,7 @@ FPA_STORM_COMMON
 "		// lighter than the underside it falls from, so its curtains show against it\n"
 "		vec3 c = amb * mix(0.8, 0.52, th) * (1. - 0.3 * dark) * (1. + 2.5 * FPASunColor.w * FPAWeather.w);\n"
 "		c += vec3(0.8, 0.85, 1.) * 0.4 * wetlit / wet;\n"
-"		FPA_StormRain = vec4(mix(FPASkyHorizon.rgb, c, fd) * th, 1. - th);\n"
+"		FPA_StormRain = vec4(mix(FPA_HazeHere, c, fd) * th, 1. - th);\n"
 "	}\n"
 "\n"
 "	for (int i = 0; i < FPAStormCount; i++)\n"
@@ -3865,7 +3957,7 @@ FPA_STORM_COMMON
 "			trans = 1.;\n"
 "			rained = true;\n"
 "		}\n"
-"		float sd = -1e5, px = t * pix;\n"
+"		float sd = -1e5, px = t * pix, lowgray = 0.;\n"
 "		int at = -1;\n"
 "		for (int i = 0; i < FPAStormCount; i++)\n"
 "		{\n"
@@ -3881,7 +3973,9 @@ FPA_STORM_COMMON
 "		if (field && t < fieldend)\n"
 "		{\n"
 "			FPA_Pattern(0, p.xy * 28.);\n"
+"			FPA_WearAt(p.xy);\n"
 "			float s = FPA_FieldSurface(p);\n"
+"			lowgray = FPA_FieldGray;\n"
 "			if (s > sd)\n"
 "			{\n"
 "				sd = s;\n"
@@ -3903,13 +3997,15 @@ FPA_STORM_COMMON
 "			float base = low ? FPA_FIELDBASE : FPA_STORMBASE, h = clamp((p.z - base) / (12500. - base), 0., 1.);\n"
 "			vec3 to = p + FPASun.xyz * (low ? 200. : 420.);\n"
 "			vec2 li = low ? FPA_Field(FPAFieldLight, to) : textureLod(FPAStormLight, FPA_StormPlace(at, to), 0.).rg;\n"
+"			if (low)	// less shade where the block's other clouds are worn away\n"
+"				li = pow(li, vec2(1. / (1. + min(FPA_Worn.x, FPA_Worn.y) / 250.)));\n"
 "			// the bulges shade one another: the way out toward the sun\n"
 "			vec3 n1 = p + FPASun.xyz * (low ? 80. : 160.);\n"
 "			float near = low ? clamp((FPA_FieldSurface(n1) + FPA_FieldBulge(n1, px)) / 150., 0., 1.)\n"
 "				: clamp((FPA_StormSurface(at, n1) + FPA_StormBulge(at, n1, px)) / 260., 0., 1.);\n"
 "			float tol = li.x * (0.3 + 0.7 * exp(-near * 2.));\n"
 "			float sky = low ? FPA_Field(FPAFieldLight, p).g : textureLod(FPAStormLight, FPA_StormPlace(at, p), 0.).g;\n"
-"			float gray = low ? FPA_Field(FPAFieldShape, p).g : textureLod(FPAStormShape, FPA_StormPlace(at, p), 0.).g;\n"
+"			float gray = low ? lowgray : textureLod(FPAStormShape, FPA_StormPlace(at, p), 0.).g;\n"
 "			vec4 sun = mix(slow, shigh, h);\n"
 "			// a cumulus' own height, dark at its base and bright at its top\n"
 "			float up = low ? clamp((p.z - FPA_FIELDBASE) / 1100., 0., 1.) : 0.45 * h;\n"
@@ -3927,7 +4023,7 @@ FPA_STORM_COMMON
 "			}\n"
 "			// the air on the way\n"
 "			float fd = exp(-t / 70000.);\n"
-"			c = mix(FPASkyHorizon.rgb, c, fd);\n"
+"			c = mix(FPA_HazeHere, c, fd);\n"
 "			float al = 1. - exp(-rho * (low ? clamp(0.3 / px, 0.035, 0.06) : 0.035) * (1. - 0.6 * soft) * dt);\n"
 "			if (low)\n"
 "				al *= 1. - smoothstep(30000., 48000., t);\n"

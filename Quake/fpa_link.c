@@ -1320,7 +1320,7 @@ void FPA_DrawPanel (void)
 static qboolean FPA_Apply (const char *reply)
 {
 	char		line[4096];
-	const char	*p = reply, *end;
+	const char	*p = reply, *end, *start;
 	int			section = 0, row = 0, a, b, c;
 	char		ch;
 	qboolean	newlevel = false;
@@ -1335,6 +1335,7 @@ static qboolean FPA_Apply (const char *reply)
 		line[a] = 0;
 		if (a && line[a - 1] == '\r')
 			line[a - 1] = 0;
+		start = p;
 		p = *end ? end + 1 : end;
 
 		// the rows of a new level's terrain and glow
@@ -1413,6 +1414,8 @@ static qboolean FPA_Apply (const char *reply)
 			FPA_Clouds (line);
 		else if (!strncmp (line, "storms ", 7))
 			FPA_StormsLine (line + 7);
+		else if (!strncmp (line, "skymap ", 7))
+			FPA_SkyMapLine (start + 7);	// longer than line holds
 		else if (!strncmp (line, "ground ", 7) || !strncmp (line, "quarter ", 8))
 			FPA_GroundLine (line);
 		else if (sscanf (line, "lightrad %d", &a) == 1)

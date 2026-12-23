@@ -3462,6 +3462,120 @@ void FPA_CloudsAt (const char *s)
 		}
 }
 
+/*
+=============
+Where the clouds are
+
+The game code's map of them (fpa_link.c "skymap"): 64 x 64 squares of 4 km round the
+town, how much of each kind covers each, as they will be step turns after the map
+before. FPA_PlaceClouds slides from the one to the next and gives the sky's shader the
+map as it is now; without one (weather set by hand) the sky is the same all over.
+=============
+*/
+#define FPA_AIR_PACE	3.f		// clouds, rain and storms move this many times real speed (the game code's, fpa-air.h)
+#define FPA_MAP_SIDE	64
+#define FPA_MAP_CELL	4000.f
+#define FPA_MAP_SIZE	(FPA_MAP_SIDE * FPA_MAP_SIDE)
+static const int	fpa_mapkinds[8] = {0, 1, 3, 5, 6, 7, 8, 9};	// the line's: all but stratus (fog) and cumulonimbus (a storm by hand)
+static float	fpa_mapwas[8][FPA_MAP_SIZE], fpa_mapnext[8][FPA_MAP_SIZE], fpa_mapnow[8][FPA_MAP_SIZE];
+static double	fpa_mapuntil, fpa_mapstep;
+static qboolean	fpa_mapon;
+static GLuint	fpa_cloudmap;
+
+void FPA_SkyMapLine (const char *s)
+{
+	int		until = 0, step = 0, at = 0, i, k;
+
+	if (sscanf (s, "%d %d %n", &until, &step, &at) < 2 || until <= 0 || step <= 0 || strcspn (s + at, "\n") < 10 * FPA_MAP_SIZE)
+	{
+		fpa_mapon = false;
+		return;
+	}
+	for (k = 0; k < 8; k++)
+		for (i = 0; i < FPA_MAP_SIZE; i++)
+		{
+			float	v = (s[at + fpa_mapkinds[k] * FPA_MAP_SIZE + i] - '0') / 63.f;
+			fpa_mapwas[k][i] = fpa_mapon && until - step == (int) fpa_mapuntil ? fpa_mapnext[k][i] : v;
+			fpa_mapnext[k][i] = v;
+		}
+	fpa_mapon = true;
+	fpa_mapuntil = until;
+	fpa_mapstep = step;
+}
+
+// how much of kind k covers the place x, y meters east and north of the town
+static float FPA_MapAt (int k, float x, float y)
+{
+	float	u = CLAMP (0.f, x / FPA_MAP_CELL + FPA_MAP_SIDE / 2 - 0.5f, FPA_MAP_SIDE - 1.001f), v = CLAMP (0.f, y / FPA_MAP_CELL + FPA_MAP_SIDE / 2 - 0.5f, FPA_MAP_SIDE - 1.001f);
+	int		i = (int) u, j = (int) v;
+	const float	*m = fpa_mapnow[k] + j * FPA_MAP_SIDE + i;
+	u -= i;
+	v -= j;
+	return (m[0] * (1.f - u) + m[1] * u) * (1.f - v) + (m[FPA_MAP_SIDE] * (1.f - u) + m[FPA_MAP_SIDE + 1] * u) * v;
+}
+
+// how much of the light from the direction d the sheets of cloud let by, each at its
+// height, 0-1 (as the game code's fpa_moment_read has the gray)
+static float FPA_SheetsLet (const vec3_t d)
+{
+	const float	R = 6371000.f;
+	float		z = q_max (d[2], 0.f), lo = R * (sqrt (z * z + 2.f * 1500.f / R) - z), hi = R * (sqrt (z * z + 2.f * 4000.f / R) - z);
+	return (1.f - 0.9f * FPA_MapAt (1, d[0] * lo, d[1] * lo)) * (1.f - 0.95f * FPA_MapAt (2, d[0] * lo, d[1] * lo)) * (1.f - 0.8f * FPA_MapAt (4, d[0] * hi, d[1] * hi));
+}
+
+// the map as it is now: k the clouds over the town, each kind 0-1 (the server's ten)
+static void FPA_PlaceClouds (const float *k, double dt, qboolean jumped)
+{
+	static double	then;
+	static byte		out[2][FPA_MAP_SIZE][4];
+	float			f = (float) CLAMP (0.0, 1.0 - (fpa_mapuntil - fpa_turnnow) / q_max (fpa_mapstep, 1.0), 1.0), ease;
+	qboolean		by = fpa_mapon && !fpa_cloudtest.string[0] && fpa_clouds.string[0];
+	int				i, j;
+
+	jumped = jumped || fpa_cloudtest.string[0];
+	then += dt;
+	if (fpa_cloudmap && !jumped && then < 0.1)
+		return;
+	// a change by hand is eased in over a few seconds, as the town's clouds are
+	ease = jumped || !fpa_cloudmap ? 1.f : q_min (1.f, (float) then / 3.f);
+	then = 0.0;
+	for (j = 0; j < 8; j++)
+		for (i = 0; i < FPA_MAP_SIZE; i++)
+		{
+			float	want = by ? fpa_mapwas[j][i] + (fpa_mapnext[j][i] - fpa_mapwas[j][i]) * f : k[fpa_mapkinds[j]];
+			fpa_mapnow[j][i] += (want - fpa_mapnow[j][i]) * ease;
+			out[j >> 2][i][j & 3] = (byte) (fpa_mapnow[j][i] * 255.f + 0.5f);
+		}
+	if (!fpa_cloudmap)
+		glGenTextures (1, &fpa_cloudmap);
+	GL_BindNative (GL_TEXTURE21, GL_TEXTURE_2D_ARRAY, fpa_cloudmap);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_cloudmap, -1, "fpa cloud map");
+	GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, FPA_MAP_SIDE, FPA_MAP_SIDE, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+// the most of each kind anywhere on the map (what isn't there costs nothing); of the
+// cumulus and stratocumulus, as far off as they are drawn
+static void FPA_MostClouds (float *most)
+{
+	int		i, j, x, y;
+	for (j = 0; j < 8; j++)
+	{
+		most[j] = 0.f;
+		for (i = 0; i < FPA_MAP_SIZE; i++)
+		{
+			x = i % FPA_MAP_SIDE - FPA_MAP_SIDE / 2;
+			y = i / FPA_MAP_SIDE - FPA_MAP_SIDE / 2;
+			if (j > 1 || x * x + y * y < 11 * 11)
+				most[j] = q_max (most[j], fpa_mapnow[j][i]);
+		}
+	}
+}
+
 void FPA_SetupSky (void)
 {
 	static const float nightzen[3] = {0.012f, 0.016f, 0.04f}, nighthor[3] = {0.03f, 0.04f, 0.07f};
@@ -3469,14 +3583,15 @@ void FPA_SetupSky (void)
 	static const float duskzen[3] = {0.26f, 0.3f, 0.55f}, duskhor[3] = {0.95f, 0.52f, 0.28f};
 	static const float clearsky[3] = {0.75f, 0.85f, 1.f}, greysky[3] = {0.9f, 0.92f, 0.95f};
 	static const float moonsky[3] = {0.55f, 0.65f, 1.f};
+	static const vec3_t overhead = {0.f, 0.f, 1.f};
 	double dt, turns, clock;
 	float phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight;
-	float zen[3], hor[3], c[3], sunc[3], skyc[3];
+	float zen[3], hor[3], c[3], sunc[3], skyc[3], let;
 	vec3_t sun, moon;
 	int i, kind;
 	qboolean jumped;
 
-	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 13);	// fpasun .. fpacloudsc
+	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 15);	// fpasun .. fpaclearhorizon
 	if (!fpa_sky.value || !cl.worldmodel)
 		return;
 
@@ -3587,6 +3702,7 @@ void FPA_SetupSky (void)
 			{0, 0, 0.2f, 0.85f, 0, 0, 0.5f, 0, 0, 0},
 			{0, 0, 0.9f, 0, 0, 0, 0, 0, 0, 0}};
 		static float eased[10];
+		float most[8];
 		static qboolean easing;
 		if (fpa_cloudtest.string[0])
 		{
@@ -3614,13 +3730,20 @@ void FPA_SetupSky (void)
 				for (j = 0; j < 10; j++)
 					k[j] += fpa_weathermix[i] * want[i][j];
 			}
-		for (i = 0; i < 4; i++)
-		{
-			r_framedata.fpacloudsa[i] = CLAMP (0.f, k[i], 1.f);
-			r_framedata.fpacloudsb[i] = CLAMP (0.f, k[4 + i], 1.f);
-		}
-		r_framedata.fpacloudsc[0] = CLAMP (0.f, k[8], 1.f);
-		r_framedata.fpacloudsc[1] = CLAMP (0.f, k[9], 1.f);
+		for (i = 0; i < 10; i++)
+			k[i] = CLAMP (0.f, k[i], 1.f);
+		FPA_PlaceClouds (k, dt, jumped);
+		FPA_MostClouds (most);
+		r_framedata.fpacloudsa[0] = most[0];
+		r_framedata.fpacloudsa[1] = most[1];
+		r_framedata.fpacloudsa[2] = k[2];
+		r_framedata.fpacloudsa[3] = most[2];
+		r_framedata.fpacloudsb[0] = k[4];
+		r_framedata.fpacloudsb[1] = most[3];
+		r_framedata.fpacloudsb[2] = most[4];
+		r_framedata.fpacloudsb[3] = most[5];
+		r_framedata.fpacloudsc[0] = most[6];
+		r_framedata.fpacloudsc[1] = most[7];
 		r_framedata.fpaclouds[3] = q_max (fpa_snowdepth.value, 0.f);	// lying snow, cm (the world shader)
 	}
 
@@ -3631,10 +3754,12 @@ void FPA_SetupSky (void)
 	VectorCopy (moon, r_framedata.fpamoon);
 	r_framedata.fpamoon[3] = phase;
 
-	// the sun's direct light: warm when low, a clear noon's sun 0.9; through cloud
+	// the sun's direct light: warm when low, a clear noon's sun 0.9; through cloud, by
+	// what stands before the sun, which a low one can shine in under the edge of
+	let = CLAMP (0.f, (1.f - cover) * FPA_SheetsLet (sun) / q_max (FPA_SheetsLet (overhead), 0.05f), 1.f);
 	t = FPA_Smoothstep (0.f, 0.45f, sun[2]);
 	sunc[0] = 1.f; sunc[1] = 0.6f + 0.33f * t; sunc[2] = 0.35f + 0.5f * t;
-	VectorScale (sunc, 0.9f * FPA_Smoothstep (-0.01f, 0.1f, sun[2]) * (1.f - cover), r_framedata.fpasuncolor);
+	VectorScale (sunc, 0.9f * FPA_Smoothstep (-0.01f, 0.1f, sun[2]) * let, r_framedata.fpasuncolor);
 	// the moon's: a full moon overhead a tenth of a clear noon (the server's
 	// moon-light); none while the sun is up, when it would not show (and cost a trace)
 	for (i = 0; i < 3; i++)
@@ -3661,6 +3786,8 @@ void FPA_SetupSky (void)
 	FPA_Mix (nighthor, dayhor, t, hor);
 	FPA_Mix (zen, duskzen, dusk * 0.6f, zen);
 	FPA_Mix (hor, duskhor, dusk * 0.8f, hor);
+	VectorCopy (zen, r_framedata.fpaclearzenith);
+	VectorCopy (hor, r_framedata.fpaclearhorizon);
 	for (i = 0; i < 2; i++)
 	{
 		float *col = i ? hor : zen;
@@ -3730,11 +3857,11 @@ void FPA_SetupSky (void)
 		{
 			float c = cos (DEG2RAD (20.f)), s = sin (DEG2RAD (20.f));
 			float x = r_framedata.fpaweather[1] / len, y = r_framedata.fpaweather[2] / len;
-			fpa_cloudpos[0] += (float) run * wind * 1.33f * (x * c + y * s);
-			fpa_cloudpos[1] += (float) run * wind * 1.33f * (y * c - x * s);
+			fpa_cloudpos[0] += (float) run * FPA_AIR_PACE * wind * 1.33f * (x * c + y * s);
+			fpa_cloudpos[1] += (float) run * FPA_AIR_PACE * wind * 1.33f * (y * c - x * s);
 		}
-		fpa_cloudpos[2] += (float) run * up * -sin (a);
-		fpa_cloudpos[3] += (float) run * up * -cos (a);
+		fpa_cloudpos[2] += (float) run * FPA_AIR_PACE * up * -sin (a);
+		fpa_cloudpos[3] += (float) run * FPA_AIR_PACE * up * -cos (a);
 		r_framedata.fpaclouds[0] = -sin (a);
 		r_framedata.fpaclouds[1] = -cos (a);
 	}
@@ -4528,6 +4655,7 @@ static void FPA_SetStorms (void)
 	}
 	GL_Uniform1iFunc (36, n);
 	GL_Uniform1fFunc (37, FPA_StormRise ());
+	GL_BindNative (GL_TEXTURE21, GL_TEXTURE_2D_ARRAY, fpa_cloudmap);
 	if (fpa_fieldshape)
 	{
 		GL_BindNative (GL_TEXTURE19, GL_TEXTURE_3D, fpa_fieldshape);
