@@ -571,6 +571,7 @@ typedef struct bmodel_gpu_surf_s {
 } bmodel_gpu_surf_t;
 
 void GL_BuildLightmaps (void);
+void GL_SetSurfaceLight (msurface_t *surf, byte light);
 
 void GL_DeleteBModelBuffers (void);
 void GL_BuildBModelVertexBuffer (void);

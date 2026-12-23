@@ -6,7 +6,9 @@ used (angband-server src/fpa/fpa-server.c, its header lists them). Angband
 decides the rules; the engine moves, aims, animates and draws.
 
   fpa_connect       connect to 127.0.0.1:47390 (or -fpa_port) and start a new character
-  fpa_use           Interact (E): take the stairs, open or close a door
+  fpa_use           Interact (E): take the stairs, open or close a door, put out a
+                    wall torch or light it; held down, take the torch
+                    (testing aid: fpa_use take, as if held)
   fpa_ask <line>    testing aid: send any request (GYM, JUMP, TUNE, WAKE ...)
   fpa_goto <x> <y> [yaw]  testing aid: stand on Angband's square x,y
   fpa_gotoprop <n> [squares] [side]  testing aid: stand beside prop n, facing it
@@ -19,7 +21,8 @@ Melee (DESIGN.md roadmap 9b/9c, "Connecting the fork to the server" step 2):
 the attack button with a full ring (Angband's energy) swings; at the strike
 the nearest seen monster within reach and a few degrees of the crosshair is
 attacked through Angband (ATTACK), clean if the crosshair is on its body, an
-edge swing if only near it; nothing there is a swing at air (SWING).
+edge swing if only near it; else a wall torch under the crosshair is smashed
+(TORCH); nothing there is a swing at air (SWING).
 
 Every 1/35 s of game time (UZDoom's tic, as the server counts) the player's
 square, exact position and facing go to the server as TICK; Angband runs its
@@ -52,6 +55,7 @@ extern int fpa_seasondays, fpa_moondays;
 
 fpalevel_t			fpa_level;
 extern int			fpa_builtserial;	// fpa_level.c
+extern qboolean		keydown[MAX_KEYS];	// keys.c
 
 static sys_socket_t	fpa_sock = INVALID_SOCKET;
 static char			*fpa_reply;
@@ -131,7 +135,8 @@ static void			FPA_DrawProps (void);
 #define FPA_MAX_LIGHTS	256		// the server's FPA_LIGHTS_MAX
 typedef struct
 {
-	qboolean	used;
+	qboolean	used, burning;
+	qboolean	bracket;					// the torch taken or smashed: only its bracket is left
 	float		origin[3], yaw, radius;		// the flame's middle
 	float		share;						// of its light that is added to the picture
 	float		bright;						// its flicker now, 1 its usual
@@ -143,6 +148,9 @@ typedef struct
 static cvar_t		fpa_nearest_lights = {"fpa_nearest_lights", "24", CVAR_NONE};	// so many light the picture at once
 static fpalight_t	fpa_lights[FPA_MAX_LIGHTS];
 static int			fpa_nearlights[FPA_MAX_LIGHTS], fpa_numnear;	// nearest first
+static qboolean		fpa_glowdirty;		// a square's glow changed
+static int			fpa_usetorch = -1;	// the torch E was pressed at, till it is let go or held long enough
+static double		fpa_usetime;
 static void			FPA_LightLine (const char *line);
 static void			FPA_DrawLights (void);
 
@@ -776,6 +784,7 @@ static void FPA_ClearThings (void)
 	fpa_numposts = -1;
 	memset (fpa_lights, 0, sizeof (fpa_lights));
 	fpa_numnear = 0;
+	fpa_usetorch = -1;
 }
 
 /*
@@ -1019,7 +1028,8 @@ static void FPA_DrawProps (void)
 /*
 light <id> torch <fx> <fy> <yaw> <light>: a torch on the wall at that point (as
 prop's), facing that way, as bright and far as a carried light of that value
-(cl_main.c CL_CarriedLight); gone light <id>. Its flame burns TORCH_OUT units
+(cl_main.c CL_CarriedLight), 0 when it is out; light <id> bracket ... 0: only its
+bracket is left; gone light <id>. Its flame burns TORCH_OUT units
 off the wall and TORCH_UP off the floor (polearms_blend.py walltorch).
 */
 #define TORCH_OUT	11.f
@@ -1028,6 +1038,7 @@ off the wall and TORCH_UP off the floor (polearms_blend.py walltorch).
 static void FPA_LightLine (const char *line)
 {
 	int			id, fx, fy, yaw, light;
+	char		kind[16];
 	fpalight_t	*l;
 
 	if (sscanf (line, "gone light %d", &id) == 1)
@@ -1036,21 +1047,35 @@ static void FPA_LightLine (const char *line)
 			fpa_lights[id].used = false;
 		return;
 	}
-	if (sscanf (line, "light %d torch %d %d %d %d", &id, &fx, &fy, &yaw, &light) != 5 || id < 0 || id >= FPA_MAX_LIGHTS)
+	if (sscanf (line, "light %d %15s %d %d %d %d", &id, kind, &fx, &fy, &yaw, &light) != 6 || id < 0 || id >= FPA_MAX_LIGHTS)
 		return;
 	l = &fpa_lights[id];
 	memset (l, 0, sizeof (*l));
 	l->used = true;
+	l->burning = light > 0;
+	l->bracket = !strcmp (kind, "bracket");
 	l->yaw = yaw;
 	l->origin[0] = fx + TORCH_OUT * cos (DEG2RAD (yaw));
 	l->origin[1] = fpa_level.h * FPA_SQUARE - fy + TORCH_OUT * sin (DEG2RAD (yaw));
 	l->origin[2] = TORCH_UP;
 	l->radius = (light - 1 + 0.5f) * FPA_SQUARE;
 	l->bright = 1.f;
-	// a lit room's even light is its torches' already: the rest burnt the wall out
-	fx = (int) (l->origin[0] / FPA_SQUARE);
-	fy = fpa_level.h - 1 - (int) (l->origin[1] / FPA_SQUARE);
-	l->share = fx >= 0 && fy >= 0 && fx < fpa_level.w && fy < fpa_level.h && fpa_level.glow[fy * fpa_level.w + fx] ? 0.4f : 0.85f;
+	fpa_glowdirty = true;	// its share
+}
+
+// how much of each torch's light is added to the picture: a lit room's even
+// light is its torches' already, the rest burnt the wall out
+static void FPA_LightShares (void)
+{
+	int			i, x, y;
+	fpalight_t	*l;
+
+	for (i = 0, l = fpa_lights; i < FPA_MAX_LIGHTS; i++, l++)
+	{
+		x = (int) (l->origin[0] / FPA_SQUARE);
+		y = fpa_level.h - 1 - (int) (l->origin[1] / FPA_SQUARE);
+		l->share = x >= 0 && y >= 0 && x < fpa_level.w && y < fpa_level.h && fpa_level.glow[y * fpa_level.w + x] ? 0.4f : 0.85f;
+	}
 }
 
 static int FPA_NearerLight (const void *a, const void *b)
@@ -1059,7 +1084,8 @@ static int FPA_NearerLight (const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-// each torch and its flame, taller when it burns brighter; the nearest light
+// each torch and its flame, taller when it burns brighter, or what is left of
+// it: no flame, or only the bracket; the nearest burning ones light
 // the picture (FPA_Lights)
 static void FPA_DrawLights (void)
 {
@@ -1067,6 +1093,12 @@ static void FPA_DrawLights (void)
 	fpalight_t	*l;
 	vec3_t		d;
 
+	if (fpa_glowdirty)
+	{
+		fpa_glowdirty = false;
+		FPA_Relight ();
+		FPA_LightShares ();
+	}
 	fpa_numnear = 0;
 	for (i = 0, l = fpa_lights; i < FPA_MAX_LIGHTS; i++, l++)
 	{
@@ -1075,10 +1107,11 @@ static void FPA_DrawLights (void)
 		VectorSubtract (l->origin, r_refdef.vieworg, d);
 		l->dist = VectorLength (d);
 		l->bright = 0.95f * CL_TorchFlicker (&l->flame, 16 * (i + 1));
-		fpa_nearlights[fpa_numnear++] = i;
+		if (l->burning)
+			fpa_nearlights[fpa_numnear++] = i;
 		if (cl_numvisedicts + 2 > MAX_VISEDICTS)
 			continue;
-		l->torch.model = Mod_ForName ("progs/walltorch.mdl", false);
+		l->torch.model = Mod_ForName (l->bracket ? "progs/wallbracket.mdl" : "progs/walltorch.mdl", false);
 		l->fire.model = Mod_ForName ("progs/flame.mdl", false);
 		if (!l->torch.model || !l->fire.model)
 			continue;
@@ -1088,6 +1121,8 @@ static void FPA_DrawLights (void)
 		l->torch.origin[2] = 0.f;
 		l->torch.angles[1] = l->yaw;
 		cl_visedicts[cl_numvisedicts++] = &l->torch;
+		if (!l->burning)
+			continue;
 		l->fire.scale = CLAMP (12, (int) (ENTSCALE_DEFAULT * (0.25f + 0.8f * l->bright) + 0.5f), 20);
 		VectorCopy (l->origin, l->fire.origin);
 		l->fire.origin[2] -= 7.f;		// the flame's foot, in the torch's head
@@ -1133,7 +1168,7 @@ int FPA_LightTable (float (*pos)[4], float (*color)[4], int max)
 		float scale;
 		memset (pos[i], 0, sizeof (pos[i]));
 		memset (color[i], 0, sizeof (color[i]));
-		if (i >= FPA_MAX_LIGHTS || !l->used || fpa_nearest_lights.value < 1.f)
+		if (i >= FPA_MAX_LIGHTS || !l->used || !l->burning || fpa_nearest_lights.value < 1.f)
 			continue;
 		VectorCopy (l->origin, pos[i]);
 		pos[i][3] = l->radius * 1.25f;
@@ -1379,6 +1414,14 @@ static qboolean FPA_Apply (const char *reply)
 			section = 1, row = 0;
 		else if (!strcmp (line, "glow"))
 			section = 2, row = 0;
+		else if (sscanf (line, "glow %d %d %d", &a, &b, &c) == 3)
+		{
+			if (a >= 0 && b >= 0 && a < fpa_level.w && b < fpa_level.h)
+			{
+				fpa_level.glow[b * fpa_level.w + a] = c != 0;
+				fpa_glowdirty = true;
+			}
+		}
 		else if (sscanf (line, "square %d %d %c", &a, &b, &ch) == 3)
 		{
 			if (a >= 0 && b >= 0 && a < fpa_level.w && b < fpa_level.h)
@@ -1549,6 +1592,71 @@ static void FPA_SyncPieces (void)
 Melee
 =============
 */
+// the nearest torch on a wall, out or burning, that the crosshair, give or take
+// FPA_SLACK degrees, is on, within reach (the wall is what is hit: nearer than a
+// monster's middle) with no wall or door between, or -1. For a blow the
+// crosshair must be on it up and down too.
+#define FPA_TORCHREACH	128
+#define TORCH_FOOT		56.f	// polearms_blend.py TORCH
+static qboolean FPA_IsWall (int x, int y);
+
+static int FPA_AimedLight (edict_t *ent, qboolean blow)
+{
+	int			i, best = -1;
+	float		bestdist = FPA_TORCHREACH, eye = ent->v.origin[2] + ent->v.view_ofs[2], d;
+	fpalight_t	*l;
+
+	for (i = 0, l = fpa_lights; i < FPA_MAX_LIGHTS; i++, l++)
+	{
+		float dx = l->origin[0] - ent->v.origin[0], dy = l->origin[1] - ent->v.origin[1], dist = sqrt (dx * dx + dy * dy), up;
+		if (!l->used || l->bracket || dist > bestdist || dx * cos (DEG2RAD (l->yaw)) + dy * sin (DEG2RAD (l->yaw)) > 0.f)
+			continue;
+		if (dist > 16.f && fabs (AngleDifference ((float) RAD2DEG (atan2 (dy, dx)), ent->v.angles[1])) > FPA_SLACK + RAD2DEG (atan (8.f / dist)))
+			continue;
+		up = -ent->v.v_angle[0];
+		if (blow && (up < RAD2DEG (atan2 (TORCH_FOOT - eye, dist)) - FPA_SLACK || up > RAD2DEG (atan2 (TORCH_UP + 6.f - eye, dist)) + FPA_SLACK))
+			continue;
+		for (d = 0.f; d < dist; d += 8.f)
+		{
+			int x = (int) floor ((ent->v.origin[0] + dx * d / dist) / FPA_SQUARE), y = fpa_level.h - 1 - (int) floor ((ent->v.origin[1] + dy * d / dist) / FPA_SQUARE);
+			if (FPA_IsWall (x, y) || strchr ("+s:", fpa_level.terrain[y * fpa_level.w + x]))
+				break;
+		}
+		if (d < dist)
+			continue;
+		best = i;
+		bestdist = dist;
+	}
+	return best;
+}
+
+// put it out or light it (O), take it (T), smash it (S)
+static void FPA_Torch (edict_t *ent, int id, char verb)
+{
+	char	req[64];
+	int		x, y;
+	FPA_PlayerSquare (ent, &x, &y);
+	q_snprintf (req, sizeof (req), "TORCH %d %d %d %c", x, y, id, verb);
+	FPA_Ask (req);
+}
+
+// E at a torch: let go soon, it is put out or lit; held, it is taken
+static void FPA_TorchFrame (edict_t *ent)
+{
+	int			i, id = fpa_usetorch;
+	qboolean	down = false;
+
+	if (id < 0)
+		return;
+	for (i = 0; i < MAX_KEYS; i++)
+		down |= keydown[i] && keybindings[i] && !strcmp (keybindings[i], "fpa_use");
+	if (down && realtime - fpa_usetime < 0.4 && FPA_AimedLight (ent, false) == id)
+		return;
+	fpa_usetorch = -1;
+	if (FPA_AimedLight (ent, false) == id)
+		FPA_Torch (ent, id, down ? 'T' : 'O');
+}
+
 // the nearest seen monster within reach whose body the crosshair, give or take
 // FPA_SLACK degrees, falls on; then Angband's attack, or a swing at air
 static void FPA_Strike (edict_t *ent)
@@ -1576,6 +1684,11 @@ static void FPA_Strike (edict_t *ent)
 		best = i;
 		bestdist = dist;
 		clean = off <= width;	// on its body: clean; only near it: an edge swing (9c)
+	}
+	if (best < 0 && (i = FPA_AimedLight (ent, true)) >= 0)
+	{
+		FPA_Torch (ent, i, 'S');
+		return;
 	}
 	FPA_PlayerSquare (ent, &x, &y);
 	if (best >= 0)
@@ -1708,6 +1821,7 @@ void FPA_ServerFrame (void)
 	// (one model for now), none with empty hands
 	ent->v.weaponmodel = fpa_wielded[0] && strcmp (fpa_wielded, "none") ? PR_SetEngineString (fpa_swordmodel) : 0;
 	FPA_SwingFrame (ent);
+	FPA_TorchFrame (ent);
 	if (!FPA_Ready ())
 		return;		// the strike brought a new level
 
@@ -1974,6 +2088,19 @@ static void FPA_Use_f (void)
 			FPA_DoorRequest (ent, px, ent->v.origin[1] >= centre[1] ? py - 1 : py + 1, px, py);
 		else
 			FPA_DoorRequest (ent, ent->v.origin[0] >= centre[0] ? px + 1 : px - 1, py, px, py);
+		return;
+	}
+
+	// a torch on the wall: what is done waits for the key (FPA_TorchFrame)
+	if ((dist = FPA_AimedLight (ent, false)) >= 0)
+	{
+		if (Cmd_Argc () > 1)
+			FPA_Torch (ent, dist, 'T');
+		else
+		{
+			fpa_usetorch = dist;
+			fpa_usetime = realtime;
+		}
 		return;
 	}
 

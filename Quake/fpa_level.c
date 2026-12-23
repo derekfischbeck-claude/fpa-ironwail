@@ -75,6 +75,7 @@ typedef struct
 {
 	int		square;		// y * w + x, Angband's y
 	int		kind;		// FPA_PIECE_PANEL or FPA_PIECE_BLOCK
+	int		firstface;	// its four sides
 } fpapiece_t;
 int					fpa_builtserial;	// the level last built (fpa_level.serial)
 static fpapiece_t	*fpa_pieces;
@@ -362,8 +363,9 @@ static int SolidCount (const fpaslabs_t *s, int i0, int i1, int j0, int j1)
 	return s->sum[j1 * w + i1] - s->sum[j0 * w + i1] - s->sum[j1 * w + i0] + s->sum[j0 * w + i0];
 }
 
-// the faces of each open square, found again for the leaves
+// the faces of each open square, found again for the leaves and when its glow changes
 static int	*floorface, *ceilface, *firstwall, *numwalls;
+static byte	*builtglow;		// fpa_level.glow as the faces have it
 
 // Town floors have uniform baked light and world-aligned textures. Join matching
 // squares in rectangles small enough for a 57 x 57 lightmap (7 x 128 units).
@@ -587,6 +589,7 @@ static void AddPiece (int ix, int iy, int kind, int sharedleaf)
 	fpa_pieces = (fpapiece_t *) realloc (fpa_pieces, sizeof (fpapiece_t) * (fpa_numpieces + 1));
 	fpa_pieces[fpa_numpieces].square = (fpa_level.h - 1 - iy) * fpa_level.w + ix;
 	fpa_pieces[fpa_numpieces].kind = kind;
+	fpa_pieces[fpa_numpieces].firstface = firstface;
 	fpa_numpieces++;
 	{
 		char ent[96];
@@ -673,6 +676,13 @@ static byte *BuildLevel (int *size)
 	free (fpa_pieces);
 	fpa_pieces = NULL;
 	fpa_numpieces = 0;
+	free (floorface);
+	free (ceilface);
+	free (firstwall);
+	free (numwalls);
+	free (builtglow);
+	builtglow = (byte *) malloc (w * h);
+	memcpy (builtglow, fpa_level.glow, w * h);
 	floorface = (int *) malloc (sizeof (int) * w * h);
 	ceilface = (int *) malloc (sizeof (int) * w * h);
 	firstwall = (int *) calloc (w * h, sizeof (int));
@@ -851,13 +861,39 @@ static byte *BuildLevel (int *size)
 		ARR_N (nodes, dl2node_t), fpa_numpieces);
 	free (textures.p);
 	free (planeindex);
-	free (floorface);
-	free (ceilface);
-	free (firstwall);
-	free (numwalls);
-	planeindex = floorface = ceilface = firstwall = numwalls = NULL;
+	planeindex = NULL;
 	FreeArrays ();
 	return buf;
+}
+
+// a lit room went dark with its last torch, or glows again: the even light of
+// its faces with it (the town has none, its light is the sky's)
+void FPA_Relight (void)
+{
+	msurface_t	*s = cl.worldmodel->surfaces;
+	int			w = fpa_level.w, ix, iy, c, i, k;
+
+	if (!fpa_level.depth || fpa_builtserial != fpa_level.serial)
+		return;
+	for (iy = 0; iy < fpa_level.h; iy++)
+		for (ix = 0; ix < w; ix++)
+		{
+			int		square = (fpa_level.h - 1 - iy) * w + ix;
+			byte	light = Light (ix, iy);
+			if (builtglow[square] == fpa_level.glow[square])
+				continue;
+			builtglow[square] = fpa_level.glow[square];
+			c = iy * w + ix;
+			if (floorface[c] >= 0)
+				GL_SetSurfaceLight (s + floorface[c], light);
+			if (ceilface[c] >= 0)
+				GL_SetSurfaceLight (s + ceilface[c], light);
+			for (i = 0; i < numwalls[c]; i++)
+				GL_SetSurfaceLight (s + firstwall[c] + i, light);
+			for (k = 0; k < fpa_numpieces; k++)
+				for (i = 0; i < 4 && fpa_pieces[k].square == square; i++)
+					GL_SetSurfaceLight (s + fpa_pieces[k].firstface + i, light);
+		}
 }
 
 /*

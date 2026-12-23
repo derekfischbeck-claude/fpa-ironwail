@@ -289,6 +289,30 @@ static void GL_FillSurfaceLightmap (msurface_t *surf)
 }
 
 /*
+========================
+GL_SetSurfaceLight -- fpa: a face's even light changed (fpa_level.c FPA_Relight):
+its samples, and its patch of the lightmap
+========================
+*/
+void GL_SetSurfaceLight (msurface_t *surf, byte light)
+{
+	int			smax = (surf->extents[0]>>4)+1, tmax = (surf->extents[1]>>4)+1, x, y;
+
+	if (!surf->samples)
+		return;
+	memset (surf->samples, light, smax * tmax * 3);
+	if (!lightmap_data || !lightmap_texture)
+		return;
+	GL_FillSurfaceLightmap (surf);
+	x = lightmaps[surf->lightmaptexturenum].xofs + surf->light_s;
+	y = lightmaps[surf->lightmaptexturenum].yofs + surf->light_t;
+	GL_Bind (GL_TEXTURE0, lightmap_texture);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, lightmap_width);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, x, y, smax, tmax, gl_lightmap_format, GL_UNSIGNED_BYTE, lightmap_data + y * lightmap_width + x);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+}
+
+/*
 ==================
 GL_FreeLightmapData
 ==================
