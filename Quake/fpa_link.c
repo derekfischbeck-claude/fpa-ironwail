@@ -1009,6 +1009,176 @@ int FPA_LightTable (float (*pos)[4], float (*color)[4], int max)
 }
 
 // takes in a reply; true if it held a new level
+/*
+=============
+The weather testing panel (fpa_panel, F8; strictly for testing, user 2026-12-23):
+the date, the time and all of the weather, seen and set by hand. Up and down
+choose a line, left and right change it, Delete gives it back to the game, Home
+gives back all, Escape closes. A * marks what is set by hand. The same by typed
+command: fpa_set <name> <value|free>, fpa_set free. The server's request is HOLD,
+its values' order hold_names (fpa-server.c).
+=============
+*/
+static const struct
+{
+	const char	*name, *label;
+	int			lo, hi, step;
+} fpa_rows[] = {
+	{"year", "Year", 1, 500, 1}, {"season", "Season", 0, 3, 1}, {"day", "Day", 1, 7, 1}, {"hour", "Time", 0, 0, 0},
+	{"pace", "Speed of time", 1, 100, 0}, {"kind", "Weather", 0, 5, 1}, {"strength", "Strength", 1, 100, 10},
+	{"temp", "Temperature", -400, 400, 10}, {"wind", "Wind", 0, 100, 5}, {"from", "Wind from", 0, 345, 15},
+	{"highwind", "High wind", 0, 100, 5}, {"highfrom", "High wind from", 0, 345, 15},
+	{"snow", "Lying snow", 0, 300, 5}, {"ice", "Lake ice", 0, 100, 5}, {"nino", "El Nino", -25, 25, 5},
+	{"cu", "Cumulus", 0, 100, 10}, {"sc", "Stratocumulus", 0, 100, 10}, {"st", "Stratus", 0, 100, 10},
+	{"ns", "Nimbostratus", 0, 100, 10}, {"cb", "Cumulonimbus", 0, 100, 10}, {"ac", "Altocumulus", 0, 100, 10},
+	{"as", "Altostratus", 0, 100, 10}, {"ci", "Cirrus", 0, 100, 10}, {"cs", "Cirrostratus", 0, 100, 10},
+	{"cc", "Cirrocumulus", 0, 100, 10}
+};
+#define FPA_ROWS		((int) countof (fpa_rows))
+#define FPA_ROW_HOUR	3
+#define FPA_ROW_PACE	4
+static qboolean	fpa_panel;
+static int		fpa_panelrow, fpa_almanac[countof (fpa_rows) + 1];	// the last is the moon, per mille
+static char		fpa_heldrows[countof (fpa_rows) + 1];
+static double	fpa_panelasked;
+
+static void FPA_Almanac (const char *s)
+{
+	int i, n;
+	for (i = 0; i <= FPA_ROWS; i++, s += n)
+		if (sscanf (s, "%d%n", &fpa_almanac[i], &n) != 1)
+			return;
+	while (*s == ' ')
+		s++;
+	q_strlcpy (fpa_heldrows, s, sizeof (fpa_heldrows));
+}
+
+static void FPA_Panel_f (void)
+{
+	fpa_panel = !fpa_panel && fpa_sock != INVALID_SOCKET;
+	fpa_panelasked = 0;
+}
+
+static void FPA_Set_f (void)
+{
+	if (Cmd_Argc () < 2 || fpa_sock == INVALID_SOCKET)
+	{
+		int i;
+		Con_Printf ("fpa_set <name> <value|free>, fpa_set free; later <hours>, and:\n");
+		for (i = 0; i < FPA_ROWS; i++)
+			Con_Printf ("  %s", fpa_rows[i].name);
+		Con_Printf ("\n");
+		return;
+	}
+	Cbuf_InsertText (va ("fpa_ask HOLD %s\n", Cmd_Args ()));
+	fpa_panelasked = 0;
+}
+
+qboolean FPA_PanelKey (int key)
+{
+	static const int paces[] = {1, 5, 10, 30, 100};
+	int i, v = fpa_almanac[fpa_panelrow], dir = key == K_RIGHTARROW ? 1 : -1;
+
+	if (!fpa_panel)
+		return false;
+	switch (key)
+	{
+	case K_UPARROW:
+		fpa_panelrow = (fpa_panelrow + FPA_ROWS - 1) % FPA_ROWS;
+		return true;
+	case K_DOWNARROW:
+		fpa_panelrow = (fpa_panelrow + 1) % FPA_ROWS;
+		return true;
+	case K_ESCAPE:
+		fpa_panel = false;
+		return true;
+	case K_HOME:
+		Cbuf_AddText ("fpa_set free\n");
+		return true;
+	case K_DEL:
+		if (fpa_panelrow >= FPA_ROW_PACE)
+			Cbuf_AddText (va ("fpa_set %s free\n", fpa_rows[fpa_panelrow].name));
+		return true;
+	case K_LEFTARROW:
+	case K_RIGHTARROW:
+		break;
+	default:
+		return false;
+	}
+	if (fpa_panelrow == FPA_ROW_HOUR)
+	{
+		Cbuf_AddText (va ("fpa_set later %d\n", dir));
+		return true;
+	}
+	if (fpa_panelrow == FPA_ROW_PACE)
+	{
+		for (i = 0; i < (int) countof (paces) - 1 && paces[i] < v; i++)
+			;
+		v = paces[CLAMP (0, i + dir, (int) countof (paces) - 1)];
+	}
+	else
+	{
+		// on to the next whole step; a direction goes round, the rest stop at their ends
+		int lo = fpa_rows[fpa_panelrow].lo, hi = fpa_rows[fpa_panelrow].hi, step = fpa_rows[fpa_panelrow].step;
+		v = (int) (dir > 0 ? floor ((double) v / step) + 1 : ceil ((double) v / step) - 1) * step;
+		v = hi == 345 ? (v + 360) % 360 : CLAMP (lo, v, hi);
+	}
+	fpa_almanac[fpa_panelrow] = v;	// so that quick presses add up before the answer comes
+	Cbuf_AddText (va ("fpa_set %s %d\n", fpa_rows[fpa_panelrow].name, v));
+	return true;
+}
+
+void FPA_DrawPanel (void)
+{
+	static const char *seasons[] = {"Spring", "Summer", "Autumn", "Winter"};
+	static const char *kinds[] = {"Clear", "Overcast", "Rain", "Storm", "Snow", "Fog"};
+	static const char *winds[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+	static const char *moons[] = {"new", "waxing crescent", "first quarter", "waxing", "full", "waning", "last quarter", "waning crescent"};
+	static const float back[3] = {0.03f, 0.025f, 0.02f};
+	float	dim = 8.f * q_max (1.f, floor (glheight / 540.f + 0.35f));
+	char	line[96], val[64];
+	int		i, v;
+
+	if (!fpa_panel || !fpa_heldrows[0])
+		return;
+	GL_SetCanvas (CANVAS_DEFAULT);
+	Draw_FillEx (dim, dim, dim * 43, dim * 1.25f * (FPA_ROWS + 2), back, 0.75f);
+	for (i = 0; i <= FPA_ROWS; i++)
+	{
+		v = fpa_almanac[i];
+		if (i == FPA_ROWS)
+			q_snprintf (val, sizeof (val), "%s", moons[((v + 62) / 125) % 8]);
+		else if (!strcmp (fpa_rows[i].name, "season"))
+			q_strlcpy (val, seasons[CLAMP (0, v, 3)], sizeof (val));
+		else if (!strcmp (fpa_rows[i].name, "day"))
+			q_snprintf (val, sizeof (val), "%d of %d", v, fpa_seasondays);
+		else if (i == FPA_ROW_HOUR)
+			q_snprintf (val, sizeof (val), "%02d:%02d", v / 60, v % 60);
+		else if (i == FPA_ROW_PACE)
+			q_snprintf (val, sizeof (val), "%d times", v);
+		else if (!strcmp (fpa_rows[i].name, "kind"))
+			q_strlcpy (val, kinds[CLAMP (0, v, 5)], sizeof (val));
+		else if (!strcmp (fpa_rows[i].name, "temp"))
+			q_snprintf (val, sizeof (val), "%.0f F, %.1f C", v * 0.18 + 32, v / 10.0);
+		else if (!strcmp (fpa_rows[i].name, "wind"))
+			q_snprintf (val, sizeof (val), "%d%%, %.0f mph", v, v * 0.122 * 2.237);
+		else if (!strcmp (fpa_rows[i].name, "highwind"))
+			q_snprintf (val, sizeof (val), "%d%%, %.0f mph", v, (5 + v * 0.45) * 2.237);
+		else if (fpa_rows[i].hi == 345)
+			q_snprintf (val, sizeof (val), "%s, %d degrees", winds[((v + 22) / 45) % 8], v);
+		else if (!strcmp (fpa_rows[i].name, "snow") || !strcmp (fpa_rows[i].name, "ice"))
+			q_snprintf (val, sizeof (val), "%.0f in, %d cm", v / 2.54, v);
+		else if (!strcmp (fpa_rows[i].name, "nino"))
+			q_snprintf (val, sizeof (val), "%+.1f, %s%s", v / 10.0, abs (v) < 5 ? "neither" : abs (v) < 10 ? "weak " :
+				abs (v) < 15 ? "moderate " : "strong ", abs (v) < 5 ? "" : v > 0 ? "El Nino" : "La Nina");
+		else
+			q_snprintf (val, sizeof (val), i == 0 ? "%d" : "%d%%", v);
+		q_snprintf (line, sizeof (line), "%c%c%-15s %s", i == fpa_panelrow ? '>' : ' ',
+			i < FPA_ROWS && fpa_heldrows[i] == '1' ? '*' : ' ', i < FPA_ROWS ? fpa_rows[i].label : "Moon", val);
+		Draw_StringEx (dim * 2, dim * (1.75f + 1.25f * i), dim, line);
+	}
+}
+
 static qboolean FPA_Apply (const char *reply)
 {
 	char		line[4096];
@@ -1085,6 +1255,8 @@ static qboolean FPA_Apply (const char *reply)
 			FPA_ThingLine (line);
 		else if (!strncmp (line, "prop ", 5))
 			FPA_PropLine (line);
+		else if (!strncmp (line, "almanac ", 8))
+			FPA_Almanac (line + 8);
 		else if (!strncmp (line, "pace ", 5))
 			Cvar_SetValueQuick (&fpa_timespeed, CLAMP (1, atoi (line + 5), 100));	// resting passes time faster
 		else if (!strncmp (line, "sky ", 4))
@@ -1410,6 +1582,13 @@ void FPA_ServerFrame (void)
 	else
 		fpa_tickacc -= (double) n / FPA_TICRATE;
 
+	if (fpa_panel && fabs (realtime - fpa_panelasked) > 0.25)
+	{
+		fpa_panelasked = realtime;
+		if (!FPA_Ask ("ALMANAC") || !FPA_Ready ())
+			return;
+	}
+
 	FPA_PlayerSquare (ent, &x, &y);
 	fx = (int) floor (ent->v.origin[0]);
 	fy = fpa_level.h * FPA_SQUARE - 1 - (int) floor (ent->v.origin[1]);
@@ -1686,6 +1865,8 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_rest", FPA_Rest_f);
+	Cmd_AddCommand ("fpa_panel", FPA_Panel_f);
+	Cmd_AddCommand ("fpa_set", FPA_Set_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_save", FPA_Save_f);
 	Cmd_AddCommand ("fpa_load", FPA_Save_f);

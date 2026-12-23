@@ -37,6 +37,8 @@ void		FPA_ServerFrame (void);		// host.c, after the world moves
 void		FPA_AddThings (void);		// cl_main.c, the monsters' and objects' letters
 float		FPA_MoveScale (void);		// sv_user.c: Angband's walking speed, 0 while held
 qboolean	FPA_IsLevel (const char *modelname);	// a map built from Angband's level
+void		FPA_DrawPanel (void);		// gl_screen.c: the testing panel, over all
+qboolean	FPA_PanelKey (int key);		// keys.c: a key pressed while it is open; true if it took it
 void		FPA_DrawRing (void);		// gl_screen.c, with the crosshair: the energy ring
 float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon in view, -1 at rest
 qboolean	FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend);	// a monster model's pose

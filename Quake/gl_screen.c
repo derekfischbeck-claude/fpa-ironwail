@@ -2218,6 +2218,7 @@ void SCR_UpdateScreen (void)
 		SCR_DrawConsole ();
 		M_Draw ();
 		SCR_DrawFPS (); //johnfitz
+		FPA_DrawPanel (); // fpa: the weather testing panel
 		SCR_DrawSaving ();
 	}
 

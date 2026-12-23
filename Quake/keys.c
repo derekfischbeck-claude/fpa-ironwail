@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "fpa.h"
 #include "arch_def.h"
 #include "q_ctype.h"
 
@@ -1203,6 +1204,10 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 		VID_Toggle();
 		return;
 	}
+
+// fpa: the testing panel takes the arrows while it is open, held ones repeating
+	if (down && key_dest == key_game && !con_forcedup && FPA_PanelKey (key))
+		return;
 
 // evil hack for the gamepad alt modifier button, which turns K_x_BTN into K_x_BTN_ALT
 	if (joy_altmodifier_pressed && key >= K_LTHUMB && key < K_LTHUMB_ALT)
