@@ -2259,11 +2259,15 @@ static void FPA_BuildSnowField (const byte *cells)
 	fpa_roofs = (float *) calloc (nx * ny * 3, sizeof (float));
 	for (x = 0; x < nx * ny; x++)
 	{
-		int next[4] = {x - 1, x + 1, x - nx, x + nx};
 		d = fpa_groundunder[x];
-		for (r = 0; r < 4 && fpa_groundover[x] != FPA_G_ROOF; r++)	// over a thing standing under a roof, the roof beside it
-			if (next[r] >= 0 && next[r] < nx * ny && fpa_groundover[next[r]] == FPA_G_ROOF)
-				d = q_max (d, fpa_groundunder[next[r]]);
+		if (d > 0.f && fpa_groundover[x] != FPA_G_ROOF)
+		{	// something stands here: the roof over it, by the map itself
+			vec3_t	a = {fpa_gridorigin[0] + (x % nx + 0.5f) * cell, fpa_gridorigin[1] + (x / nx + 0.5f) * cell, fpa_gridorigin[2] + zref * cell + fpa_groundtop[x] + 1.f}, b, at;
+			VectorCopy (a, b);
+			b[2] = fpa_gridorigin[2] + fpa_gridsize[2] * cell;
+			if (b[2] > a[2] && FPA_Meets (a, b, at))
+				d = at[2] - fpa_gridorigin[2] - zref * cell;
+		}
 		fpa_roofs[x * 3] = d > 0.f ? fpa_gridorigin[2] + zref * cell + d : -1e6f;
 	}
 	if (!fpa_rooftexture)
