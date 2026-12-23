@@ -76,6 +76,8 @@ void FPA_GroundFree (fpaground_t *g);
 void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, int yearlong, int q);
 void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w);
 // four bytes a square: 0 no grass land, else 1 bare to 255 thick; meters tall; kind * 64 + bloom 0-63; brown
+// 0-1: how hard a crust the snow has at the end of the last of these n quarters
+float FPA_SnowCrust (const fpaquarter_t *w, int n);
 void FPA_GroundLook (const fpaground_t *g, unsigned char *out);
 
 #endif

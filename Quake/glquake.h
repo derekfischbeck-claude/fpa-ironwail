@@ -473,6 +473,7 @@ extern cvar_t fpa_ao;
 extern cvar_t fpa_haze, fpa_glow;
 qboolean FPA_ThinWalls (void);
 qboolean FPA_HazeOn (void);
+float FPA_SnowRise (void);	// view.c: units a crust of snow holds you up
 void FPA_DrawHaze (void);
 extern cvar_t fpa_light_keep;
 extern cvar_t fpa_light_chunk;

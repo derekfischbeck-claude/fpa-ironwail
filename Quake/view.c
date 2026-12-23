@@ -811,6 +811,7 @@ void V_CalcRefdef (void)
 			r_refdef.vieworg[i] += scr_ofsx.value*forward[i] + scr_ofsy.value*right[i] + scr_ofsz.value*up[i];
 
 	V_BoundOffsets ();
+	r_refdef.vieworg[2] += FPA_SnowRise ();	// fpa: up on a crust of snow
 
 // set up gun position
 	VectorCopy (cl.viewangles, view->angles);
@@ -818,7 +819,7 @@ void V_CalcRefdef (void)
 	CalcGunAngle ();
 
 	VectorCopy (ent->origin, view->origin);
-	view->origin[2] += cl.viewheight;
+	view->origin[2] += cl.viewheight + FPA_SnowRise ();	// fpa
 
 	for (i=0 ; i<3 ; i++)
 		view->origin[i] += forward[i]*bob*0.4;

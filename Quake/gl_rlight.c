@@ -1358,6 +1358,8 @@ static int		fpa_numgrasspatches;
 static qboolean	fpa_grassdark;			// its light not worked out yet
 static float	fpa_grassdead, fpa_grassfallen;	// 0-1
 static float	fpa_groundwet;			// 0-1
+static cvar_t	fpa_crust = {"fpa_crust", "-1", CVAR_NONE};	// testing aid: 0-1 how hard the snow's crust is, -1 by the weather
+static float	fpa_snowcrust, fpa_snowrise;	// 0-1; units a crust holds you up
 #define FPA_GRASS_PATCH	64
 static double	fpa_turnnow;
 extern double	fpa_dayturns;
@@ -1848,11 +1850,18 @@ static void FPA_TreadLevel (qboolean open, float ground)
 // each frame: the player's steps, new snow filling the old ones in, grass springing back
 #define FPA_SPRING_STEPS	50		// spring grows worn grass back a fiftieth at a time
 
+float FPA_SnowRise (void)
+{
+	return fpa_snowrise;
+}
+
 static void FPA_TreadFrame (void)
 {
 	static vec3_t	last;
 	static float	gone;		// units walked since the last step
 	static int		steps, numpressed, grown;
+	static qboolean	broke;		// the last step went through the crust
+	float			under = 0.f;
 	static double	eased, dried;
 	static struct { float at[2], way[2]; double time; } prints[32];	// on boards
 	static int		numprints;
@@ -1862,7 +1871,10 @@ static void FPA_TreadFrame (void)
 	entity_t		*me = &cl_entities[cl.viewentity];
 
 	if (!fpa_tread || fpa_treadw <= 1)
+	{
+		fpa_snowrise = 0.f;
 		return;
+	}
 	if (cl.time < dried)
 		memset (prints, 0, sizeof (prints));
 	if (fpa_treadsnow != (depth >= 1.f))
@@ -1893,6 +1905,9 @@ static void FPA_TreadFrame (void)
 	}
 	grown = i;
 	FPA_TreadSend ();
+	for (i = 0; i < fpa_numquarters && fpa_quarters[i].q < (int) floor (fpa_turnnow / (fpa_dayturns / 4.0)); i++)
+		;
+	fpa_snowcrust = fpa_crust.value >= 0.f ? fpa_crust.value : FPA_SnowCrust (fpa_quarters, i);
 
 	{
 		static double	then;
@@ -1903,6 +1918,23 @@ static void FPA_TreadFrame (void)
 			fpa_groundwet = 1.f;
 		else if (days > 0.f)
 			fpa_groundwet = q_max (fpa_groundwet - days * 12.f, 0.f);
+	}
+
+	{	// how trodden it is underfoot, and how high a crust holds you
+		int		x = (int) ((me->origin[0] - fpa_gridorigin[0]) / fpa_treadunit), y = (int) ((me->origin[1] - fpa_gridorigin[1]) / fpa_treadunit);
+		int		gx = (int) ((me->origin[0] - fpa_gridorigin[0]) / FPA_GRID_CELL), gy = (int) ((me->origin[1] - fpa_gridorigin[1]) / FPA_GRID_CELL);
+		float	want = 0.f, step = (float) CLAMP (0.0, cl.time - cl.oldtime, 0.1);
+		if (fpa_treadsnow && x >= 0 && y >= 0 && x < fpa_treadw && y < fpa_treadh)
+		{
+			under = fpa_tread[(y * fpa_treadw + x) * 2] / 255.f;
+			if (fpa_snowcrust > 0.5f && !broke && cl.onground && depth * (1.f - under) > 15.f && me->origin[2] - 24.f < fpa_treadground + 1.5f
+				&& gx < fpa_gridsize[0] && gy < fpa_gridsize[1] && fpa_groundover[gy * fpa_gridsize[0] + gx] == FPA_G_OPEN)
+				want = depth * 0.28f * (1.f - under);
+		}
+		if (fpa_snowrise < want)
+			fpa_snowrise = q_min (want, fpa_snowrise + step * 50.f);
+		else
+			fpa_snowrise = q_max (want, fpa_snowrise - step * 130.f);
 	}
 
 	d = sqrt ((me->origin[0] - last[0]) * (me->origin[0] - last[0]) + (me->origin[1] - last[1]) * (me->origin[1] - last[1]));
@@ -1924,10 +1956,31 @@ static void FPA_TreadFrame (void)
 		}
 		x = (int) ((p[0] - fpa_gridorigin[0]) / FPA_GRID_CELL);
 		y = (int) ((p[1] - fpa_gridorigin[1]) / FPA_GRID_CELL);
-		if (fpa_treadsnow)
-		{
+		broke = false;
+		if (fpa_treadsnow && fpa_snowcrust > 0.5f && depth * (1.f - under) > 15.f)
+		{	// a crust: it holds, all but scuffed, and now and then breaks
+			broke = FPA_GrassNoise (p[0] / 9.f, p[1] / 9.f, 11) > 0.75f;
+			if (broke)
+			{
+				FPA_Tread (p, c, s, 6.5f, 4.2f, 225.f, FPA_TREAD_WALKED, 0.7f, true, 0);
+				FPA_Tread (p, c, s, 9.f, 7.f, 60.f, FPA_TREAD_WALKED, 0.4f, false, 0);
+			}
+			else
+				FPA_Tread (p, c, s, 5.2f, 2.7f, 45.f, 90.f, 0.5f, false, 0);
+		}
+		else if (fpa_treadsnow)
+		{	// to the shin prints; to the knee feet drag between them; deeper you wade, and leave a trough
+			float	left = depth * (1.f - under), drag = CLAMP (0.f, (left - 25.f) / 10.f, 1.f), wade = CLAMP (0.f, (left - 45.f) / 15.f, 1.f);
+			float	back[2] = {p[0] - c * 11.f, p[1] - s * 11.f};
 			FPA_Tread (p, c, s, 5.2f, 2.7f, 135.f, FPA_TREAD_WALKED, 0.5f, false, 0);
 			FPA_Tread (p, c, s, 11.f, 8.f, 26.f, FPA_TREAD_WALKED, 0.3f, false, 0);
+			if (drag > 0.f)
+				FPA_Tread (back, c, s, 13.f, 2.4f, 90.f * drag, FPA_TREAD_WALKED, 0.3f, false, 0);
+			if (wade > 0.f)
+			{
+				FPA_Tread (me->origin, c, s, 19.f, 9.f + 1.5f * sin (steps * 1.7f), 110.f * wade, FPA_TREAD_WALKED, 0.55f, false, 0);
+				FPA_Tread (me->origin, c, s, 22.f, 16.f + 2.f * sin (steps * 2.9f), 40.f * wade, FPA_TREAD_WALKED, 0.2f, false, 0);
+			}
 		}
 		else if (x >= 0 && y >= 0 && x < fpa_gridsize[0] && y < fpa_gridsize[1] && fpa_grass[y * fpa_gridsize[0] + x])
 		{
@@ -4174,6 +4227,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_windfrom);
 	Cvar_RegisterVariable (&fpa_windspeed);
 	Cvar_RegisterVariable (&fpa_temp);
+	Cvar_RegisterVariable (&fpa_crust);
 	Cvar_RegisterVariable (&fpa_snowdepth);
 	Cvar_RegisterVariable (&fpa_ice);
 	Cvar_RegisterVariable (&fpa_driftfrom);

@@ -584,6 +584,25 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 		Sow (g, w, dx, dy);
 }
 
+// A thaw wets the snow, and the next frost makes a crust of it that bears a man; new snow
+// buries it, the next thaw rots it
+float FPA_SnowCrust (const fpaquarter_t *w, int n)
+{
+	float	crust = 0.f;
+	int		i, wet = 0;
+
+	for (i = 1; i < n; i++)
+		if (w[i].snow < 5.f)
+			crust = 0.f, wet = 0;
+		else if (w[i].temp > 0.f || w[i].snow < w[i - 1].snow * 0.96f - 1.f)
+			crust = 0.f, wet = 1;
+		else if (wet && w[i].temp < -1.f)
+			crust = 1.f, wet = 0;
+		else if (w[i].snow > w[i - 1].snow)
+			crust = G_MAX (0.f, crust - (w[i].snow - w[i - 1].snow) / 10.f);
+	return crust;
+}
+
 void FPA_GroundLook (const fpaground_t *g, unsigned char *out)
 {
 	int		i, n = g->at.w * g->at.h;

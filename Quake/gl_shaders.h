@@ -4247,8 +4247,26 @@ FPA_KEEP_FACES
 //
 ////////////////////////////////////////////////////////////////
 
+// what lies or grows at a wall's foot takes its light from here, not from in the wall: how far
+// to step from xy to be 14 units off it (wants FPASnowTex)
+#define FPA_OFF_WALL \
+"vec3 FPA_OffWall(vec2 xy)\n"\
+"{\n"\
+"	vec2 o = 1. / (FPAGrid.w * vec2(FPAGridSize.xy)), at = (xy - FPAGrid.xy) * o;\n"\
+"	float r = textureLod(FPASnowTex, at, 0.).r;\n"\
+"	if (r >= 14.)\n"\
+"		return vec3(0.);\n"\
+"	o *= FPAGrid.w;\n"\
+"	vec2 away = vec2(textureLod(FPASnowTex, at + vec2(o.x, 0.), 0.).r - textureLod(FPASnowTex, at - vec2(o.x, 0.), 0.).r,\n"\
+"		textureLod(FPASnowTex, at + vec2(0., o.y), 0.).r - textureLod(FPASnowTex, at - vec2(0., o.y), 0.).r);\n"\
+"	return length(away) > 0.1 ? vec3(normalize(away) * (14. - r), 0.) : vec3(0.);\n"\
+"}\n"\
+
 static const char fpa_snow_vertex_shader[] =
 FRAMEDATA_BUFFER
+LIGHT_BUFFER
+FPA_GRID_FUNCS
+FPA_PROBE_READ
 "\n"
 "layout(location=0) uniform vec4 Params;		// toward where the drifting wind came from (xy), its strength 0-1, the snow's depth (cm)\n"
 "layout(location=1) uniform vec4 Params2;	// quads a side of each ring, units a quad of the nearest, posts, rings\n"
@@ -4260,6 +4278,9 @@ FRAMEDATA_BUFFER
 "layout(location=2) out float out_h;\n"
 "layout(location=3) out vec2 out_tread;	// how high it would stand untrodden; how trodden it is round here\n"
 "layout(location=4) flat out vec4 out_hole;	// what the next finer ring covers\n"
+"layout(location=5) out vec3 out_dyn;	// the torches' and lanterns' light here (a shadow test each: too dear by the pixel)\n"
+"layout(location=6) out vec3 out_from;	// and where most of it comes from\n"
+FPA_OFF_WALL
 "layout(binding=8) uniform sampler2D FPATreadTex;	// how trodden, 0-1 (gl_rlight.c FPA_Tread)\n"
 "\n"
 "// a point of the ground, and smooth noise from it\n"
@@ -4379,6 +4400,7 @@ FRAMEDATA_BUFFER
 "	// nothing is worked out for what is out of view or under a finer ring\n"
 "	vec4 see = ViewProj * vec4(xy, gz, 1.);\n"
 "	out_tread = vec2(0.);\n"
+"	out_dyn = out_from = vec3(0.);\n"
 "	if (col.a > 0.5 && !inside && see.w > -s * 2. - 60. && abs(see.x) < see.w * 1.1 + s * 4. + 100.)\n"
 "	{\n"
 "		// open ground 1, under a roof 2, in what stands in the snow 3 (hidden by it), 4 with shelter behind\n"
@@ -4391,9 +4413,25 @@ FRAMEDATA_BUFFER
 "		vec2 one = 1. / (FPAGrid.w * vec2(FPAGridSize.xy)), uv = (xy - FPAGrid.xy) * one;\n"
 "		float t = 0.;\n"
 "		for (int i = 0; i < 4; i++)\n"
-"			t += 0.25 * textureLod(FPATreadTex, uv + (vec2(i & 1, i >> 1) * 2. - 1.) * one, 0.).r;\n"
+"			t += 0.25 * textureLod(FPATreadTex, uv + (vec2(i & 1, i >> 1) * 6. - 3.) * one, 0.).r;\n"
 "		out_tread = vec2(h, t);\n"
 "		h *= 1. - t;\n"
+"		vec3 p = vec3(xy, gz + max(h, 0.) + 2.) + FPA_OffWall(xy);\n"
+"		float sum = 0.;\n"
+"		for (uint i = 0u; i < NumLights; i++)\n"
+"		{\n"
+"			Light l = Lights[i];\n"
+"			vec3 d = l.origin - p;\n"
+"			float len = length(d);\n"
+"			if (len >= l.radius || FPA_Blocked(l.origin, p))\n"
+"				continue;\n"
+"			vec3 lit = (l.minlight < 0. ? FPA_FlameFall(-d, p, l.radius, 0.) : (l.radius - len) / 256.) * l.color * FPA_Tint;\n"
+"			float w = lit.r + lit.g + lit.b;\n"
+"			out_dyn += lit;\n"
+"			out_from += d * w / max(len, 1.);\n"
+"			sum += w;\n"
+"		}\n"
+"		out_from /= max(sum, 1e-4);\n"
 "	}\n"
 "	out_pos = vec3(xy, gz + h);\n"
 "	out_nrm = nrm;\n"
@@ -4407,11 +4445,14 @@ FPA_GRID_FUNCS
 FPA_PROBE_READ
 "\n"
 "layout(binding=6) uniform sampler2D FPASnowTex;\n"
+FPA_OFF_WALL
 "layout(location=0) in vec3 in_pos;\n"
 "layout(location=1) in vec3 in_nrm;\n"
 "layout(location=2) in float in_h;\n"
 "layout(location=3) in vec2 in_tread;\n"
 "layout(location=4) flat in vec4 in_hole;\n"
+"layout(location=5) in vec3 in_dyn;\n"
+"layout(location=6) in vec3 in_from;\n"
 "layout(binding=8) uniform sampler2D FPATreadTex;\n"
 "\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
@@ -4452,13 +4493,17 @@ FPA_PROBE_READ
 "		vec2 dt = vec2(textureLod(FPATreadTex, uv + vec2(one.x, 0.), 0.).r - textureLod(FPATreadTex, uv - vec2(one.x, 0.), 0.).r,\n"
 "			textureLod(FPATreadTex, uv + vec2(0., one.y), 0.).r - textureLod(FPATreadTex, uv - vec2(0., one.y), 0.).r);\n"
 "		n = normalize(vec3(n.xy + dt * 0.5 * min(in_tread.x, 6.), n.z));\n"
-"		hollow = max(t - in_tread.y, 0.) * min(in_tread.x / 5., 1.) + 0.12 * t;\n"
+"		// deeper than what is round it, not merely low: a trough's sides aren't in shade\n"
+"		float round_ = 0.;\n"
+"		for (int i = 0; i < 4 && t > 0.; i++)\n"
+"			round_ += 0.25 * textureLod(FPATreadTex, uv + (vec2(i & 1, i >> 1) * 10. - 5.) * one, 0.).r;\n"
+"		hollow = max(t - round_, 0.) * min(in_tread.x / 5., 1.) + 0.12 * t;\n"
 "	}\n"
 "	float drift = FPA_SnowNoise(g / 150. + 9.1) * 0.6 + FPA_SnowNoise(g / 45. + 2.7) * 0.4;\n"
 "	vec3 snow = vec3(0.95, 0.96, 1.) * (0.72 + 0.28 * drift) * (0.86 + 0.14 * FPA_SnowHash(floor(g / 2.) + 17.));\n"
 "\n"
 "	vec3 total = vec3(0.);\n"
-"	vec3 p = in_pos + n * 2.;\n"
+"	vec3 p = in_pos + n * 2., out_ = FPA_OffWall(in_pos.xy);\n"
 "	float ds = dot(FPASun.xyz, n);\n"
 "	if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p))\n"
 "		total += FPASunColor.rgb * ds * FPA_Tint;\n"
@@ -4469,7 +4514,14 @@ FPA_PROBE_READ
 "		total += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "	total = min(total, vec3(1.));\n"
 "	if (FPAProbeSize.w != 0)\n"
-"		total += max(min(FPA_Bounce(in_pos, n) * FPABounce.x, 1. - total), 0.);\n"
+"		total += max(min(FPA_Bounce(in_pos + out_, normalize(n + vec3(0., 0., 1.))) * FPABounce.x, 1. - total), 0.);	// more of the sky than of what stands beside: that is snow too\n"
+"	// torches and lanterns, worked out at the corners: shaped here by the snow's own slope\n"
+"	if (in_dyn.r + in_dyn.g + in_dyn.b > 0.)\n"
+"	{\n"
+"		float ndl = dot(normalize(in_from + vec3(0., 0., max(1. - length(in_from), 0.) + 1e-3)), n);\n"
+"		vec3 dyn = in_dyn * min(0.5 + ndl, 1.) * smoothstep(0., 0.1, ndl);\n"
+"		total += max(min(dyn, 1. - total), 0.);\n"
+"	}\n"
 "	// the open sky lights what faces up best, so drifts show even in flat light\n"
 "	total *= 2. * (0.72 + 0.28 * n.z * n.z) * (1. - min(hollow, 0.6));\n"
 "	total = min(total, 0.6) + 0.35 * (1. - exp(-max(total - 0.6, 0.) / 0.35));\n"
@@ -4491,14 +4543,22 @@ FPA_PROBE_READ
 "layout(local_size_x=8, local_size_y=8) in;\n"
 "layout(binding=7) uniform sampler2D FPAGrassTex;	// each column of the grid: grass there\n"
 "layout(binding=8) uniform sampler2D FPASnowTex;\n"
+FPA_OFF_WALL
 "layout(rgba16f, binding=6) uniform restrict writeonly image2D FPAGrassLight;\n"
 "layout(location=0) uniform vec4 Job;	// the first column (xy), how far to the next, -\n"
 "void main()\n"
 "{\n"
 "	ivec2 c = ivec2(Job.xy) + ivec2(gl_GlobalInvocationID.xy) * int(Job.z);\n"
-"	if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, FPAGridSize.xy)) || texelFetch(FPAGrassTex, c, 0).r == 0.)\n"
+"	if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, FPAGridSize.xy)))\n"
+"		return;\n"
+"	// where there is grass, and next to it: a blade's light is blended from the columns round it\n"
+"	float any_ = 0.;\n"
+"	for (int i = 0; i < 9; i++)\n"
+"		any_ += texelFetch(FPAGrassTex, clamp(c + ivec2(i % 3, i / 3) - 1, ivec2(0), FPAGridSize.xy - 1), 0).r;\n"
+"	if (any_ == 0.)\n"
 "		return;\n"
 "	vec3 p = vec3(FPAGrid.xy + (vec2(c) + 0.5) * FPAGrid.w, texelFetch(FPASnowTex, c, 0).b + 5.), n = vec3(0., 0., 1.);\n"
+"	p += FPA_OffWall(p.xy);\n"
 "	vec3 light = vec3(0.);\n"
 "	for (uint j = 0u; j < NumLights; j++)\n"
 "	{\n"
