@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "fpa.h"
 #include "fpa_constants.h"
+#include "fpa_world.h"
 #include "bgmusic.h"
 #include "steam.h"
 #include <setjmp.h>
@@ -1380,27 +1381,30 @@ void Host_Frame (double time)
 	Con_Printf ("serverprofile: %2i clients %2i msec\n",  c,  m);
 }
 
-static void Host_LoadAngbandConstants (void)
+static void Host_LoadAngbandData (const char *file, int (*parse)(char *))
 {
-	const char *path = "gamedata/constants.txt";
-	char *data = (char *)COM_LoadMallocFile (path, NULL);
+	char path[MAX_OSPATH];
+	char *data;
 	int line;
+
+	q_snprintf (path, sizeof(path), "gamedata/%s", file);
+	data = (char *)COM_LoadMallocFile (path, NULL);
 
 	// During conversion run-fpa.bat starts in the project root. Read the
 	// same file as Angband until the game packages its own gamedata.
 	if (!data)
 	{
-		path = "build/angband-fpa/game/lib/gamedata/constants.txt";
+		q_snprintf (path, sizeof(path), "build/angband-fpa/game/lib/gamedata/%s", file);
 		data = (char *)COM_LoadMallocFile_TextMode_OSPath (path, NULL);
 		if (!data)
 			return;
 	}
-	line = FPA_ConstantsInit (data);
+	line = parse (data);
 	free (data);
 	if (line)
-		Con_Printf ("Invalid or incomplete Angband constants at %s line %d\n", path, line);
+		Con_Printf ("Invalid or incomplete Angband data at %s line %d\n", path, line);
 	else
-		Con_Printf ("Angband constants loaded from %s\n", path);
+		Con_Printf ("Angband data loaded from %s\n", path);
 }
 
 /*
@@ -1439,7 +1443,8 @@ void Host_Init (void)
 	Mod_Init ();
 	NET_Init ();
 	SV_Init ();
-	Host_LoadAngbandConstants ();
+	Host_LoadAngbandData ("constants.txt", FPA_ConstantsInit);
+	Host_LoadAngbandData ("world.txt", FPA_WorldInit);
 
 	Con_Printf ("Exe: " __TIME__ " " __DATE__ " (%s %d-bit)\n", SDL_GetPlatform (), (int)sizeof(void*)*8);
 	Con_Printf ("%4.1f megabyte heap\n", host_parms->memsize/ (1024*1024.0));
@@ -1531,6 +1536,7 @@ void Host_Shutdown(void)
 // keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;
 
+	FPA_WorldShutdown ();
 	FPA_ConstantsShutdown ();
 	Steam_Shutdown ();
 
