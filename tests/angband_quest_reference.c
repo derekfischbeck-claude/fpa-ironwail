@@ -9,20 +9,36 @@
 
 int forcepath, verbose;
 
+static void print_flags(const bitflag *flags)
+{
+	int i;
+	for (i = 1; i < RF_MAX; ++i)
+		putchar(rf_has(flags, i) ? '1' : '0');
+	putchar('\n');
+}
+
 int main(int argc, char **argv)
 {
 	int i, mask, depth, added;
 	if (argc != 2)
 		return 1;
 	init_file_paths(argv[1], argv[1], argv[1]);
+	struct monster_base *b;
 	init_angband();
+	for (b = rb_info; b; b = b->next) {
+		printf("%s:%c:%d:%s:", b->name, b->d_char, b->pain->pain_idx, b->text);
+		print_flags(b->flags);
+	}
 	for (i = 0; i < z_info->r_max; ++i) {
 		const struct monster_race *r = &r_info[i];
-		if (r->name)
+		if (r->name) {
 			printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %s\n",
 				r->ridx, r->speed, r->avg_hp, r->light, r->hearing, r->smell,
 				r->ac, r->sleep, r->level, r->rarity, r->mexp, r->freq_innate,
 				r->freq_spell, r->spell_power, r->name);
+			printf("%s:%c:", r->base->name, r->d_char);
+			print_flags(r->flags);
+		}
 	}
 	if (z_info->quest_max != 2)
 		return 2;

@@ -20,6 +20,7 @@
 #include "fpa_constants.h"
 #include "fpa_records.h"
 
+static const fpa_base_t *bases;
 static fpa_race_t *races;
 static int race_count;
 
@@ -56,9 +57,119 @@ const fpa_race_t *FPA_LookupMonster(const char *name)
 	return closest;
 }
 
-static int parse_stat(fpa_race_t *r, const char *key, const char *value)
+const fpa_base_t *FPA_MonsterBases(void)
+{
+	return bases;
+}
+
+static int parse_flags(unsigned char *flags, char *value, unsigned char on)
+{
+#define FLAG_NAME(name) #name,
+	static const char *const names[] = { FPA_RACE_FLAGS(FLAG_NAME) };
+#undef FLAG_NAME
+	while (*(value += strspn(value, " |"))) {
+		int i;
+		char *end = value + strcspn(value, " |");
+		if (*end)
+			*end++ = 0;
+		for (i = 1; i < FPA_RF_MAX; ++i)
+			if (!strcmp(names[i], value))
+				break;
+		if (i == FPA_RF_MAX)
+			return 0;
+		flags[i] = on;
+		value = end;
+	}
+	return 1;
+}
+
+static void free_bases(const fpa_base_t *b)
+{
+	while (b) {
+		const fpa_base_t *next = b->next;
+		free((void *)b->name);
+		free((void *)b->description);
+		free((void *)b);
+		b = next;
+	}
+}
+
+int FPA_BasesInit(char *text)
+{
+	fpa_base_t *b = NULL;
+	int line = 0;
+	if (bases)
+		return 0;
+	while (*text) {
+		char *key = next_line(&text), *value;
+		++line;
+		if (!*key || *key == '#')
+			continue;
+		value = strchr(key, ':');
+		if (!value)
+			goto fail;
+		*value++ = 0;
+		if (!strcmp(key, "name")) {
+			fpa_base_t *entry = calloc(1, sizeof(*entry));
+			if (!entry)
+				goto fail;
+			entry->next = b;
+			b = entry;
+			if (!*value || !(b->name = copy_name(value)))
+				goto fail;
+		} else if (!b) {
+			goto fail;
+		} else if (!strcmp(key, "glyph")) {
+			if (!*value || value[1])
+				goto fail;
+			b->glyph = *value;
+		} else if (!strcmp(key, "pain")) {
+			if (!read_number(value, &b->pain) || b->pain < 0)
+				goto fail;
+		} else if (!strcmp(key, "flags")) {
+			if (!parse_flags(b->flags, value, 1))
+				goto fail;
+		} else if (!strcmp(key, "desc")) {
+			size_t n = b->description ? strlen(b->description) : 0;
+			char *desc = realloc((void *)b->description, n + strlen(value) + 1);
+			if (!desc)
+				goto fail;
+			memcpy(desc + n, value, strlen(value) + 1);
+			b->description = desc;
+		} else {
+			goto fail;
+		}
+	}
+	bases = b;
+	return b ? 0 : 1;
+fail:
+	free_bases(b);
+	return line;
+}
+
+static int parse_stat(fpa_race_t *r, const char *key, char *value)
 {
 	int n;
+	if (!strcmp(key, "base")) {
+		const fpa_base_t *b;
+		for (b = bases; b && strcmp(b->name, value); b = b->next)
+			;
+		if (!b)
+			return 0;
+		r->base = b;
+		r->glyph = b->glyph;
+		for (n = 1; n < FPA_RF_MAX; ++n)
+			r->flags[n] |= b->flags[n];
+		return 1;
+	}
+	if (!strcmp(key, "glyph")) {
+		if (!*value || value[1])
+			return 0;
+		r->glyph = *value;
+		return 1;
+	}
+	if (!strcmp(key, "flags")) return parse_flags(r->flags, value, 1);
+	if (!strcmp(key, "flags-off")) return parse_flags(r->flags, value, 0);
 	if (!strcmp(key, "speed")) return read_number(value, &r->speed);
 	if (!strcmp(key, "hit-points")) return read_number(value, &r->avg_hp);
 	if (!strcmp(key, "light")) return read_number(value, &r->light);
@@ -104,7 +215,7 @@ int FPA_RacesInit(char *text)
 	int count = 0, capacity = 0, line = 0;
 	if (races)
 		return 0;
-	if (!FPA_Constants())
+	if (!bases || !FPA_Constants())
 		return 1;
 	while (*text) {
 		char *key = next_line(&text), *value;
@@ -151,4 +262,6 @@ void FPA_RacesShutdown(void)
 	free_races(races, race_count);
 	races = NULL;
 	race_count = 0;
+	free_bases(bases);
+	bases = NULL;
 }
