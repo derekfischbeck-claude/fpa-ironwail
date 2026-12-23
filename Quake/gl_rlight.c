@@ -3576,7 +3576,7 @@ void FPA_SetupSky (void)
 			for (i = 0; i < 10; i++)
 			{
 				k[i] *= 0.01f;
-				eased[i] = easing && !jumped ? eased[i] + (k[i] - eased[i]) * q_min (1.f, (float) dt / 3.f) : k[i];
+				eased[i] = easing && !jumped ? eased[i] + (k[i] - eased[i]) * q_min (1.f, (float) (dt * fpa_timespeed.value) / 3.f) : k[i];
 				k[i] = eased[i];
 			}
 			easing = true;
@@ -3697,17 +3697,18 @@ void FPA_SetupSky (void)
 	// surface's and turned 20 degrees clockwise (the ground's friction slows
 	// and turns the wind below); high clouds the upper wind
 	{
+		double run = dt * fpa_timespeed.value;	// resting passes time faster
 		float len = sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]);
 		float a = DEG2RAD (fpa_upwindfrom.value), up = 28.f * (5.f + 0.45f * (fpa_upwindspeed.value >= 0.f ? CLAMP (0.f, fpa_upwindspeed.value, 100.f) : 50.f));	// 5-50 m/s, the jet stream's top
 		if (len > 1e-3f)
 		{
 			float c = cos (DEG2RAD (20.f)), s = sin (DEG2RAD (20.f));
 			float x = r_framedata.fpaweather[1] / len, y = r_framedata.fpaweather[2] / len;
-			fpa_cloudpos[0] += (float) dt * wind * 1.33f * (x * c + y * s);
-			fpa_cloudpos[1] += (float) dt * wind * 1.33f * (y * c - x * s);
+			fpa_cloudpos[0] += (float) run * wind * 1.33f * (x * c + y * s);
+			fpa_cloudpos[1] += (float) run * wind * 1.33f * (y * c - x * s);
 		}
-		fpa_cloudpos[2] += (float) dt * up * -sin (a);
-		fpa_cloudpos[3] += (float) dt * up * -cos (a);
+		fpa_cloudpos[2] += (float) run * up * -sin (a);
+		fpa_cloudpos[3] += (float) run * up * -cos (a);
 		r_framedata.fpaclouds[0] = -sin (a);
 		r_framedata.fpaclouds[1] = -cos (a);
 	}

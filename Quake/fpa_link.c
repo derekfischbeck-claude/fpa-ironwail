@@ -1085,6 +1085,8 @@ static qboolean FPA_Apply (const char *reply)
 			FPA_ThingLine (line);
 		else if (!strncmp (line, "prop ", 5))
 			FPA_PropLine (line);
+		else if (!strncmp (line, "pace ", 5))
+			Cvar_SetValueQuick (&fpa_timespeed, CLAMP (1, atoi (line + 5), 100));	// resting passes time faster
 		else if (!strncmp (line, "sky ", 4))
 			FPA_Sky (line);
 		else if (!strncmp (line, "clouds-new ", 11))
@@ -1455,6 +1457,13 @@ static void FPA_Ask_f (void)
 	FPA_Ask (Cmd_Args ());
 }
 
+// lie down to rest, or get up (the server's REST)
+static void FPA_Rest_f (void)
+{
+	if (FPA_Ready ())
+		FPA_Ask ("REST");
+}
+
 static void FPA_Save_f (void)
 {
 	char clouds[512];
@@ -1676,6 +1685,7 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_connect", FPA_Connect_f);
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
+	Cmd_AddCommand ("fpa_rest", FPA_Rest_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_save", FPA_Save_f);
 	Cmd_AddCommand ("fpa_load", FPA_Save_f);
