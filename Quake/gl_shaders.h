@@ -318,6 +318,8 @@ NOISE_FUNCTIONS
 "	ivec4	FPAKeepAt;\n"\
 "	uvec4	FPAKeepMask;\n"\
 "	vec4	FPAKeepCarried;\n"\
+"	ivec4	FPAKeepBox;\n"\
+"	vec4	FPAKeepSmall[4];\n"\
 "	vec4	FPAPattern[15];\n"\
 "	vec4	FPASunStrips[65];\n"\
 "	ivec4	FPABoxCount;\n"\
@@ -2047,10 +2049,18 @@ FPA_REMEMBER_FUNCS
 "					v.z * FPATorch[fpa_kept.z & 255u].rgb + v.w * FPATorch[fpa_kept.z >> 8].rgb;\n"
 "			}\n"
 "		}\n"
-"		if ((fpa_kept.w & 1u) != 0u && FPAKeep.w >= 0)\n"
+"		if ((fpa_kept.w & 1u) != 0u)\n"
 "		{\n"
 "			fpa_mask |= FPAKeepMask.zw;\n"
 "			ivec2 d = abs(fpa_sq - FPAKeepAt.xy);\n"
+"			if (all(greaterThanEqual(fpa_sq, FPAKeepBox.xy)) && all(lessThanEqual(fpa_sq, FPAKeepBox.zw)))\n"
+"			{\n"
+"				// the small moving lights, after the carried light's tiles\n"
+"				const int N = 2 * " QS_STRINGIFY (FPA_KEEP_REACH) " + 1;\n"
+"				vec4 v = FPA_KeepTile(FPAKeep.z + (N * N + (fpa_sq.y % N) * N + fpa_sq.x % N) * 6 + fpa_face, fpa_chunk);\n"
+"				for (int i = 0; i < 4; i++)\n"
+"					fpa_keptlight += v[i] * FPAKeepSmall[i].rgb;\n"
+"			}\n"
 "			if (max(d.x, d.y) <= FPAKeep.w)\n"
 "			{\n"
 "				int N = 2 * FPAKeep.w + 1;\n"
@@ -4748,8 +4758,8 @@ FPA_PROBE_READ
 FPA_KEEP_FACES
 "layout(std140, binding=1) uniform KeepUBO\n"
 "{\n"
-"	ivec4	Job;			// how many faces, a chunk's texels a side, tiles across the atlas, 1 for the carried light\n"
-"	vec4	Torch[257];		// place, reach (negative for a lantern's falloff); the last is the carried light\n"
+"	ivec4	Job;			// how many faces, a chunk's texels a side, tiles across the atlas, 1 for the carried light, 2 for the small moving ones\n"
+"	vec4	Torch[261];		// place, reach (negative for a lantern's falloff); after the torches the carried light and the small moving ones\n"
 "};\n"
 "layout(rgba8, binding=2) uniform restrict writeonly image2D KeepAtlas;\n"
 "\n"
@@ -4766,7 +4776,7 @@ FPA_KEEP_FACES
 "	int count = int(f.face >> 8);\n"
 "	for (int i = 0; i < count; i++)\n"
 "	{\n"
-"		vec4 l = Torch[Job.w != 0 ? 256 : int((f.lights >> (i * 8)) & 255u)];\n"
+"		vec4 l = Torch[(Job.w != 0 ? 255 + Job.w : 0) + int((f.lights >> (i * 8)) & 255u)];\n"
 "		float reach = abs(l.w);\n"
 "		if (dot(l.xyz - p, n) <= 0.)\n"
 "			continue;\n"

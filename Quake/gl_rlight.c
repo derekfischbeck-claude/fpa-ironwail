@@ -2451,7 +2451,8 @@ falls on each chunk of fpa_light_chunk by fpa_light_chunk texels, traced once
 (FPA_FlameFall, FPA_Blocked). A flicker only changes the color a tile is
 multiplied by. A tile is worked out again when a door or a wall near its torches
 changes. The carried light moves, so the faces in view near it are worked out
-every frame, by the chunk and not by the screen's pixel. The bounce light, soft
+every frame, by the chunk and not by the screen's pixel; so are up to four small
+moving lights (a smashed torch's burning pieces), each in its own channel. The bounce light, soft
 already, is kept at 9 by 9 points on every face, a share of the faces refreshed
 each frame as the probes are. What isn't a square's own face (doors, models) is
 traced as before, as is a face more than four torches reach.
@@ -2459,7 +2460,6 @@ traced as before, as is a face more than four torches reach.
 */
 #define FPA_KEEP_ACROSS	8192	// the atlas's width, texels
 #define FPA_KEEP_TORCHES	256
-#define FPA_KEEP_REACH	6		// squares: a carried light that reaches further is traced
 
 cvar_t	fpa_light_keep = {"fpa_light_keep", "3", CVAR_NONE};	// 1 the torches' and the carried light, 2 bounce, 3 both, 0 all traced by the pixel
 cvar_t	fpa_light_chunk = {"fpa_light_chunk", "4", CVAR_NONE};	// texels a side: 1, 2, 4, 8 or 16
@@ -2475,11 +2475,13 @@ static int			fpa_numkeepfaces;
 static fpaface_t	*fpa_keeptiles;		// the faces with a tile
 static int			fpa_numkeeptiles;
 static int			fpa_keepw, fpa_keeph, fpa_keepchunk, fpa_keeprows;
-static float		fpa_keeppos[FPA_KEEP_TORCHES + 1][4];	// as the tiles were worked out; the carried light last
+#define FPA_KEEP_SMALL	4		// small moving lights kept
+
+static float		fpa_keeppos[FPA_KEEP_TORCHES + 1 + FPA_KEEP_SMALL][4];	// as the tiles were worked out; then the carried light and the small moving ones
 static float		fpa_keepcolor[FPA_KEEP_TORCHES][4];
 static byte			fpa_keepdirty[FPA_KEEP_TORCHES];		// torches whose tiles are to be worked out again
 static qboolean		fpa_keepany;
-static int			fpa_carriedslot, fpa_torchslot, fpa_torchslots;	// where they are in r_lightbuffer.lights (R_PushDlights)
+static int			fpa_carriedslot, fpa_torchslot, fpa_torchslots, fpa_pieceslots;	// where they are in r_lightbuffer.lights (R_PushDlights)
 
 static GLuint FPA_KeepTexture (GLuint old, GLenum unit, const char *name, GLint format, int w, int h, GLenum fmt, GLenum type, const void *data, GLenum filter)
 {
@@ -2592,8 +2594,8 @@ static void FPA_KeepTiles (void)
 		fpa_keepw, fpa_keeph * 6, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, index, GL_NEAREST);
 	free (index);
 
-	// the torches' tiles, then the carried light's
-	rows = (fpa_numkeeptiles + side * side * 6 + across - 1) / across;
+	// the torches' tiles, then the carried light's, then the small moving lights'
+	rows = (fpa_numkeeptiles + 2 * side * side * 6 + across - 1) / across;
 	if (rows * (128 / fpa_keepchunk) > gl_max_texture_size)
 	{
 		Con_DPrintf ("fpa kept light: %d tiles don't fit\n", fpa_numkeeptiles);
@@ -2621,6 +2623,37 @@ static void FPA_KeepChanged (float x, float y)
 	}
 }
 
+// takes the first four small moving lights that fit in one box of squares; the rest are traced
+static void FPA_KeepSmall (void)
+{
+	int	i, j, n = 0, box[4] = {0}, now[4], slot = fpa_torchslot + fpa_torchslots;
+
+	for (i = slot; i < slot + fpa_pieceslots && n < FPA_KEEP_SMALL; i++)
+	{
+		const gpulight_t *l = &r_lightbuffer.lights[i];
+		for (j = 0; j < 2; j++)
+		{
+			now[j] = (int) floor ((l->pos[j] - l->radius) / 128.f);
+			now[2 + j] = (int) floor ((l->pos[j] + l->radius) / 128.f);
+			if (n)
+			{
+				now[j] = q_min (now[j], box[j]);
+				now[2 + j] = q_max (now[2 + j], box[2 + j]);
+			}
+		}
+		if (q_max (now[2] - now[0], now[3] - now[1]) > 2 * FPA_KEEP_REACH)
+			continue;
+		memcpy (box, now, sizeof (box));
+		VectorCopy (l->pos, fpa_keeppos[FPA_KEEP_TORCHES + 1 + n]);
+		fpa_keeppos[FPA_KEEP_TORCHES + 1 + n][3] = l->radius;
+		VectorScale (l->color, l->radius / 256.f, r_framedata.fpakeepsmall[n]);
+		r_framedata.fpakeepmask[2 + (i >> 5)] |= 1u << (i & 31);
+		n++;
+	}
+	if (n)
+		memcpy (r_framedata.fpakeepbox, box, sizeof (box));
+}
+
 // what the shaders are told this frame (before the frame data goes up)
 static void FPA_KeepFrame (void)
 {
@@ -2629,6 +2662,10 @@ static void FPA_KeepFrame (void)
 
 	memset (r_framedata.fpakeep, 0, sizeof (int) * 4 * 4);
 	r_framedata.fpakeep[3] = -1;
+	r_framedata.fpakeepbox[0] = 1;		// none: an empty box
+	r_framedata.fpakeepbox[2] = 0;
+	memset (r_framedata.fpakeepsmall, 0, sizeof (r_framedata.fpakeepsmall));
+	memset (fpa_keeppos[FPA_KEEP_TORCHES + 1], 0, sizeof (fpa_keeppos[0]) * FPA_KEEP_SMALL);
 	if (!fpa_keepw || !what || !r_framedata.fpagridsize[3])
 		return;
 	while (chunk < 16 && chunk < (int) fpa_light_chunk.value)
@@ -2661,13 +2698,14 @@ static void FPA_KeepFrame (void)
 				r_framedata.fpakeep[3] = reach;
 				r_framedata.fpakeepat[0] = (int) floor (l->pos[0] / 128.f);
 				r_framedata.fpakeepat[1] = (int) floor (l->pos[1] / 128.f);
-				r_framedata.fpakeepmask[2 + (fpa_carriedslot >> 5)] = 1u << (fpa_carriedslot & 31);
+				r_framedata.fpakeepmask[2 + (fpa_carriedslot >> 5)] |= 1u << (fpa_carriedslot & 31);
 				for (i = 0; i < 3; i++)
 					r_framedata.fpakeepcarried[i] = l->color[i] * l->radius / 256.f;
 				VectorCopy (l->pos, fpa_keeppos[FPA_KEEP_TORCHES]);
 				fpa_keeppos[FPA_KEEP_TORCHES][3] = l->minlight < -1.5f ? l->radius : -l->radius;	// a torch, or a lantern
 			}
 		}
+		FPA_KeepSmall ();
 	}
 	else	// for comparison: the torches as they were, by the pixel
 		memset (fpa_keepcolor, 0, sizeof (fpa_keepcolor));
@@ -2689,7 +2727,8 @@ static void FPA_KeepDispatch (const fpaface_t *faces, int count, int texels)
 static void FPA_KeepUpdate (void)
 {
 	static fpaface_t	jobs[4096];
-	struct { int job[4]; float torch[FPA_KEEP_TORCHES + 1][4]; } u;
+	struct { int job[4]; float torch[FPA_KEEP_TORCHES + 1 + FPA_KEEP_SMALL][4]; } u;
+	const int	*box = r_framedata.fpakeepbox;
 	int			i, j, n, side = 128 / q_max (r_framedata.fpakeep[0], 1), reach = r_framedata.fpakeep[3], x, y, f, max;
 	GLuint		buf;
 	GLbyte		*ofs;
@@ -2757,6 +2796,31 @@ static void FPA_KeepUpdate (void)
 			GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (u));
 			FPA_KeepDispatch (jobs, n, side * side);
 		}
+	}
+
+	// the same for the small moving lights
+	for (y = q_max (box[1], 0), n = 0; box[2] >= box[0] && y <= box[3] && y < fpa_keeph; y++)
+		for (x = q_max (box[0], 0); x <= box[2] && x < fpa_keepw; x++)
+			for (f = 0; f < 6; f++)
+			{
+				const int N = 2 * FPA_KEEP_REACH + 1;
+				fpaface_t *k = &jobs[n];
+				k->square = x | y << 16;
+				k->face = f;
+				if (!FPA_HasFace (x, y, f) || FPA_KeepBox (k, r_refdef.vieworg, lo, hi) <= 0.f || R_CullBox (lo, hi))
+					continue;
+				k->tile = r_framedata.fpakeep[2] + (N * N + (y % N) * N + x % N) * 6 + f;
+				k->face |= FPA_KEEP_SMALL << 8;
+				k->lights = 0x03020100;		// a face none reaches is worked out too: its tile may hold another's
+				n++;
+			}
+	if (n)
+	{
+		u.job[0] = n;
+		u.job[3] = 2;
+		GL_Upload (GL_UNIFORM_BUFFER, &u, sizeof (u), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (u));
+		FPA_KeepDispatch (jobs, n, side * side);
 	}
 
 	if (r_framedata.fpakeepcarried[3] && fpa_numkeepfaces)
@@ -3003,7 +3067,8 @@ void R_PushDlights (void)
 				memcpy (&r_lightbuffer.lights[r_framedata.numlights++], lights[i], sizeof (lights[i]));
 		}
 		fpa_torchslots = r_framedata.numlights - fpa_torchslot;
-		r_framedata.numlights += FPA_PieceLights ((float (*)[8]) &r_lightbuffer.lights[r_framedata.numlights], MAX_DLIGHTS - r_framedata.numlights);
+		fpa_pieceslots = FPA_PieceLights ((float (*)[8]) &r_lightbuffer.lights[r_framedata.numlights], MAX_DLIGHTS - r_framedata.numlights);
+		r_framedata.numlights += fpa_pieceslots;
 	}
 
 	GL_BeginGroup ("Light clustering");

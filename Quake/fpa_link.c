@@ -1389,7 +1389,7 @@ int FPA_PieceLights (float (*out)[8], int max)
 		if (k < 4)
 			continue;	// out of view
 		for (k = 0; k < 3; k++)
-			out[n][4 + k] = (k == 0 ? 0.6f : k == 1 ? 0.47f : 0.3f) * scale * p->size * p->size * pow (p->flame, 1.f + 0.3f * k);
+			out[n][4 + k] = (k == 0 ? 0.6f : k == 1 ? 0.47f : 0.3f) * scale * p->size * pow (p->flame, 1.f + 0.3f * k);
 		out[n++][7] = -2.f;
 	}
 	return n;

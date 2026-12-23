@@ -424,6 +424,8 @@ typedef struct gpulightbuffer_s {
 	gpulight_t	lights[MAX_DLIGHTS];
 } gpulightbuffer_t;
 
+#define FPA_KEEP_REACH	6		// fpa: squares: a carried light that reaches further is traced (gl_rlight.c kept light)
+
 typedef struct gpuframedata_s {
 	float	viewproj[16];
 	float	fogdata[4];
@@ -463,8 +465,10 @@ typedef struct gpuframedata_s {
 	float	fpaground[4];		// fpa: x: no lying snow above this is trodden
 	int		fpakeep[4];			// fpa: kept light (gl_rlight.c FPA_KeepFrame): a chunk's texels a side (0 off), tiles across the atlas, the carried light's first tile, its reach in squares (-1 not kept)
 	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)
-	unsigned	fpakeepmask[4];	// fpa: which of Lights are kept: wall torches (x, y), the carried light (z, w)
+	unsigned	fpakeepmask[4];	// fpa: which of Lights are kept: wall torches (x, y), the carried and the small moving lights (z, w)
 	float	fpakeepcarried[4];	// fpa: the carried light's color now; w = 1 while bounce is kept
+	int		fpakeepbox[4];		// fpa: the squares (x, y first and last) round up to four small moving lights, kept as the carried one is
+	float	fpakeepsmall[4][4];	// fpa: their colors now
 	float	fpapattern[15][4];		// fpa: the clouds' patterns (gl_rlight.c FPA_CloudPatterns)
 	float	fpasunstrips[65][4];	// fpa: gl_rlight.c FPA_BuildSunStrips
 	int		fpaboxcount[4];			// fpa: how many doors and shutters stand in the light (gl_rlight.c FPA_SetBoxes), at most FPA_MAX_BOXES
