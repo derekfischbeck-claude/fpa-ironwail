@@ -1412,6 +1412,18 @@ static void FPA_Tread (const float *p, float c, float s, float length, float wid
 	FPA_TreadGrow (fpa_treadused, x0, y0, x1, y1);
 }
 
+// a boot's print in snow at p, 32 cm long, lying along (c, s): the ball broad, the heel narrow
+// and a little deeper; drag 0-1: the toe's scuff ahead of it, where the foot was pulled out
+static void FPA_SnowPrint (const float *p, float c, float s, float much, float drag)
+{
+	float	ball[2] = {p[0] + c * 1.9f, p[1] + s * 1.9f}, heel[2] = {p[0] - c * 2.6f, p[1] - s * 2.6f}, toe[2] = {p[0] + c * 6.f, p[1] + s * 6.f};
+
+	FPA_Tread (ball, c, s, 3.9f, 2.9f, much, FPA_TREAD_WALKED, 0.5f, false, 0);
+	FPA_Tread (heel, c, s, 2.9f, 2.5f, much * 1.1f, FPA_TREAD_WALKED, 0.5f, false, 0);
+	if (drag > 0.f)
+		FPA_Tread (toe, c, s, 5.f, 1.6f, much * 0.4f * drag, FPA_TREAD_WALKED, 0.2f, false, 0);
+}
+
 // the way out from a door at p, wide across, the way (c, s): cleared at the door, only trodden farther out
 static void FPA_TreadWay (const float *p, float c, float s, float wide)
 {
@@ -1940,10 +1952,10 @@ static void FPA_TreadFrame (void)
 	}
 
 	d = sqrt ((me->origin[0] - last[0]) * (me->origin[0] - last[0]) + (me->origin[1] - last[1]) * (me->origin[1] - last[1]));
-	if (cl.onground && d > 0.01f && d < 64.f && me->origin[2] - 24.f < fpa_treadground + 20.f && (gone += d) >= 20.f)	// 70 cm, a walking step
+	if (cl.onground && d > 0.01f && d < 64.f && me->origin[2] - 24.f < fpa_treadground + 20.f && (gone += d) >= 20.f + 1.5f * sin (steps * 1.9f))	// 70 cm, a walking step
 	{
 		float	c = (me->origin[0] - last[0]) / d, s = (me->origin[1] - last[1]) / d, p[2];
-		float	out = (steps++ & 1 ? 4.2f : -4.2f) + 1.6f * sin (steps * 2.3f);	// no two alike
+		float	side = steps++ & 1 ? 1.f : -1.f, out = side * 3.f + 0.7f * sin (steps * 2.3f);	// no two alike
 		int		x, y;
 		gone = 0.f;
 		p[0] = me->origin[0] - s * out;
@@ -1971,18 +1983,15 @@ static void FPA_TreadFrame (void)
 				FPA_Tread (p, c, s, 5.2f, 2.7f, 45.f, 90.f, 0.5f, false, 0);
 		}
 		else if (fpa_treadsnow)
-		{	// to the shin prints; to the knee feet drag between them; deeper you wade, and leave a trough
-			float	left = depth * (1.f - under), drag = CLAMP (0.f, (left - 25.f) / 10.f, 1.f), wade = CLAMP (0.f, (left - 45.f) / 15.f, 1.f);
-			float	back[2] = {p[0] - c * 11.f, p[1] - s * 11.f};
-			FPA_Tread (p, c, s, 5.2f, 2.7f, 135.f, FPA_TREAD_WALKED, 0.5f, false, 0);
-			FPA_Tread (p, c, s, 11.f, 8.f, 26.f, FPA_TREAD_WALKED, 0.3f, false, 0);
-			if (drag > 0.f)
-				FPA_Tread (back, c, s, 13.f, 2.4f, 90.f * drag, FPA_TREAD_WALKED, 0.3f, false, 0);
-			if (wade > 0.f)
-			{
-				FPA_Tread (me->origin, c, s, 19.f, 9.f + 1.5f * sin (steps * 1.7f), 110.f * wade, FPA_TREAD_WALKED, 0.55f, false, 0);
-				FPA_Tread (me->origin, c, s, 22.f, 16.f + 2.f * sin (steps * 2.9f), 40.f * wade, FPA_TREAD_WALKED, 0.2f, false, 0);
-			}
+		{	// one walk leaves prints, never a trench, however deep: a foot goes in about 16 cm before the
+			// snow packed under it bears (a quarter of the way in deep snow, half in thin). The snow
+			// round it settles a little, so only walking there again and again makes a path
+			float	left = q_max (depth * (1.f - under), 1.f), in = 255.f * CLAMP (0.25f, 16.f / left, 0.53f) * (1.f - 0.7f * under);	// little in what is packed already
+			float	turn = side * 0.12f + 0.06f * sin (steps * 3.1f);	// toes out
+			FPA_SnowPrint (p, c * cos (turn) - s * sin (turn), s * cos (turn) + c * sin (turn), in, CLAMP (0.f, (left - 20.f) / 20.f, 1.f));
+			FPA_Tread (p, c, s, 13.f, 9.f, 28.f * CLAMP (0.6f, 30.f / left, 1.f), 200.f, 0.2f, false, 0);
+			if (under > 0.15f)	// walked before: the way itself packs, evenly
+				FPA_Tread (me->origin, c, s, 24.f, 10.f + 1.5f * sin (steps * 1.7f), 40.f * q_min (under, 0.5f), 200.f, 0.3f, false, 0);
 		}
 		else if (x >= 0 && y >= 0 && x < fpa_gridsize[0] && y < fpa_gridsize[1] && fpa_grass[y * fpa_gridsize[0] + x])
 		{
