@@ -53,6 +53,7 @@ typedef struct
 	float	shed;				// how many roof squares' rain drips here
 	float	sun[3];				// 0-1, the share of the sun it sees: midwinter, the equinox, midsummer
 	float	near_;				// units: the highest thing that stands or hangs near enough to matter, 0 none
+	int		clear;				// squares to the nearest wall or roof, 0 under one
 } fpasoil_t;
 
 typedef struct
@@ -67,7 +68,7 @@ typedef struct
 	float		dead, fallen;	// 0-1: killed by the snow; pressed down by it
 	fpasquare_t	*sq;
 	fpasoil_t	*soil;
-	float		*was;			// scratch
+	float		*was;			// scratch: a square's water, -1 no grass; one wider each way than the place
 } fpaground_t;
 
 void FPA_GroundFree (fpaground_t *g);

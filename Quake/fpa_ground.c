@@ -24,6 +24,8 @@
 #define DROUGHT_DEAD	0.3f	// the share that does
 #define ALL_DEAD		40.f	// quarters brown on end: none is left
 #define NEAR_REACH		320.f	// units: how far off a wall can shade
+#define RAIN_REACH		120.f	// or keep rain off
+#define MAX_REACH		64		// squares
 
 static unsigned int Hash (unsigned int a, unsigned int b)
 {
@@ -37,10 +39,10 @@ static float Roll (unsigned int a, unsigned int b)
 	return (Hash (a, b) >> 8) / 16777216.f;
 }
 
-// 0-1, in patches about one unit of x across
+// 0-1, in patches about one unit of x across (x and y 0 or more)
 static float Patches (float x, float y, unsigned int salt)
 {
-	int		i = (int) floorf (x), j = (int) floorf (y);
+	int		i = (int) x, j = (int) y;
 	float	u = x - i, v = y - j, a, b;
 	u = u * u * (3.f - 2.f * u);
 	v = v * v * (3.f - 2.f * v);
@@ -63,12 +65,20 @@ The place
 =============
 */
 
-// How much of the sun square i sees on a day of declination dec: past walls, and under a
-// roof only what comes in below its edge
-static float SunShare (const fpaplace_t *at, int i, float dec)
+// A straight way out from any square: the squares it passes and how high it is there
+typedef struct
 {
-	int		n, k, x0 = i % at->w, y0 = i / at->w, reach = (int) (NEAR_REACH / at->cell);
-	float	seen = 0.f, all = 0.f, lat = 46.5f * 0.0174533f;
+	int		n;							// squares until it is over everything
+	int		x[MAX_REACH + 1], y[MAX_REACH + 1];
+	float	z[MAX_REACH + 1], next[MAX_REACH + 1];
+	float	weight;
+} fpaway_t;
+
+// The sun's ways through a day of declination dec, 12 at most; how many are above the ground
+static int SunWays (const fpaplace_t *at, float dec, float highest, fpaway_t *ways)
+{
+	int		n, k, num = 0, reach = G_MIN ((int) (NEAR_REACH / at->cell), MAX_REACH);
+	float	lat = 46.5f * 0.0174533f;
 
 	for (n = 0; n < 12; n++)
 	{
@@ -76,38 +86,76 @@ static float SunShare (const fpaplace_t *at, int i, float dec)
 		float	up = sinf (lat) * sinf (dec) + cosf (lat) * cosf (dec) * cosf (hour);
 		float	east = -cosf (dec) * sinf (hour);
 		float	south = cosf (dec) * cosf (hour) * sinf (lat) - sinf (dec) * cosf (lat);
-		float	len = sqrtf (east * east + south * south), way = powf (G_MAX (up, 0.f), 1.15f);
+		float	len = sqrtf (east * east + south * south);
+		fpaway_t	*o = &ways[num];
 		if (up < 0.05f)
 			continue;
-		all += way;
-		for (k = at->over[i] == FPA_G_ROOF ? 0 : 1; k <= reach; k++)
+		num++;
+		o->weight = powf (G_MAX (up, 0.f), 1.15f);
+		for (k = 0; k <= reach; k++)
 		{
-			int		x = x0 + (int) floorf (east / len * k + 0.5f), y = y0 - (int) floorf (south / len * k + 0.5f), j;
-			float	z = k * at->cell * up / len;
-			if (x < 0 || y < 0 || x >= at->w || y >= at->h)
-				k = reach;
-			else if (at->over[j = y * at->w + x] >= FPA_G_ROOF && z <= at->top[j]
-				&& (at->over[j] == FPA_G_SOLID || z + at->cell * up / len >= at->under[j]))
+			o->x[k] = (int) floorf (east / len * k + 0.5f);
+			o->y[k] = -(int) floorf (south / len * k + 0.5f);
+			o->z[k] = k * at->cell * up / len;
+			o->next[k] = o->z[k] + at->cell * up / len;
+			if (o->z[k] > highest)
 				break;
 		}
-		if (k > reach)
-			seen += way;
+		o->n = k;
+	}
+	return num;
+}
+
+// How much of the sun square i sees on such a day: past walls, and under a roof only
+// what comes in below its edge. Nothing stands nearer than clear squares
+static float SunShare (const fpaplace_t *at, int i, const fpaway_t *ways, int num, int clear)
+{
+	int		n, k, x0 = i % at->w, y0 = i / at->w;
+	float	seen = 0.f, all = 0.f;
+
+	for (n = 0; n < num; n++, ways++)
+	{
+		all += ways->weight;
+		for (k = clear; k < ways->n; k++)
+		{
+			int		x = x0 + ways->x[k], y = y0 + ways->y[k], j;
+			if (x < 0 || y < 0 || x >= at->w || y >= at->h)
+				k = ways->n;
+			else if (at->over[j = y * at->w + x] >= FPA_G_ROOF && ways->z[k] <= at->top[j]
+				&& (at->over[j] == FPA_G_SOLID || ways->next[k] >= at->under[j]))
+				break;
+		}
+		if (k >= ways->n)
+			seen += ways->weight;
 	}
 	return all > 0.f ? seen / all : 1.f;
 }
 
+// A drop's way back up the wind: it falls slant units sideways for each one down
+static void RainWay (const fpaplace_t *at, float dx, float dy, float slant, fpaway_t *o)
+{
+	int		k;
+
+	o->n = G_MIN ((int) (RAIN_REACH / at->cell), MAX_REACH) + 1;
+	for (k = 0; k < o->n; k++)
+	{
+		o->x[k] = (int) floorf (dx * k + 0.5f);
+		o->y[k] = (int) floorf (dy * k + 0.5f);
+		o->z[k] = k * at->cell / G_MAX (slant, 0.01f);
+	}
+}
+
 // The share of the rain that lands on square i when the wind is so: none well under a
 // roof, some where the wind drives it in, less close behind a wall
-static float RainShare (const fpaplace_t *at, int i, float dx, float dy, float slant, float highest)
+static float RainShare (const fpaplace_t *at, int i, const fpaway_t *way, float slant, float highest, int clear)
 {
-	int		k, x0 = i % at->w, y0 = i / at->w, reach = (int) (120.f / at->cell);
+	int		k, x0 = i % at->w, y0 = i / at->w;
 	int		roofed = at->over[i] == FPA_G_ROOF;
 
-	// a drop's way back up the wind: it falls slant units sideways for each one down
-	for (k = 1; k <= reach; k++)
+	for (k = G_MAX (clear, 1); k < way->n; k++)
 	{
-		int		x = x0 + (int) floorf (dx * k + 0.5f), y = y0 + (int) floorf (dy * k + 0.5f), j;
-		float	z = k * at->cell / G_MAX (slant, 0.01f);
+		int		x = x0 + way->x[k], y = y0 + way->y[k], j;
+		float	z = way->z[k];
 		if (x < 0 || y < 0 || x >= at->w || y >= at->h || (!roofed && z > highest))
 			return 1.f;
 		j = y * at->w + x;
@@ -119,6 +167,28 @@ static float RainShare (const fpaplace_t *at, int i, float dx, float dy, float s
 			return G_CLAMP (0.f, 1.f - (k - 1) * at->cell / (at->under[i] * slant + 0.01f), 1.f);
 	}
 	return roofed ? 0.f : 1.f;
+}
+
+// How far each square is from a wall or a roof, corners counting as one
+static void Clear (fpaground_t *g)
+{
+	int		w = g->at.w, h = g->at.h, x, y, i;
+	fpasoil_t	*o = g->soil;
+
+#define NEARER(dx, dy) if (x + (dx) >= 0 && x + (dx) < w && y + (dy) >= 0 && y + (dy) < h) o[i].clear = G_MIN (o[i].clear, o[i + (dy) * w + (dx)].clear + 1)
+	for (i = 0; i < w * h; i++)
+		o[i].clear = g->at.over[i] >= FPA_G_ROOF ? 0 : MAX_REACH + 1;
+	for (y = i = 0; y < h; y++)
+		for (x = 0; x < w; x++, i++)
+		{
+			NEARER (-1, 0); NEARER (-1, -1); NEARER (0, -1); NEARER (1, -1);
+		}
+	for (y = h - 1, i = w * h - 1; y >= 0; y--)
+		for (x = w - 1; x >= 0; x--, i--)
+		{
+			NEARER (1, 0); NEARER (1, 1); NEARER (0, 1); NEARER (-1, 1);
+		}
+#undef NEARER
 }
 
 // Where each roof square's rain ends up: downhill over the roof to its edge
@@ -206,7 +276,9 @@ void FPA_GroundFree (fpaground_t *g)
 
 void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, int yearlong, int q)
 {
-	int		n = at->w * at->h, i, k, x, y, r = (int) (NEAR_REACH / at->cell), many[1024], sum = 0;
+	int		n = at->w * at->h, i, k, x, y, r = (int) (NEAR_REACH / at->cell), many[1024], sum = 0, num[3];
+	fpaway_t	ways[3][12];
+	float	highest = 0.f;
 
 	FPA_GroundFree (g);
 	g->at = *at;
@@ -217,7 +289,9 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 	g->dryroll = g->greenroll = 1.f;
 	g->sq = (fpasquare_t *) calloc (n, sizeof (*g->sq));
 	g->soil = (fpasoil_t *) calloc (n, sizeof (*g->soil));
-	g->was = (float *) calloc (n, sizeof (float));
+	g->was = (float *) malloc ((at->w + 2) * (at->h + 2) * sizeof (float));
+	for (i = 0; i < (at->w + 2) * (at->h + 2); i++)
+		g->was[i] = -1.f;
 
 	// what stands near: a coarse look, a block of squares at a time
 	for (y = 0; y < at->h; y++)
@@ -233,6 +307,12 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 				}
 			}
 	Shed (g);
+	Clear (g);
+	for (i = 0; i < n; i++)
+		if (at->over[i] >= FPA_G_ROOF)
+			highest = G_MAX (highest, at->top[i]);
+	for (k = 0; k < 3; k++)
+		num[k] = SunWays (at, (k - 1) * 0.40911f, highest, ways[k]);
 	memset (many, 0, sizeof (many));
 	for (i = 0; i < n; i++)
 	{
@@ -253,7 +333,7 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 		o->sun[0] = o->sun[1] = o->sun[2] = 1.f;
 		if (o->near_ > 0.f)
 			for (k = 0; k < 3; k++)
-				o->sun[k] = SunShare (at, i, (k - 1) * 0.40911f);
+				o->sun[k] = SunShare (at, i, ways[k], num[k], o->clear);
 		s->water = o->holds;
 		s->damp = G_MIN (1.f, o->holds * G_MAX (0.68f, 0.68f + G_CLAMP (0.f, (0.7f - o->deep) * 5.f, 1.f) * 0.3f) / 72.f);
 		s->rich = 0.25f + 0.6f * Patches (u / 330.f, v / 330.f, seed + 10);
@@ -325,15 +405,30 @@ static void Sow (fpaground_t *g, const fpaquarter_t *w, float dx, float dy)
 	}
 }
 
+// a thickly grown square beside square i, by the dice, or -1
+static int Beside (const fpaground_t *g, int i, unsigned int dice)
+{
+	const float	*was = g->was + (i / g->at.w + 1) * (g->at.w + 2) + i % g->at.w + 1;
+	int			k, from = -1, far_[4] = {1, -1, g->at.w + 2, -g->at.w - 2}, to[4] = {1, -1, g->at.w, -g->at.w};
+
+	for (k = 0; k < 4; k++)
+		if (was[far_[k]] >= 0.f && g->sq[i + to[k]].thick > 0.45f && (from < 0 || dice >> k & 1))
+			from = i + to[k];
+	return from;
+}
+
 void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 {
-	int			i, k, n = g->at.w * g->at.h, day = ((w->q % g->yearlong) + g->yearlong) % g->yearlong;
+	int			i, x, y, wide = g->at.w, day = ((w->q % g->yearlong) + g->yearlong) % g->yearlong;
 	float		year = (float) day / g->yearlong;		// 0 on the first of March
 	float		dx = sinf (w->from * 0.0174533f), dy = cosf (w->from * 0.0174533f);	// toward where the wind comes from
 	float		slant = 0.12f + w->wind / 100.f * 1.1f;
 	float		lean = 0.5f + 0.5f * sinf ((year - 19.f / 365.f) * 6.28319f);	// midwinter 0, midsummer 1
 	float		warm = G_CLAMP (0.f, (w->temp - 1.5f) / 9.f, 1.f) * (1.f - G_CLAMP (0.f, (w->temp - 24.f) / 10.f, 0.7f));
 	int			spring = year < 0.25f, snowy = w->snow >= 1.f, soaking = w->rain >= SOAKING;
+	int			falls = w->rain > 0.f || snowy;
+	float		turning = REALDAYS / FADE_DAYS;
+	fpaway_t	way;
 	// flowers: some from the first warm days to high summer; many in the two seeding times, the second smaller
 	float		seeding = Smooth (0.25f, 0.27f, year) * (1.f - Smooth (0.335f, 0.36f, year))
 					+ 0.45f * Smooth (0.51f, 0.53f, year) * (1.f - Smooth (0.575f, 0.6f, year));
@@ -366,38 +461,35 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 	g->table += w->rain * 0.0022f + (snowy && w->temp > 0.f ? 0.06f : 0.f) - G_MAX (w->temp, 0.f) * 0.0011f;
 	g->table = G_CLAMP (0.15f, g->table, 1.f);
 
+	if (falls)
+		RainWay (&g->at, dx, dy, slant, &way);
 	// the water creeps a hand or two sideways
-	for (i = 0; i < n; i++)
-		g->was[i] = g->at.grass[i] ? g->sq[i].water : -1.f;
-	for (i = 0; i < n; i++)
+	for (y = i = 0; y < g->at.h; y++)
+		for (x = 0; x < wide; x++, i++)
+			if (g->at.grass[i])
+				g->was[(y + 1) * (wide + 2) + x + 1] = g->sq[i].water;
+	for (y = i = 0; y < g->at.h; y++)
+	for (x = 0; x < wide; x++, i++)
 	{
 		fpasoil_t	*o = &g->soil[i];
 		fpasquare_t	*s = &g->sq[i];
-		float		share = 1.f, sun, f, light, wet, rich, grow, like, room, best;
-		int			x = i % g->at.w, y = i / g->at.w, from = -1, m = 0;
-		static const int way[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+		const float	*was = g->was + (y + 1) * (wide + 2) + x + 1;
+		float		share = 1.f, sun, f, light, wet, rich, grow, like, room, best, roll;
+		int			from = -1, m = 0, creeps;
 		float		sum = 0.f;
 		unsigned int	dice;
 
 		if (!g->at.grass[i])
 			continue;
-		dice = Hash (i, g->seed ^ (w->q * 7u + 3u));
-		for (k = 0; k < 4; k++)
-		{
-			int a = x + way[k][0], b = y + way[k][1], j = b * g->at.w + a;
-			if (a < 0 || b < 0 || a >= g->at.w || b >= g->at.h || g->was[j] < 0.f)
-				continue;
-			sum += g->was[j];
-			m++;
-			if (g->sq[j].thick > 0.45f && (from < 0 || dice >> k & 1))
-				from = j;
-		}
+#define CREEP(to) if (was[to] >= 0.f) { sum += was[to]; m++; }
+		CREEP (1) CREEP (-1) CREEP (wide + 2) CREEP (-wide - 2)
+#undef CREEP
 		if (m)
-			s->water += (sum / m - g->was[i]) * 0.12f;
+			s->water += (sum / m - was[0]) * 0.12f;
 
 		sun = lean < 0.5f ? o->sun[0] + (o->sun[1] - o->sun[0]) * lean * 2.f : o->sun[1] + (o->sun[2] - o->sun[1]) * (lean * 2.f - 1.f);
-		if (o->near_ > 0.f && (w->rain > 0.f || snowy))
-			share = RainShare (&g->at, i, dx, dy, slant, o->near_);
+		if (falls && o->clear < way.n && o->near_ > 0.f)
+			share = RainShare (&g->at, i, &way, slant, o->near_, o->clear);
 		// rain, a roof's drip, the melt; what it can't hold runs off
 		if (snowy)
 		{
@@ -420,9 +512,9 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 		if (!snowy)
 		{
 			if (f < BROWNS_BELOW + 0.1f * (o->luck - 0.5f))
-				s->brown += REALDAYS / FADE_DAYS * (0.7f + 0.6f * o->luck);
+				s->brown += turning * (0.7f + 0.6f * o->luck);
 			else if (f > GREENS_ABOVE + 0.1f * (o->luck - 0.5f) && w->temp > 2.f)
-				s->brown -= REALDAYS / FADE_DAYS / g->greenroll * (0.7f + 0.6f * o->luck2);
+				s->brown -= turning / g->greenroll * (0.7f + 0.6f * o->luck2);
 			s->brown = G_CLAMP (0.f, s->brown, 1.f);
 		}
 		if (s->brown > 0.7f)
@@ -456,7 +548,12 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 		if (s->thick > 0.02f)
 			s->thick += (room - s->thick) * (s->thick < room ? 0.16f * grow : 0.03f);
 		// it creeps into bare ground beside it, most of all in spring
-		if (from >= 0 && s->thick < 0.3f && f > 0.25f)
+		dice = Hash (i, g->seed ^ (w->q * 7u + 3u));
+		roll = (dice >> 8) / 16777216.f;
+		creeps = s->thick < 0.3f && f > 0.25f;
+		if (creeps || roll < 0.06f * grow)
+			from = Beside (g, i, dice);
+		if (from >= 0 && creeps)
 		{
 			if (s->thick < 0.02f)
 			{
@@ -468,11 +565,11 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 			s->thick += (spring ? 0.10f : 0.012f) * grow * room;
 		}
 		// or a kind that likes it better here takes over, slowly
-		else if (from >= 0 && g->sq[from].kind != s->kind && (dice >> 8) / 16777216.f < 0.06f * grow
+		else if (from >= 0 && g->sq[from].kind != s->kind && roll < 0.06f * grow
 			&& Likes (g->sq[from].kind, s, sun) > Likes (s->kind, s, sun) + 0.08f)
 			s->kind = g->sq[from].kind;
 		// and seed long in the ground comes up where it is much better placed
-		else if ((dice >> 8) / 16777216.f > 0.994f && Likes (dice >> 4 & 3, s, sun) > like + 0.12f)
+		else if (roll > 0.994f && Likes (dice >> 4 & 3, s, sun) > like + 0.12f)
 			s->kind = dice >> 4 & 3;
 		// up to what its kind, and the place, allow; fastest in spring, when it is shortest
 		best = kind_height[s->kind] * (0.25f + 0.75f * G_MIN (1.f, 1.6f * s->damp) * (0.45f + 0.55f * s->rich) * (0.35f + 0.65f * sun)) * (0.6f + 0.4f * like) * o->crop;

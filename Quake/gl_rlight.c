@@ -1974,6 +1974,63 @@ static void FPA_TreadFrame (void)
 	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
 }
 
+static qboolean FPA_Meets (vec3_t a, vec3_t b, vec3_t at)
+{
+	vec3_t	before;
+
+	TraceLine (a, b, at);	// zeros if it meets nothing
+	if (VectorLength (at) == 0.f)
+		return false;
+	VectorSubtract (a, b, before);
+	VectorNormalize (before);
+	VectorAdd (at, before, before);
+	return Mod_PointInLeaf (before, cl.worldmodel)->contents != CONTENTS_SKY;	// not the sky's own lid
+}
+
+// A thin roof or a wall of boards can slip between the columns' cells, and rain and sun would
+// reach the ground through it: beside what the cells did find, the map itself is asked
+static void FPA_GroundShelter (const byte *kind, float ground)
+{
+	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], x, y, i, k, dx, dy;
+	float	cell = FPA_GRID_CELL;
+	byte	*wall = (byte *) calloc (nx, ny);
+
+	for (y = 1; y < ny - 1; y++)
+		for (x = 1; x < nx - 1; x++)
+		{
+			vec3_t	a = {fpa_gridorigin[0] + (x + 0.5f) * cell, fpa_gridorigin[1] + (y + 0.5f) * cell, ground + 20.f}, b, at;
+			i = y * nx + x;
+			for (k = dy = -1; dy <= 1; dy++)
+				for (dx = -1; dx <= 1; dx++)
+					if (kind[i + dy * nx + dx] > 1)
+						k = 1;
+			if (k < 0 || kind[i] >= 3 || Mod_PointInLeaf (a, cl.worldmodel)->contents == CONTENTS_SOLID)
+				continue;
+			VectorCopy (a, b);
+			b[2] = fpa_gridorigin[2] + fpa_gridsize[2] * cell;
+			if (kind[i] == 1 && FPA_Meets (a, b, at))
+			{
+				fpa_groundover[i] = FPA_G_ROOF;
+				fpa_groundunder[i] = at[2] - ground;
+				fpa_groundtop[i] = fpa_groundunder[i] + cell;
+			}
+			for (k = 0; k < 2; k++)
+			{	// to the next square east, and north
+				VectorCopy (a, b);
+				b[k] += cell;
+				if (kind[i + (k ? nx : 1)] < 3 && FPA_Meets (a, b, at))
+					wall[i + (at[k] + 0.5f - a[k] >= cell * 0.5f ? (k ? nx : 1) : 0)] = 1;
+			}
+		}
+	for (i = 0; i < nx * ny; i++)
+		if (wall[i] && fpa_groundover[i] != FPA_G_SOLID)
+		{
+			fpa_groundover[i] = FPA_G_SOLID;
+			fpa_groundtop[i] = q_max (fpa_groundtop[i], 40.f);
+		}
+	free (wall);
+}
+
 static void FPA_BuildSnowField (const byte *cells)
 {
 	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
@@ -2142,6 +2199,7 @@ static void FPA_BuildSnowField (const byte *cells)
 					fpa_groundtop[i] = (z + 1 - zref) * cell;
 				}
 		}
+	FPA_GroundShelter (kind, fpa_gridorigin[2] + zref * cell);
 	for (x = 0; x < nx * ny && kind[x] != 1; x++)
 		;
 	FPA_TreadLevel (x < nx * ny, fpa_gridorigin[2] + zref * cell);
