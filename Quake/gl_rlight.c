@@ -3576,6 +3576,11 @@ static void FPA_MostClouds (float *most)
 	}
 }
 
+static void FPA_Now_f (void)	// for tests: the sky's clock
+{
+	Con_Printf ("turn %.1f\n", fpa_turnnow);
+}
+
 void FPA_SetupSky (void)
 {
 	static const float nightzen[3] = {0.012f, 0.016f, 0.04f}, nighthor[3] = {0.03f, 0.04f, 0.07f};
@@ -3732,7 +3737,7 @@ void FPA_SetupSky (void)
 			}
 		for (i = 0; i < 10; i++)
 			k[i] = CLAMP (0.f, k[i], 1.f);
-		FPA_PlaceClouds (k, dt, jumped);
+		FPA_PlaceClouds (k, dt * q_max (1.f, fpa_timespeed.value), jumped);
 		FPA_MostClouds (most);
 		r_framedata.fpacloudsa[0] = most[0];
 		r_framedata.fpacloudsa[1] = most[1];
@@ -4307,6 +4312,7 @@ static fpastorm_t	fpa_storms[FPA_STORMS];
 static GLuint		fpa_stormshape, fpa_stormlight;
 static int			fpa_stormslice;		// the next to work out
 static double		fpa_stormclock, fpa_stormturn;
+#define FPA_FAST_TURNS	30.0		// time running this many turns a picture: the blocks are worked out whole, not a slice at a time, so no part of a cloud is older than the rest
 cvar_t	fpa_strike = {"fpa_strike", "0", CVAR_NONE};		// for testing: their lightning held, 1 to the ground, 2 inside
 cvar_t	fpa_stormtest = {"fpa_stormtest", "", CVAR_NONE};	// storms set by hand, as the "storms" line after its count
 static char			fpa_stormtested[1024];
@@ -4419,7 +4425,7 @@ static GLuint FPA_StormTexture (const char *name, int side, int tall, int wrap)
 // three times real time; a tower climbs 5 to 10); a common multiple of the noises' sizes
 static float FPA_StormRise (void)
 {
-	return (float) fmod (fpa_stormclock * 16.0, 2016000.0);
+	return (float) fmod (fpa_turnnow * FPA_GAME_TURN * 16.0, 2016000.0);
 }
 
 static void FPA_BakeStormSlices (int j, int first, int count)
@@ -4484,7 +4490,7 @@ static void FPA_BakeLowClouds (void)
 		fpa_fieldshape = FPA_StormTexture ("fpa low cloud shapes", FPA_FIELD_SIDE, FPA_FIELD_TALL, GL_REPEAT);
 		fpa_fieldlight = FPA_StormTexture ("fpa low cloud light", FPA_FIELD_SIDE, FPA_FIELD_TALL, GL_REPEAT);
 	}
-	whole = fabs (v[0] - was[0]) > 0.1f || fabs (v[1] - was[1]) > 0.1f || fabs (fpa_turnnow - turn) > 400.0;
+	whole = fabs (v[0] - was[0]) > 0.1f || fabs (v[1] - was[1]) > 0.1f || fabs (fpa_turnnow - turn) > FPA_FAST_TURNS;
 	turn = fpa_turnnow;
 	if (whole)
 		slice = pass = 0;
@@ -4561,6 +4567,8 @@ static void FPA_BakeStorms (void)
 	fpa_stormclock = cl.time;
 	// they drift by the game's clock, 0.06 seconds a turn
 	moved = CLAMP (0.0, (fpa_turnnow - fpa_stormturn) * 0.06, 5.0);
+	for (j = 0; j < FPA_STORMS && fabs (fpa_turnnow - fpa_stormturn) > FPA_FAST_TURNS; j++)
+		fpa_storms[j].fresh = true;
 	fpa_stormturn = fpa_turnnow;
 	FPA_PlayThunder ();
 	if (strcmp (fpa_stormtest.string, fpa_stormtested))
@@ -4837,6 +4845,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_standgrass);
 	Cvar_RegisterVariable (&fpa_turn);
 	Cvar_RegisterVariable (&fpa_timespeed);
+	Cmd_AddCommand ("fpa_now", FPA_Now_f);
 	Cvar_RegisterVariable (&fpa_weather);
 	Cvar_RegisterVariable (&fpa_strength);
 	Cvar_RegisterVariable (&fpa_windfrom);
