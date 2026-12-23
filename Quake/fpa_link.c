@@ -1099,8 +1099,8 @@ static void FPA_Smash (const fpalight_t *l, char how)
 		{'B', "progs/torchstave.mdl", 4.6f, 0.f, 0.08f, 0.05f},
 		{'B', "progs/torchsplinter.mdl", 8.f, 0.f, 0.18f, 0.14f}, {'B', "progs/torchsplinter.mdl", 9.f, 0.f, 0.18f, 0.14f},
 		{'B', "progs/torchsplinter.mdl", 11.f, 0.f, 0.18f, 0.14f},
-		{'B', "progs/torchrag.mdl", 15.f, 0.5f, 0.16f, 0.17f, 2.f, 0.5f}, {'B', "progs/torchrag.mdl", 17.f, 0.5f, 0.16f, 0.17f, 3.5f, 0.6f},
-		{'B', "progs/torchrag.mdl", 18.5f, 0.5f, 0.16f, 0.17f, 2.5f, 0.5f}, {'B', "progs/torchrag.mdl", 20.f, 0.5f, 0.16f, 0.17f, 1.5f, 0.4f},
+		{'B', "progs/torchrag.mdl", 15.f, 0.5f, 0.16f, 0.17f, 1.7f, 0.5f}, {'B', "progs/torchrag.mdl", 17.f, 0.5f, 0.16f, 0.17f, 2.5f, 0.6f},
+		{'B', "progs/torchrag.mdl", 18.5f, 0.5f, 0.16f, 0.17f, 1.7f, 0.5f}, {'B', "progs/torchrag.mdl", 20.f, 0.5f, 0.16f, 0.17f, 1.f, 0.4f},
 		{'C', "progs/torchstub.mdl", 6.4f}, {'C', "progs/torchcut.mdl", 17.f, 2.f, 0.1f, 0.02f, 7.f, 1.f},
 		{'P', "progs/torchwhole.mdl", 10.f, 9.f, 0.1f, 0.02f, 5.f, 1.f}};
 	float	out[2] = {cos (DEG2RAD (l->yaw)), sin (DEG2RAD (l->yaw))}, lean = atan2 (7.4f, 20.f), speed;
@@ -1380,9 +1380,14 @@ int FPA_PieceLights (float (*out)[8], int max)
 		float scale = 320.f / (2.5f * FPA_SQUARE);
 		if (!p->used || p->flame <= 0.05f || p->heat <= 0.f)
 			continue;
+		// every pixel it reaches asks what shades it, each frame: a small fire reaches less far
 		VectorCopy (p->pos, out[n]);
 		out[n][2] += 6.f;
-		out[n][3] = 2.5f * FPA_SQUARE * 1.25f;
+		out[n][3] = 2.5f * FPA_SQUARE * 1.25f * p->size;
+		for (k = 0; k < 4 && DotProduct (frustum[k].normal, out[n]) - frustum[k].dist + out[n][3] >= 0.f; k++)
+			;
+		if (k < 4)
+			continue;	// out of view
 		for (k = 0; k < 3; k++)
 			out[n][4 + k] = (k == 0 ? 0.6f : k == 1 ? 0.47f : 0.3f) * scale * p->size * p->size * pow (p->flame, 1.f + 0.3f * k);
 		out[n++][7] = -2.f;
