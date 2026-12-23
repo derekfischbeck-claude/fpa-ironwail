@@ -852,6 +852,144 @@ int FPA_SnowPosts (const vec3_t eye, float range, float *out, int max)
 	return n;
 }
 
+/*
+How much leaf and branch each tree or bush has over each spot, from its own model and
+the skin it wears (a skin's clear holes let the rain by): for each 8 units square of the
+model, how many layers of it a falling drop meets on the average, and their mean height
+*/
+#define FPA_CROWN_SIDE	96
+#define FPA_CROWN_CELL	8.f
+typedef struct
+{
+	char	name[32];
+	int		skin;
+	float	layers[FPA_CROWN_SIDE * FPA_CROWN_SIDE], up[FPA_CROWN_SIDE * FPA_CROWN_SIDE];
+} fpacrown_t;
+static fpacrown_t	**fpa_crowns;
+static int			fpa_numcrowns;
+
+static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
+{
+	int			i, j, k, n, size;
+	char		path[64];
+	byte		*buf, *at, *skin;
+	mdl_t		*m;
+	stvert_t	*st;
+	dtriangle_t	*tri;
+	trivertx_t	*v;
+	fpacrown_t	*c;
+	float		clear;
+
+	for (i = 0; i < fpa_numcrowns; i++)
+		if (fpa_crowns[i]->skin == p->ent.skinnum && !strcmp (fpa_crowns[i]->name, p->name))
+			return fpa_crowns[i];
+	c = (fpacrown_t *) calloc (1, sizeof (*c));
+	fpa_crowns = (fpacrown_t **) realloc (fpa_crowns, (fpa_numcrowns + 1) * sizeof (*fpa_crowns));
+	fpa_crowns[fpa_numcrowns++] = c;
+	q_strlcpy (c->name, p->name, sizeof (c->name));
+	c->skin = p->ent.skinnum;
+	q_snprintf (path, sizeof (path), "progs/%s.mdl", p->name);
+	buf = COM_LoadMallocFile (path, NULL);
+	if (!buf)
+		return c;
+	m = (mdl_t *) buf;
+	size = m->skinwidth * m->skinheight;
+	at = buf + sizeof (*m);
+	skin = at + 4 + CLAMP (0, c->skin, m->numskins - 1) * (size + 4);	// our own models: single skins, single frames
+	at += m->numskins * (size + 4);
+	st = (stvert_t *) at;
+	tri = (dtriangle_t *) (st + m->numverts);
+	at = (byte *) (tri + m->numtris) + 4 + sizeof (daliasframe_t);
+	v = (trivertx_t *) at;
+	for (i = 0; i < m->numtris; i++)
+	{
+		float	q[3][5], area;
+		for (j = 0; j < 3; j++)
+		{
+			k = tri[i].vertindex[j];
+			for (n = 0; n < 3; n++)
+				q[j][n] = v[k].v[n] * m->scale[n] + m->scale_origin[n];
+			q[j][3] = st[k].s + (st[k].onseam && !tri[i].facesfront ? m->skinwidth / 2 : 0);
+			q[j][4] = st[k].t;
+		}
+		area = 0.5f * fabs ((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]));
+		n = CLAMP (1, (int) sqrt (area * 0.5f), 32);
+		for (j = 0; j < n; j++)
+			for (k = 0; k < n; k++)
+			{	// even places over the triangle, as drops would meet it
+				float	a = (j + 0.5f) / n, b = (k + 0.5f) / n, o[5];
+				int		x, y, l;
+				if (a + b > 1.f)
+				{
+					a = 1.f - a;
+					b = 1.f - b;
+				}
+				for (l = 0; l < 5; l++)
+					o[l] = q[0][l] + (q[1][l] - q[0][l]) * a + (q[2][l] - q[0][l]) * b;
+				x = CLAMP (0, (int) o[3], m->skinwidth - 1);
+				y = CLAMP (0, (int) o[4], m->skinheight - 1);
+				if ((m->flags & MF_HOLEY) && skin[y * m->skinwidth + x] == 255)
+					continue;
+				x = (int) floor (o[0] / FPA_CROWN_CELL) + FPA_CROWN_SIDE / 2;
+				y = (int) floor (o[1] / FPA_CROWN_CELL) + FPA_CROWN_SIDE / 2;
+				if (x < 0 || y < 0 || x >= FPA_CROWN_SIDE || y >= FPA_CROWN_SIDE)
+					continue;
+				c->layers[y * FPA_CROWN_SIDE + x] += area / (n * n) / (FPA_CROWN_CELL * FPA_CROWN_CELL);
+				c->up[y * FPA_CROWN_SIDE + x] += o[2] * area / (n * n) / (FPA_CROWN_CELL * FPA_CROWN_CELL);
+			}
+	}
+	free (buf);
+	for (i = n = 0, clear = 0.f; i < FPA_CROWN_SIDE * FPA_CROWN_SIDE; i++)
+		if (c->layers[i] > 0.f)
+		{
+			c->up[i] /= c->layers[i];
+			clear += exp (-c->layers[i]);
+			n++;
+		}
+	Con_DPrintf ("FPA: crown %s skin %d: %d squares, %.0f%% open\n", c->name, c->skin, n, 100.f * clear / q_max (n, 1));
+	return c;
+}
+
+// for each column of the map three numbers: the first left alone, how many layers of leaf
+// and branch are over it, and how high; false when nothing has changed (all: do it anyway)
+qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell, qboolean all)
+{
+	static int	done, mark;
+	int			i, x, y, k, now = 0, n = q_max (1, (int) (cell / FPA_CROWN_CELL));
+	int			num = cl.worldmodel && FPA_IsLevel (cl.worldmodel->name) ? fpa_numprops : 0;	// no other map shows them
+
+	for (i = 0; i < num; i++)
+		now = now * 31 + fpa_props[i].ent.skinnum + (int) fpa_props[i].origin[0] * 7 + (int) fpa_props[i].origin[1];
+	if (!all && done == num && mark == now)
+		return false;
+	done = num;
+	mark = now;
+	for (i = 0; i < nx * ny; i++)
+		out[i * 3 + 1] = out[i * 3 + 2] = 0.f;
+	for (i = 0; i < num; i++)
+	{
+		const fpaprop_t		*p = &fpa_props[i];
+		const fpacrown_t	*c = FPA_CrownOf (p);
+		float	co = cos (DEG2RAD (p->yaw)), si = sin (DEG2RAD (p->yaw)), reach = FPA_CROWN_SIDE * FPA_CROWN_CELL * 0.5f;
+		int		x0 = q_max (0, (int) ((p->origin[0] - reach - origin[0]) / cell)), x1 = q_min (nx - 1, (int) ((p->origin[0] + reach - origin[0]) / cell));
+		int		y0 = q_max (0, (int) ((p->origin[1] - reach - origin[1]) / cell)), y1 = q_min (ny - 1, (int) ((p->origin[1] + reach - origin[1]) / cell));
+		for (y = y0; y <= y1; y++)
+			for (x = x0; x <= x1; x++) for (k = 0; k < n * n; k++)
+			{
+				float	dx = origin[0] + (x + (k % n + 0.5f) / n) * cell - p->origin[0], dy = origin[1] + (y + (k / n + 0.5f) / n) * cell - p->origin[1], *o = out + (y * nx + x) * 3, l;
+				int		a = (int) floor ((dx * co + dy * si) / FPA_CROWN_CELL) + FPA_CROWN_SIDE / 2, b = (int) floor ((dy * co - dx * si) / FPA_CROWN_CELL) + FPA_CROWN_SIDE / 2;
+				if (a < 0 || b < 0 || a >= FPA_CROWN_SIDE || b >= FPA_CROWN_SIDE)
+					continue;
+				a += b * FPA_CROWN_SIDE;
+				if ((l = c->layers[a] / (n * n)) <= 0.f)
+					continue;
+				o[2] = (o[2] * o[1] + c->up[a] * l) / (o[1] + l);
+				o[1] += l;
+			}
+	}
+	return true;
+}
+
 static void FPA_DrawProps (void)
 {
 	int			i;

@@ -1298,6 +1298,8 @@ blow in, round walls and shut doors, not through them.
 =============
 */
 static GLuint	fpa_snowtexture;
+static GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
+static float	*fpa_roofs;			// the same
 #define FPA_SNOW_REACH	160.f	// units: the farthest a drift looks for what it lies behind
 #define FPA_OPEN_REACH	64.f	// units: the farthest snow reaches in under a roof
 
@@ -2253,6 +2255,26 @@ static void FPA_BuildSnowField (const byte *cells)
 				}
 		}
 	FPA_GroundShelter (kind, fpa_gridorigin[2] + zref * cell);
+	free (fpa_roofs);
+	fpa_roofs = (float *) calloc (nx * ny * 3, sizeof (float));
+	for (x = 0; x < nx * ny; x++)
+	{
+		int next[4] = {x - 1, x + 1, x - nx, x + nx};
+		d = fpa_groundunder[x];
+		for (r = 0; r < 4 && fpa_groundover[x] != FPA_G_ROOF; r++)	// over a thing standing under a roof, the roof beside it
+			if (next[r] >= 0 && next[r] < nx * ny && fpa_groundover[next[r]] == FPA_G_ROOF)
+				d = q_max (d, fpa_groundunder[next[r]]);
+		fpa_roofs[x * 3] = d > 0.f ? fpa_gridorigin[2] + zref * cell + d : -1e6f;
+	}
+	if (!fpa_rooftexture)
+		glGenTextures (1, &fpa_rooftexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_rooftexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_rooftexture, -1, "fpa roofs");
+	FPA_Crowns (fpa_roofs, nx, ny, fpa_gridorigin, cell, true);
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGB32F, nx, ny, 0, GL_RGB, GL_FLOAT, fpa_roofs);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	for (x = 0; x < nx * ny && kind[x] != 1; x++)
 		;
 	FPA_TreadLevel (x < nx * ny, fpa_gridorigin[2] + zref * cell);
@@ -3759,6 +3781,9 @@ void FPA_DrawWeather (void)
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_rooftexture);
+	if (FPA_Crowns (fpa_roofs, fpa_gridsize[0], fpa_gridsize[1], fpa_gridorigin, FPA_GRID_CELL, false))
+		glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_gridsize[0], fpa_gridsize[1], GL_RGB, GL_FLOAT, fpa_roofs);
 	GL_SetState (GLS_BLEND_ALPHA | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	GL_Uniform4fFunc (0, 2.f / w, 2.f / h, (float) drops, (float) flakes);
 	GL_Uniform4fFunc (1, light, light, light, fabs (r_matproj[2*4 + 1]) * h * 0.5f);	// 1 / tan (fovy/2) (r_part.c)
