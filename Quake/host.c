@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "fpa.h"
 #include "fpa_constants.h"
 #include "fpa_world.h"
+#include "fpa_quests.h"
 #include "bgmusic.h"
 #include "steam.h"
 #include <setjmp.h>
@@ -1445,6 +1446,8 @@ void Host_Init (void)
 	SV_Init ();
 	Host_LoadAngbandData ("constants.txt", FPA_ConstantsInit);
 	Host_LoadAngbandData ("world.txt", FPA_WorldInit);
+	Host_LoadAngbandData ("monster.txt", FPA_RacesInit);
+	Host_LoadAngbandData ("quest.txt", FPA_QuestsInit);
 
 	Con_Printf ("Exe: " __TIME__ " " __DATE__ " (%s %d-bit)\n", SDL_GetPlatform (), (int)sizeof(void*)*8);
 	Con_Printf ("%4.1f megabyte heap\n", host_parms->memsize/ (1024*1024.0));
@@ -1536,6 +1539,8 @@ void Host_Shutdown(void)
 // keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;
 
+	FPA_QuestsShutdown ();
+	FPA_RacesShutdown ();
 	FPA_WorldShutdown ();
 	FPA_ConstantsShutdown ();
 	Steam_Shutdown ();
