@@ -4143,6 +4143,7 @@ typedef struct
 	qboolean	fresh;		// to be worked out whole, now
 	qboolean	seen;		// in the last line
 	float	flash, flashtime, flashat[3];	// lightning in it: how bright, when next, where from its middle
+	float	growto, oldto, rainto;	// what the last line said, eased to
 	float	burn, bolt, boltseed;	// how long it still burns, and whether to the ground
 } fpastorm_t;
 static fpastorm_t	fpa_storms[FPA_STORMS];
@@ -4210,11 +4211,16 @@ void FPA_StormsLine (const char *s)
 		o->top = f[5] * 0.01f;
 		o->size = f[6] * 0.01f;
 		o->skirt = f[7];
-		if (fabs (o->grow - f[8] * 0.01f) > 0.1f || fabs (o->old - f[9] * 0.01f) > 0.1f)
+		o->growto = f[8] * 0.01f;
+		o->oldto = f[9] * 0.01f;
+		o->rainto = f[10] * 0.01f;
+		if (o->fresh || fabs (o->grow - o->growto) > 0.1f || fabs (o->old - o->oldto) > 0.1f)
+		{
 			o->fresh = true;
-		o->grow = f[8] * 0.01f;
-		o->old = f[9] * 0.01f;
-		o->rain = f[10] * 0.01f;
+			o->grow = o->growto;
+			o->old = o->oldto;
+			o->rain = o->rainto;
+		}
 		o->reach = f[11] * 0.01f;
 		o->head = f[12] * 0.01f;
 		o->turrets = f[13];
@@ -4252,29 +4258,42 @@ static GLuint FPA_StormTexture (const char *name, int side, int tall, int wrap)
 	return tex;
 }
 
+// how far the storms' billows have risen: 16 meters a second (their clock runs about
+// three times real time; a tower climbs 5 to 10); a common multiple of the noises' sizes
+static float FPA_StormRise (void)
+{
+	return (float) fmod (fpa_stormclock * 16.0, 2016000.0);
+}
+
 static void FPA_BakeStormSlices (int j, int first, int count)
 {
 	const fpastorm_t	*o = &fpa_storms[j];
-	float	v[12], g = FPA_Smoothstep (0.f, 0.6f, o->grow);
+	float	v[16], g = FPA_Smoothstep (0.f, 0.6f, o->grow), go = (float) hypot (o->v[0], o->v[1]);
 	int		pass;
 
+	memset (v, 0, sizeof (v));
 	v[0] = FPA_StormSkirt (o);
 	v[1] = 3600.f * o->size * (0.4f + 0.6f * g);
-	v[2] = 1100.f + 11500.f * o->top * (0.2f + 0.8f * g);
+	v[2] = 10500.f * o->top;
 	v[3] = FPA_StormHalf (o);
 	v[4] = o->head;
-	v[5] = o->grow > 0.35f ? o->turrets : 0.f;
+	v[5] = o->turrets;
 	v[6] = o->frayed;
 	v[7] = (float) (o->seed % 97) + 1.f;
 	v[8] = o->old;
 	v[9] = o->grow;
-	v[10] = (float) fmod (fpa_stormclock * 6.0, 288000.0);	// the billows rise 6 meters a second
-	v[11] = 0.f;
+	v[10] = FPA_StormRise ();
+	v[11] = 0.2f + 0.8f * g;
+	if (go > 0.1f)		// the wind is stronger higher up, so it leans the way it goes
+	{
+		v[12] = o->v[0] / go * 0.14f;
+		v[13] = o->v[1] / go * 0.14f;
+	}
 	for (pass = 0; pass < 2; pass++)
 	{
 		GL_UseProgram (glprogs.fpa_stormbake[pass]);
 		GL_Uniform4fFunc (0, (float) (j * FPA_STORM_TALL + first), (float) first, 0.f, 0.f);
-		GL_Uniform4fvFunc (1, 3, v);
+		GL_Uniform4fvFunc (1, 4, v);
 		GL_BindImageTextureFunc (2, pass ? fpa_stormlight : fpa_stormshape, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8);
 		if (pass)
 			GL_BindNative (GL_TEXTURE17, GL_TEXTURE_3D, fpa_stormshape);
@@ -4347,16 +4366,16 @@ static void FPA_StormLightning (fpastorm_t *o, float dt)
 	o->flashtime -= dt;
 	if (o->flashtime <= 0.f)
 	{
-		o->flashtime = (4.f + rand () % 12) / CLAMP (0.4f, o->rain, 1.2f);
-		if (o->grow > 0.5f && o->rain > 0.15f && hypot (o->at[0], o->at[1]) > o->skirt * o->reach)
+		o->flashtime = (3.f + rand () % 9) / CLAMP (0.6f, o->rain, 1.2f);
+		if (o->grow > 0.5f && o->old < 0.8f && hypot (o->at[0], o->at[1]) > o->skirt * o->reach)
 		{
 			a = (rand () % 628) / 100.f;
 			r = 300.f + rand () % 2200;
 			o->boltseed = (float) (1 + rand () % 97);
-			o->bolt = rand () % 3 == 0 ? 1.f : 0.f;
+			o->bolt = o->rain > 0.1f && rand () % 3 == 0 ? 1.f : 0.f;
 			o->flashat[0] = r * (float) cos (a);
 			o->flashat[1] = r * (float) sin (a);
-			o->flashat[2] = o->bolt ? 1500.f : 2000.f + rand () % 5000;
+			o->flashat[2] = o->bolt ? 2700.f : 3200.f + rand () % 5000;
 			o->burn = 0.4f;
 			FPA_Thunder (o->at[0] + o->flashat[0], o->at[1] + o->flashat[1]);
 		}
@@ -4371,7 +4390,7 @@ static void FPA_StormLightning (fpastorm_t *o, float dt)
 		o->bolt = fpa_strike.value > 1.f ? 0.f : 1.f;
 		o->flashat[0] = 700.f;
 		o->flashat[1] = -600.f;
-		o->flashat[2] = 2500.f;
+		o->flashat[2] = 3700.f;
 		if (!o->boltseed)
 			o->boltseed = (float) (o->seed % 97);
 	}
@@ -4396,6 +4415,10 @@ static void FPA_BakeStorms (void)
 	{
 		fpa_storms[j].at[0] += fpa_storms[j].v[0] * (float) moved;
 		fpa_storms[j].at[1] += fpa_storms[j].v[1] * (float) moved;
+		// between lines (2.4 seconds apart) it grows and fades smoothly
+		fpa_storms[j].grow += (fpa_storms[j].growto - fpa_storms[j].grow) * q_min (1.f, (float) moved / 2.4f);
+		fpa_storms[j].old += (fpa_storms[j].oldto - fpa_storms[j].old) * q_min (1.f, (float) moved / 2.4f);
+		fpa_storms[j].rain += (fpa_storms[j].rainto - fpa_storms[j].rain) * q_min (1.f, (float) moved / 2.4f);
 		if (fpa_storms[j].seed)
 			FPA_StormLightning (&fpa_storms[j], (float) dt);
 		n += fpa_storms[j].seed != 0;
@@ -4474,6 +4497,7 @@ static void FPA_SetStorms (void)
 		GL_BindNative (GL_TEXTURE18, GL_TEXTURE_3D, fpa_stormlight);
 	}
 	GL_Uniform1iFunc (36, n);
+	GL_Uniform1fFunc (37, FPA_StormRise ());
 	if (fpa_fieldshape)
 	{
 		GL_BindNative (GL_TEXTURE19, GL_TEXTURE_3D, fpa_fieldshape);
