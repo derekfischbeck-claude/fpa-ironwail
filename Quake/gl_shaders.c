@@ -397,6 +397,10 @@ void GL_CreateShaders (void)
 	glprogs.fpa_snow = GL_CreateProgram (fpa_snow_vertex_shader, fpa_snow_fragment_shader, "fpa snow"); // fpa
 	glprogs.fpa_grass = GL_CreateProgram (fpa_grass_vertex_shader, fpa_grass_fragment_shader, "fpa grass"); // fpa
 	glprogs.fpa_grasslight = GL_CreateComputeProgram (fpa_grasslight_compute_shader, "fpa grass light"); // fpa
+	glprogs.fpa_stormbake[0] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa storm shapes|FPA_PASS 0"); // fpa
+	glprogs.fpa_stormbake[1] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa storm light|FPA_PASS 1"); // fpa
+	glprogs.fpa_stormbake[2] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa low cloud shapes|FPA_PASS 2"); // fpa
+	glprogs.fpa_stormbake[3] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa low cloud light|FPA_PASS 3"); // fpa
 	glprogs.fpa_sky = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sky|FPA_SUNPASS 0"); // fpa
 	glprogs.fpa_skysun = GL_CreateComputeProgram (fpa_sky_compute_shader, "fpa sun through the clouds|FPA_SUNPASS 1"); // fpa
 	for (mode = 0; mode < 3; mode++)

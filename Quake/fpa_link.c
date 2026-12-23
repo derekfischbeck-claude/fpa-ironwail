@@ -1099,6 +1099,8 @@ static qboolean FPA_Apply (const char *reply)
 		}
 		else if (!strncmp (line, "clouds ", 7))
 			FPA_Clouds (line);
+		else if (!strncmp (line, "storms ", 7))
+			FPA_StormsLine (line + 7);
 		else if (!strncmp (line, "ground ", 7) || !strncmp (line, "quarter ", 8))
 			FPA_GroundLine (line);
 		else if (sscanf (line, "lightrad %d", &a) == 1)

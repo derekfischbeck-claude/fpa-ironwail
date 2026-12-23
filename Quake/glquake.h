@@ -483,6 +483,7 @@ void FPA_SetFrameLightGrid (void);
 void FPA_SkyInit (void);			// fpa: gl_fpasky.c
 void FPA_SetupSky (void);
 void FPA_CloudsNew (float seed);
+void FPA_StormsLine (const char *s);
 void FPA_CloudsAt (const char *s);
 void FPA_CloudsText (char *out, int size);
 void FPA_DrawWeather (void);
@@ -624,6 +625,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_weather;
 	GLuint		fpa_snow;
 	GLuint		fpa_grass, fpa_grasslight;
+	GLuint		fpa_stormbake[4];
 	GLuint		fpa_sky;
 	GLuint		fpa_skysun;
 	GLuint		palette_init[3];	// [metric:naive/riemersma/oklab]
