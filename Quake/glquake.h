@@ -46,7 +46,8 @@ void R_ReadPointFile_f (void);
 texture_t *R_TextureAnimation (texture_t *base, int frame);
 
 typedef enum {
-	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2
+	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2,
+	pt_spark, pt_chip, pt_smoke		// fpa: a smashed torch, a fire put out (R_FPAParticles)
 } ptype_t;
 
 // !!! if this is changed, it must be changed in d_ifacea.h too !!!
@@ -62,6 +63,8 @@ typedef struct particle_s
 	vec3_t		vel;
 	float		ramp;
 } particle_t;
+
+void R_FPAParticles (const vec3_t org, const vec3_t vel, float spread, int count, int kind);
 
 
 //====================================================

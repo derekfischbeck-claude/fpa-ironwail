@@ -4917,6 +4917,39 @@ static void Mod_LoadMD3_PopulateAnimation (struct gltexture_s* textures[4], stru
 
 /*
 =================
+Mod_SwingBlow -- fpa
+
+Which way, and how fast, the tip of a weapon in view goes as it strikes: what moves the
+most in the frames before the strike, a third of the way in (R_SetupAliasFrame). Measured
+as it loads, as the poses aren't kept once they are on the graphics card.
+=================
+*/
+static void Mod_SwingBlow (aliashdr_t *hdr)
+{
+	enum { BLOW_FRAMES = 3 };
+	const md3pose_t	*a, *b;
+	int				i, k, strike = (hdr->numframes - 1) / 3;
+	float			best = 0.f;
+	vec3_t			d;
+
+	if (strike < BLOW_FRAMES)
+		return;
+	b = (const md3pose_t *) ((const byte *) hdr + hdr->vertexes) + strike * hdr->numverts_vbo;
+	a = b - BLOW_FRAMES * hdr->numverts_vbo;
+	for (i = 0; i < hdr->numverts_vbo; i++, a++, b++)
+	{
+		for (k = 0; k < 3; k++)
+			d[k] = (b->xyz[k] - a->xyz[k]) * MD3_XYZ_SCALE;
+		if (DotProduct (d, d) > best)
+		{
+			best = DotProduct (d, d);
+			VectorScale (d, (float) strike / BLOW_FRAMES, hdr->blow);
+		}
+	}
+}
+
+/*
+=================
 Mod_LoadMD3Model
 Loads a Quake 3 format .md3 model.
 Currently used only as an alternative to MD5.
@@ -5180,6 +5213,8 @@ static void Mod_LoadMD3Model (qmodel_t* mod, const char* buffer)
 
 	GLMesh_LoadVertexBuffer (mod, mainhdr);
 	Mod_CalcAliasBounds (mainhdr);
+	if (!strncmp (mod->name, "progs/v_", 8))
+		Mod_SwingBlow (mainhdr);
 
 	end = Hunk_LowMark ();
 	total = end - start;

@@ -47,6 +47,7 @@ void Draw_FillEx (float x, float y, float w, float h, const float *rgb, float al
 void Draw_PartialFadeScreen (float x0, float x1, float y0, float y1, float alpha);
 void Draw_FadeScreen (float alpha);
 void Draw_String (int x, int y, const char *str);
+void Draw_Image (float x, float y, float w, float h, struct gltexture_s *tex);	// fpa
 void Draw_StringEx (float x, float y, float dim, const char *str);
 qpic_t *Draw_PicFromWad2 (const char *name, unsigned int texflags);
 qpic_t *Draw_PicFromWad (const char *name);

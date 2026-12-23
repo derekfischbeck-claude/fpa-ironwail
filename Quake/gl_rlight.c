@@ -244,9 +244,75 @@ typedef struct {
 	float	radius;
 	vec3_t	color;
 	int		style;
+	qboolean	out;		// put out
+	float	burn;			// how high it burns, 1 full; out, its embers fade below FPA_EMBERS
+	float	smoke;
 } fpafixedlight_t;
 static fpafixedlight_t	fpa_fixed[FPA_MAX_FIXED];
 static int				fpa_numfixed;
+#define FPA_EMBERS		0.12f
+
+float FPA_FireAt (const vec3_t at)
+{
+	int		i;
+	for (i = 0; i < fpa_numfixed; i++)
+	{
+		vec3_t	d;
+		VectorSubtract (at, fpa_fixed[i].origin, d);
+		if (VectorLength (d) < 48.f)
+			return fpa_fixed[i].burn;
+	}
+	return 1.f;
+}
+
+void FPA_UseFire (void)
+{
+	int		i;
+	vec3_t	d, forward, right, up, hit;
+
+	AngleVectors (cl.viewangles, forward, right, up);
+	for (i = 0; i < fpa_numfixed; i++)
+	{
+		float dist;
+		VectorSubtract (fpa_fixed[i].origin, r_refdef.vieworg, d);
+		dist = VectorLength (d);
+		if (dist > 144.f || DotProduct (d, forward) < dist * 0.87f)	// 30 degrees
+			continue;
+		TraceLine (r_refdef.vieworg, fpa_fixed[i].origin, hit);
+		if (hit[0] || hit[1] || hit[2])
+			continue;
+		fpa_fixed[i].out = !fpa_fixed[i].out;
+		return;
+	}
+}
+
+// a fire put out drops to its embers, smoking, and they fade; lit, it catches and grows
+static void FPA_BurnFixed (void)
+{
+	static double	last;
+	float			dt = CLAMP (0.f, (float) (cl.time - last), 0.1f);
+	int				i;
+
+	last = cl.time;
+	for (i = 0; i < fpa_numfixed; i++)
+	{
+		fpafixedlight_t	*l = &fpa_fixed[i];
+		vec3_t			at, up = {0.f, 0.f, 24.f};
+		if (!l->out)
+		{
+			l->burn = q_min (1.f, l->burn + dt * (l->burn < 0.3f ? 0.25f : 0.5f));
+			continue;
+		}
+		if (l->burn <= 0.f)
+			continue;
+		l->burn = q_max (0.f, l->burn - dt * (l->burn > FPA_EMBERS ? 0.9f : FPA_EMBERS / 20.f));
+		VectorCopy (l->origin, at);
+		at[0] += (rand () % 25) - 12;
+		at[2] -= 10.f;
+		for (l->smoke += dt * (3.f + 60.f * l->burn); l->smoke > 1.f; l->smoke -= 1.f)
+			R_FPAParticles (at, up, 6.f, 1, pt_smoke);
+	}
+}
 
 /*
 =============
@@ -271,6 +337,7 @@ static void FPA_LoadFixedLights (void)
 	{
 		memset (&l, 0, sizeof (l));
 		l.radius = 300;
+		l.burn = 1.f;
 		l.color[0] = l.color[1] = l.color[2] = 1;
 		isfixed = false;
 		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
@@ -1243,11 +1310,16 @@ void FPA_UpdateProbes (void)
 	for (i = 0; i < fpa_numfixed && n < MAX_DLIGHTS; i++, n++)
 	{
 		float scale = d_lightstylevalue[fpa_fixed[i].style] / 256.f;
+		if (fpa_fixed[i].burn <= FPA_EMBERS)
+		{
+			n--;
+			continue;
+		}
 		if (rest && cl_lightstyle[fpa_fixed[i].style].length)
 			scale = (cl_lightstyle[fpa_fixed[i].style].average - 'a') * 22 / 256.f;	// its flicker's average
 		VectorCopy (fpa_fixed[i].origin, all[n].pos);
 		all[n].radius = fpa_fixed[i].radius;
-		VectorScale (fpa_fixed[i].color, scale, all[n].color);
+		VectorScale (fpa_fixed[i].color, scale * fpa_fixed[i].burn, all[n].color);
 		all[n].minlight = 0.f;
 	}
 
@@ -2892,12 +2964,13 @@ void R_PushDlights (void)
 	}
 
 	// fpa: the map's fixed lights, each with its light style (a torch's flicker)
+	FPA_BurnFixed ();
 	for (i = 0; i < fpa_numfixed && r_framedata.numlights < MAX_DLIGHTS; i++)
 	{
 		fpafixedlight_t *l = &fpa_fixed[i];
 		gpulight_t *out;
 		float scale = d_lightstylevalue[l->style] / 256.f;
-		qboolean cull = false;
+		qboolean cull = l->burn <= 0.f;
 
 		for (j = 0; j < 4; j++)
 			if (DotProduct (frustum[j].normal, l->origin) - frustum[j].dist + l->radius < 0.f)
@@ -2910,9 +2983,9 @@ void R_PushDlights (void)
 		out = &r_lightbuffer.lights[r_framedata.numlights++];
 		VectorCopy (l->origin, out->pos);
 		out->radius   = l->radius;
-		out->color[0] = l->color[0] * scale;
-		out->color[1] = l->color[1] * scale;
-		out->color[2] = l->color[2] * scale;
+		out->color[0] = l->color[0] * scale * l->burn;	// lower is redder
+		out->color[1] = l->color[1] * scale * pow (l->burn, 1.25f);
+		out->color[2] = l->color[2] * scale * pow (l->burn, 1.6f);
 		out->minlight = (i + 1) * 0.001f;	// its number, for the world shader's remembered light; too small to see
 	}
 
@@ -2930,6 +3003,7 @@ void R_PushDlights (void)
 				memcpy (&r_lightbuffer.lights[r_framedata.numlights++], lights[i], sizeof (lights[i]));
 		}
 		fpa_torchslots = r_framedata.numlights - fpa_torchslot;
+		r_framedata.numlights += FPA_PieceLights ((float (*)[8]) &r_lightbuffer.lights[r_framedata.numlights], MAX_DLIGHTS - r_framedata.numlights);
 	}
 
 	GL_BeginGroup ("Light clustering");

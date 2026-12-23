@@ -40,6 +40,7 @@ of the License, or (at your option) any later version.
 #include "arch_def.h"
 #include "net_sys.h"
 #include "fpa.h"
+#include <sys/stat.h>
 
 #define FPA_PORT		47390
 #define FPA_TICRATE		35			// the server's tic (UZDoom's)
@@ -149,9 +150,24 @@ static cvar_t		fpa_nearest_lights = {"fpa_nearest_lights", "24", CVAR_NONE};	// 
 static fpalight_t	fpa_lights[FPA_MAX_LIGHTS];
 static int			fpa_nearlights[FPA_MAX_LIGHTS], fpa_numnear;	// nearest first
 static qboolean		fpa_glowdirty;		// a square's glow changed
+// what is left of the smashed ones (FPA_Smash)
+#define FPA_MAX_PIECES	48
+typedef struct {
+	entity_t	ent, fire;
+	fpaflame_t	flicker;
+	vec3_t		pos, vel;
+	vec3_t		axis, spin;			// along it toward its burnt end; turning about that, radians a second
+	float		heat, flame;		// a burning head's, 1 to 0
+	float		burn, size, tip;	// how many seconds it burns, how big its flame, how far along it
+	float		wisp;				// its smoke and sparks still to come
+	qboolean	used, still, landed;
+} fpapiece_t;
+static fpapiece_t	fpa_pieces[FPA_MAX_PIECES];
 static int			fpa_usetorch = -1;	// the torch E was pressed at, till it is let go or held long enough
 static double		fpa_usetime;
 static void			FPA_LightLine (const char *line);
+static qboolean		FPA_Ask (const char *request);
+static void			FPA_DrawRadar (void);
 static void			FPA_DrawLights (void);
 
 /*
@@ -785,6 +801,7 @@ static void FPA_ClearThings (void)
 	memset (fpa_lights, 0, sizeof (fpa_lights));
 	fpa_numnear = 0;
 	fpa_usetorch = -1;
+	memset (fpa_pieces, 0, sizeof (fpa_pieces));
 }
 
 /*
@@ -1035,12 +1052,206 @@ off the wall and TORCH_UP off the floor (polearms_blend.py walltorch).
 #define TORCH_OUT	11.f
 #define TORCH_UP	82.f
 
+/*
+smash <id> <B|C|P>: that torch is struck off its bracket (fpa-lights.c fpa_smash_by).
+It breaks in the picture only. A blunt blow bursts it: sparks, splinters, burning rags.
+A blade cuts it in two: the head drops, the stub stays in the bracket. A point knocks it
+off whole. All of it leaves the way the weapon is going as it strikes, turned with the
+eye, meets the wall behind, falls, bounces, slides and lies there till the level is left;
+what burns goes on burning for a few seconds, its light with it.
+*/
+static int			fpa_nextpiece;
+static double		fpa_piecetime;
+
+static float FPA_Rand (float lo, float hi)
+{
+	return lo + (hi - lo) * (rand () / (float) RAND_MAX);
+}
+
+// how fast what strikes the torch is going: the weapon in view, else a missile
+static void FPA_Blow (const fpalight_t *l, char how, vec3_t blow)
+{
+	vec3_t	forward, right, up;
+	float	*v, each = 1000.f / fpa_strikems;
+	int		k;
+
+	if (!fpa_swinging)
+	{
+		blow[0] = -700.f * cos (DEG2RAD (l->yaw));
+		blow[1] = -700.f * sin (DEG2RAD (l->yaw));
+		blow[2] = 0.f;
+		return;
+	}
+	AngleVectors (cl.viewangles, forward, right, up);
+	v = cl.viewent.model && cl.viewent.model->type == mod_alias ? ((aliashdr_t *) Mod_Extradata (cl.viewent.model))->blow : vec3_origin;
+	if (how == 'P' || !VectorLength (v))
+	{	// a thrust, straight ahead
+		VectorScale (forward, 700.f, blow);
+		return;
+	}
+	for (k = 0; k < 3; k++)
+		blow[k] = (forward[k] * v[0] - right[k] * v[1] + up[k] * v[2]) * each;
+}
+
+static void FPA_Smash (const fpalight_t *l, char how)
+{
+	static const struct { char how; const char *model; float along, tip, share, scatter, burn, size; } parts[] = {	// polearms_blend.py PIECES
+		{'B', "progs/torchstave.mdl", 4.6f, 0.f, 0.08f, 0.05f},
+		{'B', "progs/torchsplinter.mdl", 8.f, 0.f, 0.18f, 0.14f}, {'B', "progs/torchsplinter.mdl", 9.f, 0.f, 0.18f, 0.14f},
+		{'B', "progs/torchsplinter.mdl", 11.f, 0.f, 0.18f, 0.14f},
+		{'B', "progs/torchrag.mdl", 15.f, 0.5f, 0.16f, 0.17f, 2.f, 0.5f}, {'B', "progs/torchrag.mdl", 17.f, 0.5f, 0.16f, 0.17f, 3.5f, 0.6f},
+		{'B', "progs/torchrag.mdl", 18.5f, 0.5f, 0.16f, 0.17f, 2.5f, 0.5f}, {'B', "progs/torchrag.mdl", 20.f, 0.5f, 0.16f, 0.17f, 1.5f, 0.4f},
+		{'C', "progs/torchstub.mdl", 6.4f}, {'C', "progs/torchcut.mdl", 17.f, 2.f, 0.1f, 0.02f, 7.f, 1.f},
+		{'P', "progs/torchwhole.mdl", 10.f, 9.f, 0.1f, 0.02f, 5.f, 1.f}};
+	float	out[2] = {cos (DEG2RAD (l->yaw)), sin (DEG2RAD (l->yaw))}, lean = atan2 (7.4f, 20.f), speed;
+	vec3_t	at, vel, blow, foot;
+	int		i, k;
+
+	FPA_Blow (l, how, blow);
+	speed = VectorLength (blow);
+	if (developer.value)
+		Con_Printf ("FPA: torch struck, blow %g %g %g (%s, swinging %d)\n", blow[0], blow[1], blow[2], cl.viewent.model ? cl.viewent.model->name : "no weapon", fpa_swinging);
+	foot[0] = l->origin[0] + out[0] * (3.6f - TORCH_OUT);
+	foot[1] = l->origin[1] + out[1] * (3.6f - TORCH_OUT);
+	foot[2] = 56.f;
+	for (i = 0; i < (int) countof (parts); i++)
+	{
+		fpapiece_t	*p;
+		if (parts[i].how != how)
+			continue;
+		p = &fpa_pieces[fpa_nextpiece++ % FPA_MAX_PIECES];
+		memset (p, 0, sizeof (*p));
+		p->used = true;
+		p->ent.model = Mod_ForName (parts[i].model, false);
+		p->axis[0] = out[0] * sin (lean);
+		p->axis[1] = out[1] * sin (lean);
+		p->axis[2] = cos (lean);
+		VectorMA (foot, parts[i].along, p->axis, p->pos);
+		p->still = parts[i].share <= 0.f;		// the stub, in its bracket
+		for (k = 0; k < 3; k++)
+			p->vel[k] = blow[k] * parts[i].share + FPA_Rand (-speed, speed) * parts[i].scatter;
+		if (how == 'P')
+			p->vel[2] += 60.f;					// up out of the ring
+		CrossProduct (p->vel, p->axis, p->spin);	// struck below its middle
+		VectorScale (p->spin, FPA_Rand (0.08f, 0.14f), p->spin);
+		p->heat = parts[i].burn > 0.f && l->burning ? 1.f : 0.f;
+		p->burn = parts[i].burn;
+		p->size = parts[i].size;
+		p->tip = parts[i].tip;
+	}
+	VectorCopy (l->origin, at);
+	at[2] = how == 'B' ? TORCH_UP - 6.f : 68.f;
+	VectorScale (blow, 0.12f, vel);
+	R_FPAParticles (at, vel, speed * 0.1f, how == 'B' ? 40 : how == 'C' ? 10 : 4, pt_chip);
+	at[2] = TORCH_UP - 5.f;
+	R_FPAParticles (at, vel, 25.f, how == 'B' ? 16 : 5, pt_smoke);
+	VectorScale (blow, 0.2f, vel);
+	if (l->burning)
+		R_FPAParticles (at, vel, speed * (how == 'B' ? 0.35f : 0.12f), how == 'B' ? 220 : how == 'C' ? 30 : 18, pt_spark);
+}
+
+// one step of a piece's fall, a side at a time: what stops it throws it back
+static void FPA_PieceStep (fpapiece_t *p, float dt)
+{
+	vec3_t	to, hit, d;
+	int		k;
+
+	p->vel[2] -= 275.f * dt;	// 28 units a metre
+	for (k = 0; k < 3; k++)
+	{
+		float	go = p->vel[k] * dt, body = go < 0.f ? -1.6f : 1.6f;
+		VectorCopy (p->pos, to);
+		to[k] += go + body;
+		TraceLine (p->pos, to, hit);	// zeros if it meets nothing
+		if (!hit[0] && !hit[1] && !hit[2])
+		{
+			p->pos[k] += go;
+			continue;
+		}
+		if (fabs (p->vel[k]) > 60.f)
+		{	// it is thrown into a roll over what it met
+			vec3_t n = {0.f, 0.f, 0.f}, roll;
+			n[k] = go < 0.f ? 1.f : -1.f;
+			CrossProduct (n, p->vel, roll);
+			for (int j = 0; j < 3; j++)
+				p->spin[j] = 0.4f * p->spin[j] + roll[j] / 14.f;
+			if (p->heat > 0.f)
+			{
+				VectorScale (n, 45.f, n);
+				R_FPAParticles (p->pos, n, 70.f, (int) (22 * p->size), pt_spark);
+			}
+		}
+		if (k == 2 && go < 0.f)
+		{
+			p->landed = true;
+			if (p->vel[2] > -45.f)
+				p->vel[2] = 0.f;
+			p->vel[0] *= p->vel[2] ? 0.7f : 1.f - q_min (1.f, 5.f * dt);	// a bounce, then sliding
+			p->vel[1] *= p->vel[2] ? 0.7f : 1.f - q_min (1.f, 5.f * dt);
+		}
+		p->vel[k] *= -0.35f;
+	}
+	CrossProduct (p->spin, p->axis, d);
+	VectorMA (p->axis, dt, d, p->axis);
+	if (p->landed)
+	{	// it comes down flat
+		p->axis[2] -= p->axis[2] * q_min (1.f, 7.f * dt);
+		VectorScale (p->spin, 1.f - q_min (1.f, 4.f * dt), p->spin);
+		p->still = fabs (p->axis[2]) < 0.02f && !p->vel[2] && VectorLength (p->vel) < 2.f;
+	}
+	VectorNormalize (p->axis);
+}
+
+static void FPA_DrawPieces (void)
+{
+	int			i;
+	float		dt = CLAMP (0.f, (float) (cl.time - fpa_piecetime), 0.1f), t;
+	fpapiece_t	*p;
+	vec3_t		at, up = {0.f, 0.f, 20.f};
+
+	fpa_piecetime = cl.time;
+	for (i = 0, p = fpa_pieces; i < FPA_MAX_PIECES; i++, p++)
+	{
+		if (!p->used || !p->ent.model || cl_numvisedicts + 2 > MAX_VISEDICTS)
+			continue;
+		for (t = dt; t > 0.f && !p->still; t -= 0.01f)
+			FPA_PieceStep (p, q_min (t, 0.01f));
+		p->ent.scale = ENTSCALE_DEFAULT;
+		VectorCopy (p->pos, p->ent.origin);
+		p->ent.angles[0] = -RAD2DEG (acos (CLAMP (-1.f, p->axis[2], 1.f)));
+		p->ent.angles[1] = RAD2DEG (atan2 (p->axis[1], p->axis[0]));
+		cl_visedicts[cl_numvisedicts++] = &p->ent;
+		if (p->heat <= 0.f)
+			continue;
+		p->heat -= dt / (p->landed ? p->burn : 20.f);
+		VectorMA (p->pos, p->tip, p->axis, at);
+		for (p->wisp += dt * (p->landed ? 9.f : 45.f) * p->size; p->wisp > 1.f; p->wisp -= 1.f)
+			R_FPAParticles (at, up, 14.f, 1, p->landed && rand () % 4 ? pt_smoke : pt_spark);
+		p->flame = q_max (0.f, p->heat * 1.15f - 0.15f) * CL_TorchFlicker (&p->flicker, 1000 + i);
+		p->fire.model = Mod_ForName ("progs/flame.mdl", false);
+		if (!p->fire.model || p->flame <= 0.05f)
+			continue;
+		p->fire.scale = CLAMP (4, (int) (ENTSCALE_DEFAULT * p->size * (0.2f + 0.6f * p->flame)), 14);
+		VectorCopy (at, p->fire.origin);
+		p->fire.origin[2] -= 1.5f;
+		p->fire.angles[1] = p->ent.angles[1];
+		p->fire.frame = (int) (cl.time * 14.0 + i * 5) % q_max (p->fire.model->numframes, 1);
+		cl_visedicts[cl_numvisedicts++] = &p->fire;
+	}
+}
+
 static void FPA_LightLine (const char *line)
 {
 	int			id, fx, fy, yaw, light;
-	char		kind[16];
+	char		kind[16], how;
 	fpalight_t	*l;
 
+	if (sscanf (line, "smash %d %c", &id, &how) == 2)
+	{
+		if (id >= 0 && id < FPA_MAX_LIGHTS && fpa_lights[id].used && cl.worldmodel)
+			FPA_Smash (&fpa_lights[id], how);
+		return;
+	}
 	if (sscanf (line, "gone light %d", &id) == 1)
 	{
 		if (id >= 0 && id < FPA_MAX_LIGHTS)
@@ -1130,6 +1341,7 @@ static void FPA_DrawLights (void)
 		l->fire.frame = (int) (cl.time * 14.0 + i * 5) % q_max (l->fire.model->numframes, 1);
 		cl_visedicts[cl_numvisedicts++] = &l->fire;
 	}
+	FPA_DrawPieces ();
 	qsort (fpa_nearlights, fpa_numnear, sizeof (fpa_nearlights[0]), FPA_NearerLight);
 	fpa_numnear = CLAMP (0, (int) fpa_nearest_lights.value, fpa_numnear);
 }
@@ -1152,6 +1364,28 @@ int FPA_Lights (float (*out)[8], int max, qboolean steady)
 		out[i][5] = 0.47f * scale * pow (bright, 1.25f);
 		out[i][6] = 0.3f * scale * pow (bright, 1.6f);
 		out[i][7] = steady ? 0.f : -2.f;	// a torch's falloff (gl_shaders.h FPA_FlameFall)
+	}
+	return n;
+}
+
+// the smashed torches' heads, burning out on the floor: apart from FPA_Lights, whose
+// light on the walls is a remembered one (gl_rlight.c fpa_torchslot)
+int FPA_PieceLights (float (*out)[8], int max)
+{
+	int		i, k, n = 0;
+
+	for (i = 0; i < FPA_MAX_PIECES && n < max; i++)
+	{
+		const fpapiece_t *p = &fpa_pieces[i];
+		float scale = 320.f / (2.5f * FPA_SQUARE);
+		if (!p->used || p->flame <= 0.05f || p->heat <= 0.f)
+			continue;
+		VectorCopy (p->pos, out[n]);
+		out[n][2] += 6.f;
+		out[n][3] = 2.5f * FPA_SQUARE * 1.25f;
+		for (k = 0; k < 3; k++)
+			out[n][4 + k] = (k == 0 ? 0.6f : k == 1 ? 0.47f : 0.3f) * scale * p->size * p->size * pow (p->flame, 1.f + 0.3f * k);
+		out[n++][7] = -2.f;
 	}
 	return n;
 }
@@ -1228,7 +1462,12 @@ static void FPA_Almanac (const char *s)
 
 static void FPA_Panel_f (void)
 {
-	fpa_panel = !fpa_panel && fpa_sock != INVALID_SOCKET;
+	if (fpa_sock == INVALID_SOCKET)
+	{
+		Con_Printf ("FPA: the testing panel needs the Angband server: start the game with run-fpa.bat or run-gym.bat\n");
+		return;
+	}
+	fpa_panel = !fpa_panel;
 	fpa_panelasked = 0;
 }
 
@@ -1312,6 +1551,7 @@ void FPA_DrawPanel (void)
 	char	line[96], val[64];
 	int		i, v;
 
+	FPA_DrawRadar ();
 	if (!fpa_panel || !fpa_heldrows[0])
 		return;
 	GL_SetCanvas (CANVAS_DEFAULT);
@@ -1350,6 +1590,520 @@ void FPA_DrawPanel (void)
 			i < FPA_ROWS && fpa_heldrows[i] == '1' ? '*' : ' ', i < FPA_ROWS ? fpa_rows[i].label : "Moon", val);
 		Draw_StringEx (dim * 2, dim * (1.75f + 1.25f * i), dim, line);
 	}
+}
+
+/*
+=============
+The radar and the meteorologist (fpa_radar, F7; strictly for testing), as
+build/scripts/weather-model/radar.py draws them: what the server's air is doing now,
+from the file it writes of it (RADAR, fpa-air.c fpa_air_write). Every number in the
+words comes from that state.
+=============
+*/
+#define RADAR_X		128		// the wide air: squares of 100 km
+#define RADAR_Y		56
+#define RADAR_N		64		// the near: 4 km, the town in the middle
+#define RADAR_FX	(RADAR_X * 4)
+#define RADAR_FY	(RADAR_Y * 4)
+#define RADAR_CUT	24		// lines of the wide map left out, top and bottom
+enum { RW_PRESS, RW_T, RW_Q, RW_RAIN, RW_US, RW_VS, RW_UU, RW_VU, RW_W, RW_UP, RW_MAPS };
+enum { RN_T, RN_Q, RN_U, RN_V, RN_W, RN_LI, RN_CAP, RN_BASE, RN_HIGH, RN_LOW, RN_CU, RN_SHEET, RN_CELLS, RN_COVER,
+	RN_LAKE, RN_HILL, RN_A, RN_AC, RN_AS, RN_MAPS };
+static struct
+{
+	double	day, hour, storms, su, sv, t500, year, normal;
+	double	wide[RW_MAPS][RADAR_Y][RADAR_X], near_[RN_MAPS][RADAR_N][RADAR_N];
+} fpa_air;
+static double		fpa_storms[512][10];	// x, y (m from the town), age 0-1, power, top, rain, cold, alive, why, -
+static int			fpa_numstorms;
+static qboolean		fpa_radar;
+static double		fpa_radarasked, fpa_radarlooked;
+static time_t		fpa_radartime;
+static char			fpa_radarfile[MAX_OSPATH];
+static byte			fpa_front[RADAR_FY][RADAR_FX];	// 1 a warm front, 2 a cold one
+static byte			fpa_nearpic[512][512][4], fpa_widepic[RADAR_FY - 2 * RADAR_CUT][RADAR_FX][4];
+static gltexture_t	*fpa_neartex, *fpa_widetex;
+static struct { char c; float x, y; } fpa_highs[64];
+static int			fpa_numhighs;
+static char			fpa_said[40][52];
+static int			fpa_numsaid;
+
+// a map drawn finer, smoothly
+static void FPA_Finer (const double *map, int w, int h, int k, float *out)
+{
+	static float	row[RADAR_Y * 4 + 256][RADAR_X * 4];
+	int				x, y, i;
+	for (y = 0; y < h * k; y++)
+	{
+		float	s = (y + 0.5f) / k - 0.5f, f = s - floor (s), a[4];
+		int		at = (int) floor (s) - 1;
+		a[0] = ((-0.5f * f + 1.f) * f - 0.5f) * f; a[1] = (1.5f * f - 2.5f) * f * f + 1.f;
+		a[2] = ((-1.5f * f + 2.f) * f + 0.5f) * f; a[3] = (0.5f * f - 0.5f) * f * f;
+		for (x = 0; x < w; x++)
+			for (row[y][x] = 0.f, i = 0; i < 4; i++)
+				row[y][x] += a[i] * (float) map[CLAMP (0, at + i, h - 1) * w + x];
+	}
+	for (x = 0; x < w * k; x++)
+	{
+		float	s = (x + 0.5f) / k - 0.5f, f = s - floor (s), a[4];
+		int		at = (int) floor (s) - 1;
+		a[0] = ((-0.5f * f + 1.f) * f - 0.5f) * f; a[1] = (1.5f * f - 2.5f) * f * f + 1.f;
+		a[2] = ((-1.5f * f + 2.f) * f + 0.5f) * f; a[3] = (0.5f * f - 0.5f) * f * f;
+		for (y = 0; y < h * k; y++)
+		{
+			float v = 0.f;
+			for (i = 0; i < 4; i++)
+				v += a[i] * row[y][CLAMP (0, at + i, w - 1)];
+			out[y * w * k + x] = v;
+		}
+	}
+}
+
+static void FPA_Slope (const float *f, float *gx, float *gy)
+{
+	int x, y;
+	for (y = 0; y < RADAR_FY; y++)
+		for (x = 0; x < RADAR_FX; x++)
+		{
+			int	l = q_max (x - 1, 0), r = q_min (x + 1, RADAR_FX - 1), d = q_max (y - 1, 0), u = q_min (y + 1, RADAR_FY - 1);
+			gx[y * RADAR_FX + x] = (f[y * RADAR_FX + r] - f[y * RADAR_FX + l]) / (25.f * (r - l));
+			gy[y * RADAR_FX + x] = (f[u * RADAR_FX + x] - f[d * RADAR_FX + x]) / (25.f * (u - d));
+		}
+}
+
+// where warm and cold air meet: the ridge of the warmth's slope; a cold front when the wind brings the cold
+static void FPA_Fronts (void)
+{
+	static float	t[RADAR_FY * RADAR_FX], u[RADAR_FY * RADAR_FX], v[RADAR_FY * RADAR_FX], gx[RADAR_FY * RADAR_FX], gy[RADAR_FY * RADAR_FX];
+	static float	g[RADAR_FY * RADAR_FX], hx[RADAR_FY * RADAR_FX], hy[RADAR_FY * RADAR_FX];
+	int				i, x, y;
+	FPA_Finer (&fpa_air.wide[RW_T][0][0], RADAR_X, RADAR_Y, 4, t);
+	FPA_Finer (&fpa_air.wide[RW_US][0][0], RADAR_X, RADAR_Y, 4, u);
+	FPA_Finer (&fpa_air.wide[RW_VS][0][0], RADAR_X, RADAR_Y, 4, v);
+	FPA_Slope (t, gx, gy);
+	for (i = 0; i < RADAR_FY * RADAR_FX; i++)
+		g[i] = sqrt (gx[i] * gx[i] + gy[i] * gy[i]);
+	FPA_Slope (g, hx, hy);
+	for (i = 0; i < RADAR_FY * RADAR_FX; i++)
+		t[i] = hx[i] * gx[i] + hy[i] * gy[i];
+	memset (fpa_front, 0, sizeof (fpa_front));
+	for (y = 15; y < RADAR_FY - 14; y++)
+		for (x = 0; x < RADAR_FX; x++)
+		{
+			i = y * RADAR_FX + x;
+			if (g[i] > 0.02f && ((t[i] > 0.f) != (t[i - RADAR_FX] > 0.f) || (t[i] > 0.f) != (t[y * RADAR_FX + (x + RADAR_FX - 1) % RADAR_FX] > 0.f)))
+				fpa_front[y][x] = u[i] * gx[i] + v[i] * gy[i] > 0.f ? 2 : 1;
+		}
+}
+
+static const byte	radar_ink[3] = {226, 218, 196}, radar_faint[3] = {92, 88, 78}, radar_wind[3] = {150, 146, 130};
+static const byte	radar_fronts[2][3] = {{224, 104, 78}, {108, 164, 214}};
+static const struct { float least; byte c[3]; } radar_rain[] = {	// mm an hour
+	{0.2f, {58, 78, 62}}, {1.f, {70, 112, 72}}, {3.f, {104, 146, 78}}, {8.f, {190, 172, 82}}, {18.f, {204, 122, 54}}, {35.f, {190, 62, 46}}, {60.f, {222, 170, 190}}};
+
+static void FPA_Dot (float x, float y, float r, const byte *c)
+{
+	int a, b;
+	for (b = (int) ceil (y - r); b <= y + r; b++)
+		for (a = (int) ceil (x - r); a <= x + r; a++)
+			if (a >= 0 && b >= 0 && a < 512 && b < 512 && (a - x) * (a - x) + (b - y) * (b - y) <= r * r + 0.25f)
+				memcpy (fpa_nearpic[b][a], c, 3);
+}
+
+static void FPA_Line (float x0, float y0, float x1, float y1, float r, const byte *c)
+{
+	int i, n = (int) q_max (fabs (x1 - x0), fabs (y1 - y0)) + 1;
+	for (i = 0; i <= n; i++)
+		FPA_Dot (x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, r, c);
+}
+
+static void FPA_Ring (float x, float y, float r, float thick, const byte *c)
+{
+	int i, n = (int) (r * 8.f);
+	for (i = 0; i < n; i++)
+		FPA_Dot (x + r * cos (i * 2.0 * M_PI / n), y + r * sin (i * 2.0 * M_PI / n), thick, c);
+}
+
+// the near map, 256 km across at 2 dots a km, and the wide one
+static void FPA_RadarPictures (void)
+{
+	static float	hill[256 * 256], lake[256 * 256], rain[256 * 256], t[RADAR_FY * RADAR_FX], p[RADAR_FY * RADAR_FX], r[RADAR_FY * RADAR_FX];
+	int				i, j, k, x, y;
+	#define AT_X(km)	(256.f + (float) (km) * 2.f)
+	#define AT_Y(km)	(256.f - (float) (km) * 2.f)
+
+	FPA_Finer (&fpa_air.near_[RN_HILL][0][0], RADAR_N, RADAR_N, 4, hill);
+	FPA_Finer (&fpa_air.near_[RN_LAKE][0][0], RADAR_N, RADAR_N, 4, lake);
+	FPA_Finer (&fpa_air.near_[RN_SHEET][0][0], RADAR_N, RADAR_N, 4, rain);
+	for (i = 0; i < fpa_numstorms; i++)
+	{
+		double	*c = fpa_storms[i], wide = 3.5 + 3.5 * q_min (1.0, c[3]), cx = c[0] / 1000 + 127.5, cy = c[1] / 1000 + 127.5;
+		if (c[5] < 0.3)
+			continue;
+		for (y = q_max (0, (int) (cy - wide * 3)); y < q_min (256, (int) (cy + wide * 3)); y++)
+			for (x = q_max (0, (int) (cx - wide * 3)); x < q_min (256, (int) (cx + wide * 3)); x++)
+				rain[y * 256 + x] += (float) (c[5] * exp (-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (wide * wide)));
+	}
+	for (y = 0; y < 512; y++)
+		for (x = 0; x < 512; x++)
+		{
+			static const float	land[3] = {44, 46, 38}, high[3] = {40, 36, 30}, water[3] = {38, 56, 70};
+			byte				*o = fpa_nearpic[y][x];
+			i = (255 - y / 2) * 256 + x / 2;
+			for (k = 0; k < 3; k++)
+				o[k] = (byte) CLAMP (0.f, (land[k] + hill[i] / 1500.f * high[k]) * (1.f - 0.8f * lake[i]) + water[k] * 0.8f * lake[i], 255.f);
+			for (k = 0; k < (int) countof (radar_rain) && rain[i] >= radar_rain[k].least; k++)
+				memcpy (o, radar_rain[k].c, 3);
+			o[3] = 255;
+		}
+	FPA_Ring (256, 256, 30 * 1.609f * 2, 0.5f, radar_faint);
+	FPA_Ring (256, 256, 60 * 1.609f * 2, 0.5f, radar_faint);
+	for (j = 5; j < RADAR_N; j += 9)
+		for (i = 5; i < RADAR_N; i += 9)
+		{
+			float	a = AT_X ((i + 0.5f - RADAR_N / 2) * 4), b = AT_Y ((j + 0.5f - RADAR_N / 2) * 4);
+			FPA_Line (a, b, a + (float) fpa_air.near_[RN_U][j][i] * 2.2f, b - (float) fpa_air.near_[RN_V][j][i] * 2.2f, 0.5f, radar_wind);
+			FPA_Dot (a, b, 1.5f, radar_wind);
+		}
+	for (y = 0; y < RADAR_FY; y++)
+		for (x = 0; x < RADAR_FX; x++)
+			if (fpa_front[y][x])
+			{
+				float a = ((x + 0.5f) / 4 - 64.5f) * 25, b = ((y + 0.5f) / 4 - 29.f) * 25;
+				if (fabs (a) < 127 && fabs (b) < 127)
+					FPA_Dot (AT_X (a), AT_Y (b), 4.f, radar_fronts[fpa_front[y][x] - 1]);
+			}
+	for (i = 0; i < fpa_numstorms; i++)
+	{
+		double	*c = fpa_storms[i];
+		float	a = AT_X (c[0] / 1000), b = AT_Y (c[1] / 1000), e = AT_X ((c[0] + fpa_air.su * 900) / 1000), f = AT_Y ((c[1] + fpa_air.sv * 900) / 1000);
+		if (!c[7])
+			continue;
+		if (c[5] > 1)
+		{	// to where it will be in five real minutes
+			float way = atan2 (f - b, e - a);
+			FPA_Line (a, b, e, f, 0.7f, radar_ink);
+			FPA_Line (e, f, e + 7 * cos (way + 2.6f), f + 7 * sin (way + 2.6f), 0.7f, radar_ink);
+			FPA_Line (e, f, e + 7 * cos (way - 2.6f), f + 7 * sin (way - 2.6f), 0.7f, radar_ink);
+		}
+		else if (c[2] < 0.3)
+			FPA_Ring (a, b, 5.f, 0.7f, radar_ink);
+	}
+	for (y = -3; y <= 3; y++)
+		for (x = -3; x <= 3; x++)
+			memcpy (fpa_nearpic[256 + y][256 + x], radar_ink, 3);
+
+	FPA_Finer (&fpa_air.wide[RW_T][0][0], RADAR_X, RADAR_Y, 4, t);
+	FPA_Finer (&fpa_air.wide[RW_PRESS][0][0], RADAR_X, RADAR_Y, 4, p);
+	FPA_Finer (&fpa_air.wide[RW_RAIN][0][0], RADAR_X, RADAR_Y, 4, r);
+	for (y = RADAR_CUT; y < RADAR_FY - RADAR_CUT; y++)
+		for (x = 0; x < RADAR_FX; x++)
+		{
+			static const float	cold[3] = {62, 84, 104}, mild[3] = {66, 66, 60}, warm[3] = {122, 78, 52};
+			byte				*o = fpa_widepic[RADAR_FY - RADAR_CUT - 1 - y][x];
+			int					lv;
+			float				f;
+			i = y * RADAR_FX + x;
+			f = CLAMP (-1.f, (floor (t[i] / 4.f + 0.5f) * 4.f - (float) fpa_air.normal) / 18.f, 1.f);
+			for (k = 0; k < 3; k++)
+				o[k] = (byte) (mild[k] + ((f < 0 ? cold[k] : warm[k]) - mild[k]) * fabs (f));
+			if (r[i] > 0.15f)
+				memcpy (o, radar_rain[r[i] > 0.8f ? 2 : 1].c, 3);
+			lv = (int) floor (p[i] / 5.f);
+			if (x > 0 && (lv != (int) floor (p[i - 1] / 5.f) || lv != (int) floor (p[i - RADAR_FX] / 5.f)))
+				for (k = 0; k < 3; k++)
+					o[k] = (byte) (o[k] / 2 + radar_ink[k] * 7 / 16);
+			for (j = 0; j < 9; j++)
+				if (fpa_front[y + j / 3 - 1][CLAMP (0, x + j % 3 - 1, RADAR_FX - 1)])
+					memcpy (o, radar_fronts[fpa_front[y + j / 3 - 1][CLAMP (0, x + j % 3 - 1, RADAR_FX - 1)] - 1], 3);
+			// the square is the near map
+			j = (int) q_max (fabs (x - 64.5f * 4), fabs (y - 29.f * 4));
+			if (j == 20)
+				memcpy (o, radar_ink, 3);
+			o[3] = 255;
+		}
+	for (fpa_numhighs = 0, j = 5; j < RADAR_Y - 5; j++)
+		for (i = 3; i < RADAR_X - 3; i++)
+		{
+			double	e = fpa_air.wide[RW_PRESS][j][i];
+			char	c = e < 1006 ? 'L' : e > 1019 ? 'H' : 0;
+			for (y = -5; c && y <= 5; y++)
+				for (x = -5; c && x <= 5; x++)
+				{
+					double o = fpa_air.wide[RW_PRESS][j + y][(i + x + RADAR_X) % RADAR_X];
+					if (c == 'L' ? o < e : o > e)
+						c = 0;
+				}
+			if (c && fpa_numhighs < (int) countof (fpa_highs))
+			{
+				fpa_highs[fpa_numhighs].c = c;
+				fpa_highs[fpa_numhighs].x = (i + 0.5f) / RADAR_X;
+				fpa_highs[fpa_numhighs++].y = (RADAR_FY - RADAR_CUT - (j + 0.5f) * 4) / (RADAR_FY - 2 * RADAR_CUT);
+			}
+		}
+}
+
+// a heading and its sentence, broken into lines
+static void FPA_Say (const char *head, const char *text)
+{
+	char	line[52];
+	int		n = 0, len;
+
+	q_snprintf (line, sizeof (line), "%-8s", head);
+	n = 8;
+	while (*text)
+	{
+		len = (int) strcspn (text, " ");
+		if (n + len > 50 && n > 8)
+		{
+			if (fpa_numsaid < (int) countof (fpa_said))
+				q_strlcpy (fpa_said[fpa_numsaid++], line, sizeof (line));
+			q_strlcpy (line, "        ", sizeof (line));
+			n = 8;
+		}
+		q_snprintf (line + n, sizeof (line) - n, "%.*s ", len, text);
+		n += len + 1;
+		text += len;
+		while (*text == ' ')
+			text++;
+	}
+	if (fpa_numsaid < (int) countof (fpa_said))
+		q_strlcpy (fpa_said[fpa_numsaid++], line, sizeof (line));
+}
+
+static const char *FPA_Way (double x, double y)
+{
+	static const char *ways[] = {"north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"};
+	return ways[((int) floor (atan2 (x, y) / (M_PI / 4) + 0.5) + 8) % 8];
+}
+
+static void FPA_Meteorologist (void)
+{
+	static const char	*whys[] = {"a front lifting it", "the wind pushed up the mountains", "the warm lake",
+		"another storm's gust front", "breezes running together", "the sun alone"};
+	static const struct { int map; const char *name; } skies[] = {{RN_LOW, "a low gray sheet"}, {RN_AS, "a gray veil high up (altostratus)"},
+		{RN_AC, "altocumulus, a mackerel sky"}, {RN_CU, "cumulus"}, {RN_HIGH, "cirrus"}};
+	#define HERE(m)		fpa_air.near_[m][RADAR_N / 2][RADAR_N / 2]
+	#define MILES(m)	((m) / 1609.0)
+	char	s[400];
+	double	t = HERE (RN_T), dew = log (q_max (HERE (RN_Q), 0.05) / 3.8), li = HERE (RN_LI), cap = HERE (RN_CAP), here, best = 1e9, sp;
+	double	bestx = 0, besty = 0, *near_ = NULL;
+	int		i, x, y, cold = 0, live = 0, grow = 0, showers = 0, count[6] = {0}, why = 0;
+	qboolean	hits = false;
+
+	fpa_numsaid = 0;
+	dew = 237.3 * dew / (17.27 - dew);
+	q_snprintf (s, sizeof (s), "%.0f F (%.0f C), dew point %.0f F. Wind from the %s, %.0f mph. Small clouds would form at %.0f feet.",
+		t * 1.8 + 32, t, q_min (t, dew) * 1.8 + 32, FPA_Way (-HERE (RN_U), -HERE (RN_V)),
+		sqrt (HERE (RN_U) * HERE (RN_U) + HERE (RN_V) * HERE (RN_V)) * 2.237, floor (HERE (RN_BASE) * 3.281 / 100 + 0.5) * 100);
+	FPA_Say ("Air", s);
+
+	for (y = 0; y < RADAR_FY; y++)
+		for (x = 0; x < RADAR_FX; x++)
+			if (fpa_front[y][x])
+			{
+				double a = ((x + 0.5) / 4 - 64.5) * 25, b = ((y + 0.5) / 4 - 29) * 25, d = sqrt (a * a + b * b);
+				if (d < best)
+				{
+					best = d; bestx = a; besty = b;
+					cold = fpa_front[y][x] == 2;
+				}
+			}
+	if (best < 500)
+		q_snprintf (s, sizeof (s), "The nearest is a %s front, %.0f miles to the %s.", cold ? "cold" : "warm", MILES (best * 1000), FPA_Way (bestx, besty));
+	else
+		q_strlcpy (s, "None near. The map lies inside one body of air.", sizeof (s));
+	FPA_Say ("Front", s);
+
+	s[0] = 0;
+	for (i = 0; i < (int) countof (skies); i++)
+		if (HERE (skies[i].map) > 0.3)
+		{
+			if (s[0])
+				q_strlcat (s, ", ", sizeof (s));
+			q_strlcat (s, skies[i].name, sizeof (s));
+		}
+	if (!s[0])
+		q_strlcpy (s, "clear", sizeof (s));
+	s[0] = (char) toupper (s[0]);
+	q_strlcat (s, va (". %.0f%% of the sun hidden.", 100 * HERE (RN_COVER)), sizeof (s));
+	FPA_Say ("Sky", s);
+
+	q_snprintf (s, sizeof (s), "%s At 18,000 feet it would be %.0f F %s than the air round it.%s",
+		li < -2 ? "Unstable: air that starts to rise here keeps rising." : li < 1 ? "On the edge: rising air needs a push." : "Stable: rising air sinks back.",
+		fabs (li) * 1.8, li < 0 ? "warmer" : "colder",
+		li >= 1 ? "" : cap > 1 ? " A lid of warm air above holds it down." : cap > 0 ? " The lid of warm air above is weak." : " No lid of warm air holds it down.");
+	FPA_Say ("Rising", s);
+
+	for (i = 0; i < fpa_numstorms; i++)
+	{
+		double *c = fpa_storms[i];
+		live += c[7] && c[5] > 1;
+		grow += c[7] && c[2] < 0.3;
+		showers += !c[7] && c[5] > 1;
+		count[CLAMP (0, (int) c[8], 5)]++;
+	}
+	for (i = 1; i < 6; i++)
+		if (count[i] > count[why])
+			why = i;
+	if (fpa_numstorms)
+		q_snprintf (s, sizeof (s), "%d storm cells raining, %d growing, %d showers. Most were set off by %s.", live, grow, showers, whys[why]);
+	else
+		q_strlcpy (s, "None, and none forming.", sizeof (s));
+	FPA_Say ("Storms", s);
+
+	// the storm that will be here first, or pass closest
+	here = HERE (RN_SHEET) + HERE (RN_CELLS);
+	sp = q_max (sqrt (fpa_air.su * fpa_air.su + fpa_air.sv * fpa_air.sv), 0.01);
+	for (best = 1e9, i = 0; i < fpa_numstorms; i++)
+	{
+		double *c = fpa_storms[i], when = -(c[0] * fpa_air.su + c[1] * fpa_air.sv) / (sp * sp), miss = fabs (c[0] * fpa_air.sv - c[1] * fpa_air.su) / sp / 1000;
+		double order = miss <= 6 ? when / 180 : 1e6 + miss;
+		if (!c[7] || when <= 0 || order >= best)
+			continue;
+		best = order;
+		hits = miss <= 6;
+		near_ = c;
+	}
+	if (here > 0.3)
+		q_snprintf (s, sizeof (s), here >= 1 ? "Raining, %.2f inches an hour." : "Light rain.", here / 25.4);
+	else if (near_ && hits)
+		q_snprintf (s, sizeof (s), "Dry. The storm %.0f miles to the %s is headed this way, %.0f minutes off, %s", MILES (sqrt (near_[0] * near_[0] + near_[1] * near_[1])),
+			FPA_Way (near_[0], near_[1]), best, (1 - near_[2]) * 15 < best ? "but will die before it gets here." : "and should reach the town.");
+	else if (near_)
+	{
+		double when = -(near_[0] * fpa_air.su + near_[1] * fpa_air.sv) / (sp * sp);
+		q_snprintf (s, sizeof (s), "Dry. No storm is headed here; the closest will pass %.0f miles to the %s.", MILES ((best - 1e6) * 1000),
+			FPA_Way (near_[0] + fpa_air.su * when, near_[1] + fpa_air.sv * when));
+	}
+	else
+		q_strlcpy (s, "Dry, and nothing on the way.", sizeof (s));
+	FPA_Say ("Here", s);
+}
+
+// takes up what the server wrote last; false while there is nothing whole
+static qboolean FPA_ReadAir (void)
+{
+	struct stat	st;
+	FILE		*f;
+	qboolean	ok;
+
+	if (stat (fpa_radarfile, &st) || (st.st_mtime == fpa_radartime && fpa_neartex))
+		return fpa_neartex != NULL;
+	f = Sys_fopen (fpa_radarfile, "rb");
+	if (!f)
+		return fpa_neartex != NULL;
+	ok = fread (&fpa_air, sizeof (fpa_air), 1, f) == 1;
+	fpa_numstorms = ok ? (int) fread (fpa_storms, sizeof (fpa_storms[0]), countof (fpa_storms), f) : 0;
+	fclose (f);
+	if (!ok)
+		return false;
+	fpa_radartime = st.st_mtime;
+	FPA_Fronts ();
+	FPA_RadarPictures ();
+	FPA_Meteorologist ();
+	Draw_Flush ();
+	if (fpa_neartex)
+	{
+		TexMgr_FreeTexture (fpa_neartex);
+		TexMgr_FreeTexture (fpa_widetex);
+	}
+	fpa_neartex = TexMgr_LoadImage (NULL, "fpa:radar", 512, 512, SRC_RGBA, &fpa_nearpic[0][0][0], "", (src_offset_t) &fpa_nearpic[0][0][0],
+		TEXPREF_NEAREST | TEXPREF_PERSIST | TEXPREF_NOPICMIP | TEXPREF_UNCOMPRESSED);
+	fpa_widetex = TexMgr_LoadImage (NULL, "fpa:radarwide", RADAR_FX, RADAR_FY - 2 * RADAR_CUT, SRC_RGBA, &fpa_widepic[0][0][0], "", (src_offset_t) &fpa_widepic[0][0][0],
+		TEXPREF_NEAREST | TEXPREF_PERSIST | TEXPREF_NOPICMIP | TEXPREF_UNCOMPRESSED);
+	return true;
+}
+
+static void FPA_Radar_f (void)
+{
+	if (fpa_sock == INVALID_SOCKET)
+	{
+		Con_Printf ("FPA: the radar needs the Angband server: start the game with run-fpa.bat or run-gym.bat\n");
+		return;
+	}
+	fpa_radar = !fpa_radar;
+	fpa_radarasked = fpa_radarlooked = 0;
+}
+
+// asks for the air once; the server then writes it whenever it has moved on
+static void FPA_RadarFrame (void)
+{
+	if (!fpa_radar || fpa_radarasked)
+		return;
+	fpa_radarasked = realtime;
+	if (!fpa_radarfile[0])
+	{
+		char name[MAX_OSPATH];
+		q_snprintf (name, sizeof (name), "%s/radar-%d.bin", com_gamedir, FPA_Port ());
+#ifdef _WIN32
+		if (!_fullpath (fpa_radarfile, name, sizeof (fpa_radarfile)))
+#endif
+			q_strlcpy (fpa_radarfile, name, sizeof (fpa_radarfile));
+	}
+	FPA_Ask (va ("RADAR %s", fpa_radarfile));
+}
+
+static void FPA_DrawRadar (void)
+{
+	static const float back[3] = {0.03f, 0.025f, 0.02f};
+	float	dim = 8.f * q_max (1.f, floor (glheight / 540.f + 0.35f)), x = glwidth - dim * 53, y = dim * 1.75f, m = dim * 27, w = dim * 22, h = w * (RADAR_FY - 2 * RADAR_CUT) / RADAR_FX;
+	int		i;
+
+	if (!fpa_radar || !fpa_radarasked)
+		return;
+	GL_SetCanvas (CANVAS_DEFAULT);
+	if (fabs (realtime - fpa_radarlooked) > 0.5)
+	{
+		fpa_radarlooked = realtime;
+		if (!FPA_ReadAir ())
+			return;
+	}
+	if (!fpa_neartex)
+		return;
+	Draw_FillEx (x, dim, dim * 52, m + dim * (4.f + 1.25f * fpa_numsaid), back, 0.75f);
+	x += dim;
+	Draw_StringEx (x, y, dim, va ("Radar, %02d:%02d. Rain falling now", (int) fpa_air.hour % 24, (int) (fpa_air.hour * 60) % 60));
+	y += dim * 1.5f;
+	Draw_Image (x, y, m, m, fpa_neartex);
+	Draw_StringEx (x + m / 2 + dim * 0.5f, y + m / 2 - dim * 1.2f, dim, "Town");
+	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (30 * 1.609f / 256) - dim * 1.2f, dim, "30 mi");
+	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (60 * 1.609f / 256) - dim * 1.2f, dim, "60 mi");
+	Draw_StringEx (x + m * (0.5f - 32 / 256.f) - dim * 2, y + m * (0.5f + 26 / 256.f), dim, "Lake");
+	Draw_StringEx (x + m * (0.5f + 45 / 256.f) - dim * 4.5f, y + m * (0.5f - 48 / 256.f), dim, "Mountains");
+
+	Draw_Image (x + m + dim, y, w, h, fpa_widetex);
+	for (i = 0; i < fpa_numhighs; i++)
+		if (fpa_highs[i].y > 0.05f && fpa_highs[i].y < 0.95f)
+			Draw_StringEx (x + m + dim + w * fpa_highs[i].x - dim / 2, y + h * fpa_highs[i].y - dim / 2, dim, va ("%c", fpa_highs[i].c));
+	{	// what the marks mean
+		float	kx = x + m + dim, ky = y + h + dim, c[3];
+		int		k;
+		static const char *names[] = {"warm front", "cold front"};
+		for (i = 0; i < 2; i++, ky += dim * 1.5f)
+		{
+			for (k = 0; k < 3; k++)
+				c[k] = radar_fronts[i][k] / 255.f;
+			Draw_FillEx (kx, ky, dim, dim, c, 1.f);
+			Draw_StringEx (kx + dim * 2, ky, dim, names[i]);
+		}
+		for (i = 0; i < (int) countof (radar_rain); i++)
+		{
+			for (k = 0; k < 3; k++)
+				c[k] = radar_rain[i].c[k] / 255.f;
+			Draw_FillEx (kx + dim * i, ky, dim, dim, c, 1.f);
+		}
+		Draw_StringEx (kx + dim * 8, ky, dim, "light to heavy");
+		ky += dim * 1.5f;
+		Draw_StringEx (kx, ky, dim, "arrow: a storm, and");
+		Draw_StringEx (kx, ky + dim * 1.25f, dim, "where in 5 minutes");
+		Draw_StringEx (kx, ky + dim * 2.75f, dim, "ring: one growing");
+		Draw_StringEx (kx, ky + dim * 4.25f, dim, "dot and line: wind");
+		Draw_StringEx (kx, ky + dim * 5.75f, dim, "H, L: high, low air");
+		Draw_StringEx (kx, ky + dim * 7.f, dim, "pressure");
+	}
+	for (i = 0; i < fpa_numsaid; i++)
+		Draw_StringEx (x, y + m + dim * (1.f + 1.25f * i), dim, fpa_said[i]);
 }
 
 static qboolean FPA_Apply (const char *reply)
@@ -1430,7 +2184,7 @@ static qboolean FPA_Apply (const char *reply)
 				fpa_piecesdirty = true;
 			}
 		}
-		else if (!strncmp (line, "light ", 6) || !strncmp (line, "gone light ", 11))
+		else if (!strncmp (line, "smash ", 6) || !strncmp (line, "light ", 6) || !strncmp (line, "gone light ", 11))
 			FPA_LightLine (line);
 		else if (!strncmp (line, "monster ", 8) || !strncmp (line, "object ", 7) || !strncmp (line, "body ", 5)
 			|| !strncmp (line, "mood ", 5) || !strncmp (line, "gone ", 5) || !strncmp (line, "windup ", 7))
@@ -1762,8 +2516,48 @@ void FPA_DrawRing (void)
 	Draw_FillEx (-th / 2, -th / 2, th, th, dot, 1.f);	// the dot in the middle
 }
 
+// a map of our own (map farmhouse), which Angband knows nothing of: only its clock and
+// weather run, for the sky, the panel and the radar; fpa_turn set by hand moves the clock
+static void FPA_TestMapFrame (void)
+{
+	static float	turn;
+	int				n;
+
+	if (fabs (fpa_turn.value - turn) > 300.f && !fpa_holdsky.value)
+		FPA_Ask (va ("CLOCK %d", (int) fpa_turn.value));
+	fpa_tickacc += host_frametime;
+	n = (int) (fpa_tickacc * FPA_TICRATE);
+	if (n >= 4)
+	{
+		fpa_tickacc = 0;
+		FPA_Ask (va ("TIME %d", q_min (n, FPA_TICRATE)));
+	}
+	if (fpa_panel && fabs (realtime - fpa_panelasked) > 0.25)
+	{
+		fpa_panelasked = realtime;
+		FPA_Ask ("ALMANAC");
+	}
+	FPA_RadarFrame ();
+	turn = fpa_turn.value;
+}
+
+// the flames of a fire put out are not shown (world.qc fpa_flame)
+static void FPA_SyncFlames (void)
+{
+	int		i;
+	edict_t	*ent;
+	for (i = 1; i < qcvm->num_edicts; i++)
+	{
+		ent = EDICT_NUM (i);
+		if (!ent->free && !strcmp (PR_GetString (ent->v.classname), "fpa_flame"))
+			ent->v.modelindex = FPA_FireAt (ent->v.origin) > 0.3f ? SV_ModelIndex ("progs/flame.mdl") : 0;
+	}
+}
+
 void FPA_ServerFrame (void)
 {
+	if (sv.active && sv.state == ss_active && strcmp (sv.name, FPA_LEVEL_MAP))
+		FPA_SyncFlames ();
 	edict_t		*ent;
 	const char	*reply;
 	char		req[128];
@@ -1771,6 +2565,11 @@ void FPA_ServerFrame (void)
 
 	if (fpa_sock == INVALID_SOCKET)
 		return;
+	if (sv.active && sv.state == ss_active && strcmp (sv.name, FPA_LEVEL_MAP))
+	{
+		FPA_TestMapFrame ();
+		return;
+	}
 	if (fpa_dead)
 	{
 		// the tombstone's moment, then a new character in the town
@@ -1843,6 +2642,8 @@ void FPA_ServerFrame (void)
 		if (!FPA_Ask ("ALMANAC") || !FPA_Ready ())
 			return;
 	}
+
+	FPA_RadarFrame ();
 
 	FPA_PlayerSquare (ent, &x, &y);
 	fx = (int) floor (ent->v.origin[0]);
@@ -2056,7 +2857,11 @@ static void FPA_Use_f (void)
 	char	c, req[64];
 
 	if (!FPA_Ready ())
+	{
+		if (cl.worldmodel && !FPA_IsLevel (cl.worldmodel->name))
+			FPA_UseFire ();		// the hearth of a map of our own
 		return;
+	}
 	ent = svs.clients[0].edict;
 	FPA_PlayerSquare (ent, &px, &py);
 	c = fpa_level.terrain[py * fpa_level.w + px];
@@ -2134,6 +2939,7 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
 	Cmd_AddCommand ("fpa_rest", FPA_Rest_f);
 	Cmd_AddCommand ("fpa_panel", FPA_Panel_f);
+	Cmd_AddCommand ("fpa_radar", FPA_Radar_f);
 	Cmd_AddCommand ("fpa_set", FPA_Set_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_save", FPA_Save_f);

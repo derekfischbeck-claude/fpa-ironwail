@@ -318,6 +318,7 @@ typedef struct {
 	intptr_t		meshdesc;       // offset into extradata: numverts_vbo aliasmesh_t
 	int			numindexes;
 	intptr_t		indexes;        // offset into extradata: numindexes unsigned shorts
+	vec3_t			blow;			// fpa: how far a weapon in view would go in the time to its strike (Mod_SwingBlow)
 	intptr_t		vertexes;       // offset into extradata: numposes*vertsperframe trivertx_t
 
 	intptr_t	vbovertofs;

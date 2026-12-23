@@ -376,6 +376,34 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 
 /*
 ===============
+R_FPAParticles
+
+fpa: sparks (pt_spark: cooling along the palette's fire), chips of wood (pt_chip)
+or smoke (pt_smoke), leaving org at vel give or take spread, units a second
+===============
+*/
+void R_FPAParticles (const vec3_t org, const vec3_t vel, float spread, int count, int kind)
+{
+	int			i;
+	particle_t	*p;
+	#define RAND1	(rand () / (float) RAND_MAX)
+
+	while (count-- > 0 && (p = R_AllocParticle ()) != NULL)
+	{
+		p->type = kind;
+		p->die = cl.time + (kind == pt_spark ? 0.3f + 0.8f * RAND1 * RAND1 : kind == pt_chip ? 0.8f + 0.5f * RAND1 : 1.2f + 1.4f * RAND1);
+		p->ramp = p->die - cl.time;		// its whole life
+		p->color = kind == pt_spark ? 234 : kind == pt_chip ? 51 + (rand () & 5) : 20;
+		for (i = 0; i < 3; i++)
+		{
+			p->org[i] = org[i] + (RAND1 - 0.5f) * (kind == pt_smoke ? 5.f : 2.5f);
+			p->vel[i] = vel[i] + (RAND1 + RAND1 - 1.f) * spread;
+		}
+	}
+}
+
+/*
+===============
 R_LavaSplash
 ===============
 */
@@ -633,6 +661,17 @@ void CL_RunParticles (void)
 			p->vel[2] -= grav;
 			break;
 
+		case pt_spark:		// fpa: real gravity, 28 units a metre
+			p->color = 225 + (int) CLAMP (0.f, 10.f * (p->die - cl.time) / p->ramp, 9.f);
+		case pt_chip:
+			p->vel[2] -= 275.f * frametime;
+			break;
+
+		case pt_smoke:		// slowed by the air
+			for (i = 0; i < 3; i++)
+				p->vel[i] -= (p->vel[i] - (i == 2 ? 22.f : 0.f)) * q_min (1.f, 2.5f * frametime);
+			break;
+
 		case pt_grav:
 		case pt_slowgrav:
 			p->vel[2] -= grav;
@@ -733,6 +772,8 @@ static void R_DrawParticles_Real (qboolean alpha, qboolean showtris)
 		v->color[2] = c[2];
 		//alpha = CLAMP(0, p->die + 0.5 - cl.time, 1);
 		v->color[3] = c[3]; //(int)(alpha * 255);
+		if (p->type == pt_smoke)	// fpa: the life left in it
+			v->color[3] = (GLubyte) CLAMP (0.0, 254.0 * (p->die - cl.time) / p->ramp, 254.0);
 		//johnfitz
 	}
 

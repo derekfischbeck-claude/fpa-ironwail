@@ -956,6 +956,21 @@ void Draw_TileClear (int x, int y, int w, int h)
 	GL_PopCanvasColor ();
 }
 
+// fpa: a whole texture (the radar)
+void Draw_Image (float x, float y, float w, float h, gltexture_t *tex)
+{
+	guivertex_t	*verts;
+
+	Draw_SetTexture (tex);
+	GL_PushCanvasColor (1.f, 1.f, 1.f, 1.f);
+	verts = Draw_AllocQuad ();
+	Draw_SetVertex (verts++, x,   y,   0.f, 0.f);
+	Draw_SetVertex (verts++, x+w, y,   1.f, 0.f);
+	Draw_SetVertex (verts++, x+w, y+h, 1.f, 1.f);
+	Draw_SetVertex (verts++, x,   y+h, 0.f, 1.f);
+	GL_PopCanvasColor ();
+}
+
 /*
 =============
 Draw_FillEx

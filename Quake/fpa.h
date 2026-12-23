@@ -40,9 +40,12 @@ qboolean	FPA_IsLevel (const char *modelname);	// a map built from Angband's leve
 void		FPA_DrawPanel (void);		// gl_screen.c: the testing panel, over all
 qboolean	FPA_PanelKey (int key);		// keys.c: a key pressed while it is open; true if it took it
 void		FPA_DrawRing (void);		// gl_screen.c, with the crosshair: the energy ring
+void		FPA_UseFire (void);	// E at a fixed light (the farmhouse's hearth): puts it out or lights it
+float		FPA_FireAt (const vec3_t at);	// how high the fixed light there burns, 0-1; 1 if there is none
 float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon in view, -1 at rest
 qboolean	FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend);	// a monster model's pose
 int			FPA_Lights (float (*out)[8], int max, qboolean steady);	// gl_rlight.c: the lights standing in the level, nearest first, as gpulight_t: place, radius, color, falloff
+int			FPA_PieceLights (float (*out)[8], int max);	// and of smashed torches still burning
 int			FPA_LightTable (float (*pos)[4], float (*color)[4], int max);	// gl_rlight.c: every light standing in the level by its number: place and reach (0: none), color now
 qboolean	FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell, qboolean all);	// gl_rlight.c: what the props' leaves and branches keep off, by the column
 int			FPA_SnowPosts (const vec3_t eye, float range, float *out, int max);	// gl_rlight.c: the props' posts within range, x y radius height each
