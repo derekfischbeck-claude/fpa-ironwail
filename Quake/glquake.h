@@ -635,7 +635,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_keepbounce;
 	GLuint		fpa_weather;
 	GLuint		fpa_snow;
-	GLuint		fpa_grass, fpa_grasslight;
+	GLuint		fpa_grass, fpa_grasslight, fpa_flowers;
 	GLuint		fpa_stormbake[4];
 	GLuint		fpa_sky;
 	GLuint		fpa_skysun;

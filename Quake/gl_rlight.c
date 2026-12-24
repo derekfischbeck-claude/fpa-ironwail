@@ -1569,6 +1569,12 @@ static fpaground_t	fpa_ground;
 static byte			*fpa_groundover, *fpa_groundlook;	// FPA_G_*; two quarters' looks
 static float		*fpa_groundtop, *fpa_groundunder;
 static qboolean		fpa_groundstale = true;
+// the wildflowers: two quarters' looks (fpa_ground.c FPA_FlowerLook), and the squares with any now
+typedef struct { float at[2]; unsigned what; float tall; } fpaflowered_t;
+static byte			*fpa_flowerlook;
+static fpaflowered_t	*fpa_flowered;
+static int			fpa_numflowered;
+cvar_t	fpa_garden = {"fpa_garden", "0", CVAR_NONE};	// testing: every wildflower in full flower north of you, in rows of nine by their numbers
 
 void FPA_GroundLine (const char *line)
 {
@@ -1599,12 +1605,61 @@ void FPA_GroundLine (const char *line)
 	}
 }
 
+// Where trees keep off the light, for the flowers and grass under them: fpa_wood entities, "radius"
+// units round their origin, "needles" 1 for conifers. For test maps, until trees are planted. And
+// whether the map lies in the dry country: "_fpa_land" "dry"
+static byte *FPA_GroundWood (int *dry)
+{
+	const char	*data = cl.worldmodel->entities;
+	char		key[128], cls[64];
+	byte		*wood = NULL;
+	vec3_t		org;
+	float		radius, needles;
+	int			x, y;
+
+	*dry = 0;
+	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
+	{
+		cls[0] = 0;
+		org[0] = org[1] = radius = needles = 0.f;
+		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
+		{
+			q_strlcpy (key, com_token, sizeof (key));
+			if ((data = COM_Parse (data)) == NULL)
+				break;
+			if (!strcmp (key, "classname"))
+				q_strlcpy (cls, com_token, sizeof (cls));
+			else if (!strcmp (key, "origin"))
+				sscanf (com_token, "%f %f", &org[0], &org[1]);
+			else if (!strcmp (key, "radius"))
+				radius = atof (com_token);
+			else if (!strcmp (key, "needles"))
+				needles = atof (com_token);
+			else if (!strcmp (key, "_fpa_land"))
+				*dry = !strcmp (com_token, "dry");
+		}
+		if (strcmp (cls, "fpa_wood"))
+			continue;
+		if (!wood)
+			wood = (byte *) calloc (fpa_gridsize[0], fpa_gridsize[1]);
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0]; x++)
+			{
+				float	dx = fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL - org[0], dy = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL - org[1];
+				float	leaf = CLAMP (0.f, (radius - sqrt (dx * dx + dy * dy)) / 60.f, 1.f) * 0.85f;
+				if (leaf > 0.f)
+					wood[y * fpa_gridsize[0] + x] = (byte) (leaf * 127.f) + (needles ? 128 : 0);
+			}
+	}
+	return wood;
+}
+
 // each frame
 static void FPA_GroundFrame (void)
 {
 	static int	shown, wide, high, blended;
 	static float	winter[2][2];	// dead, fallen, at the two quarters' ends
-	static byte	*mix;
+	static byte	*mix, *wood;
 	double		now = fpa_turnnow / (fpa_dayturns / 4.0);
 	int			q, i, n = fpa_gridsize[0] * fpa_gridsize[1], s, first;
 
@@ -1632,9 +1687,15 @@ static void FPA_GroundFrame (void)
 		double		t = Sys_DoubleTime ();
 		wide = fpa_gridsize[0];
 		high = fpa_gridsize[1];
+		free (wood);
+		at.wood = wood = FPA_GroundWood (&at.dry);
 		FPA_GroundStart (&fpa_ground, &at, fpa_groundseed ^ name, fpa_yearlong, first);
 		free (fpa_groundlook);
 		free (mix);
+		free (fpa_flowerlook);
+		free (fpa_flowered);
+		fpa_flowerlook = (byte *) malloc (n * 8);
+		fpa_flowered = (fpaflowered_t *) malloc (n * sizeof (*fpa_flowered));
 		fpa_groundlook = (byte *) malloc (n * 8);
 		mix = (byte *) malloc (n * 4);
 		for (i = 0; i < fpa_numquarters && fpa_quarters[i].q < q; i++)
@@ -1649,6 +1710,7 @@ static void FPA_GroundFrame (void)
 		if (fpa_ground.q == shown)
 		{
 			FPA_GroundLook (&fpa_ground, fpa_groundlook);
+			FPA_FlowerLook (&fpa_ground, fpa_flowerlook);
 			winter[0][0] = fpa_ground.dead;
 			winter[0][1] = fpa_ground.fallen;
 		}
@@ -1657,23 +1719,63 @@ static void FPA_GroundFrame (void)
 				FPA_GroundStep (&fpa_ground, &fpa_quarters[i]);
 		fpa_ground.q = shown + 1;
 		FPA_GroundLook (&fpa_ground, fpa_groundlook + n * 4);
+		FPA_FlowerLook (&fpa_ground, fpa_flowerlook + n * 4);
 		winter[1][0] = fpa_ground.dead;
 		winter[1][1] = fpa_ground.fallen;
 		blended = -1;
 	}
+	if (fpa_garden.value)
+		blended = -1;
 	s = (int) (CLAMP (0.0, now - q, 1.0) * FPA_GROUND_STEPS);
 	if (s == blended)
 		return;
 	blended = s;
 	fpa_grassdead = winter[0][0] + (winter[1][0] - winter[0][0]) * s / FPA_GROUND_STEPS;
 	fpa_grassfallen = winter[0][1] + (winter[1][1] - winter[0][1]) * s / FPA_GROUND_STEPS;
-	for (i = 0; i < n; i++)
+	for (i = fpa_numflowered = 0; i < n; i++)
 	{
 		byte	*a = fpa_groundlook + i * 4, *b = a + n * 4, *t = mix + i * 4;
 		t[0] = a[0] + (b[0] - a[0]) * s / FPA_GROUND_STEPS;
 		t[1] = a[1] + (b[1] - a[1]) * s / FPA_GROUND_STEPS;
 		t[2] = (i * 0x9E3779B1u >> 26) < (unsigned) s ? b[2] : a[2];		// its kind and flowers one square at a time
 		t[3] = a[3] + (b[3] - a[3]) * s / FPA_GROUND_STEPS;
+		a = fpa_flowerlook + i * 4;
+		b = a + n * 4;
+		if (a[0] | b[0])
+		{
+			fpaflowered_t	*f = &fpa_flowered[fpa_numflowered];
+			byte	c[4];
+			int		k;
+			memcpy (c, (i * 0x9E3779B1u >> 26) < (unsigned) s ? b : a, 4);
+			if (a[0] == b[0])
+				for (k = 1; k < 4; k++)
+					c[k] = a[k] + (b[k] - a[k]) * s / FPA_GROUND_STEPS;
+			if (!c[0] || !c[2])
+				continue;
+			f->at[0] = fpa_gridorigin[0] + (i % wide + 0.5f) * FPA_GRID_CELL;
+			f->at[1] = fpa_gridorigin[1] + (i / wide + 0.5f) * FPA_GRID_CELL;
+			f->what = c[0] | c[1] << 8 | c[2] << 16 | (unsigned) c[3] << 24;
+			f->tall = t[1] / 255.f;
+			fpa_numflowered++;
+		}
+	}
+	if (fpa_garden.value)
+	{
+		static float	at[2];
+		if (fpa_garden.value > 1.f)		// 2: laid out anew where you stand
+		{
+			at[0] = r_refdef.vieworg[0];
+			at[1] = r_refdef.vieworg[1];
+			Cvar_SetValueQuick (&fpa_garden, 1.f);
+		}
+		for (i = fpa_numflowered = 0; i < (FPA_FLOWERS - 1) * 9; i++)
+		{
+			fpaflowered_t	*f = &fpa_flowered[fpa_numflowered++];
+			f->at[0] = at[0] + (i / 9 % 9 - 4) * 44.f + (i % 3 - 1) * FPA_GRID_CELL;
+			f->at[1] = at[1] + 60.f + i / 81 * 50.f + (i % 9 / 3 - 1) * FPA_GRID_CELL;
+			f->what = (i / 9 + 1) | 0xffffff00u;
+			f->tall = 0.f;
+		}
 	}
 	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, fpa_grasstexture);
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
@@ -4161,6 +4263,145 @@ static void FPA_LightGrass (void)
 	fpa_grassdark = false;
 }
 
+#define FPA_FLOWER_PLANTS	4		// a square, at most (as in the shader)
+#define FPA_FLOWER_PIECES	14		// a plant
+#define FPA_FLOWER_HEADS	6		// of them, drawn far off: the heads come first
+#define FPA_FLOWER_NEAR		420.f	// units
+#define FPA_FLOWER_REACH	2400.f
+
+// The wildflowers' pictures and what each kind is put together from (game/tools/make_flowers.py)
+static GLuint	fpa_flowersheet, fpa_flowerkinds;
+static float	fpa_flowertable[FPA_FLOWERS][2 + FPA_FLOWER_PIECES * 2][4];
+static int		fpa_flowerpieces[2][FPA_FLOWERS];	// near, far
+
+// how many plants stand in a square (as in the shader)
+static int FPA_FlowerPlants (unsigned what)
+{
+	return CLAMP (0, (int) ceil (fpa_flowertable[what & 63][0][1] * (0.35f + 0.65f * (what >> 24) / 255.f)), FPA_FLOWER_PLANTS);
+}
+
+static qboolean FPA_LoadFlowers (void)
+{
+	static qboolean	tried;
+	float			*kinds = &fpa_flowertable[0][0][0];
+	int				w, h, i, k, used, mark = Hunk_LowMark ();
+	enum srcformat	fmt;
+	byte			*pic;
+	char			*text, *s;
+
+	if (tried)
+		return fpa_flowersheet != 0;
+	tried = true;
+	pic = Image_LoadImage ("gfx/flowers", &w, &h, &fmt);
+	text = (char *) COM_LoadMallocFile ("gfx/flowers.txt", NULL);
+	if (pic && text)
+	{
+		for (i = 0, s = text; i < (int) (sizeof (fpa_flowertable) / 4) && sscanf (s, "%f%n", &kinds[i], &used) == 1; i++)
+			s += used;
+		if (i < (int) (sizeof (fpa_flowertable) / 4))
+			Con_Warning ("gfx/flowers.txt: %d numbers, %d expected\n", i, (int) (sizeof (fpa_flowertable) / 4));
+		else
+		{
+			for (i = 0; i < FPA_FLOWERS; i++)
+				for (k = 0; k < FPA_FLOWER_PIECES && fpa_flowertable[i][2 + k * 2][0]; k++)
+				{
+					fpa_flowerpieces[0][i] = k + 1;
+					fpa_flowerpieces[1][i] = q_min (k + 1, FPA_FLOWER_HEADS);
+				}
+			fpa_flowerkinds = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_STATIC_DRAW, "fpa flower kinds", sizeof (fpa_flowertable), kinds);
+			glGenTextures (1, &fpa_flowersheet);
+			GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, fpa_flowersheet);
+			GL_ObjectLabelFunc (GL_TEXTURE, fpa_flowersheet, -1, "fpa flowers");
+			glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 4);
+			GL_GenerateMipmapFunc (GL_TEXTURE_2D);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+		}
+	}
+	free (text);
+	Hunk_FreeToLowMark (mark);
+	return fpa_flowersheet != 0;
+}
+
+// after the grass, whose light, snow, tread and gusts they share. Sorted by kind, near and far, and
+// one for each plant that is there, so the graphics card works on no empty places
+static void FPA_DrawFlowers (const float *blown, float blows, float px)
+{
+	static fpaflowered_t	*sent;
+	static byte		*sort;
+	static int		room;
+	static GLuint	indexes;
+	int				i, b, n = 0, first[2 * FPA_FLOWERS + 1], at[2 * FPA_FLOWERS];
+	GLuint			buf;
+	GLbyte			*ofs;
+
+	if (!fpa_numflowered || !FPA_LoadFlowers ())
+		return;
+	if (room < fpa_numflowered)
+	{
+		room = fpa_numflowered;
+		sent = (fpaflowered_t *) realloc (sent, room * FPA_FLOWER_PLANTS * sizeof (*sent));
+		sort = (byte *) realloc (sort, room);
+	}
+	if (!indexes)
+	{
+		unsigned short	ix[FPA_FLOWER_PIECES * 6];
+		for (i = 0; i < (int) countof (ix); i++)
+			ix[i] = (unsigned short) (i / 6 * 4 + "\0\1\2\2\1\3"[i % 6]);
+		indexes = GL_CreateBuffer (GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW, "fpa flowers", sizeof (ix), ix);
+	}
+	memset (at, 0, sizeof (at));
+	for (i = 0; i < fpa_numflowered; i++)
+	{	// far ones only in flower
+		const fpaflowered_t	*f = &fpa_flowered[i];
+		float	dx = f->at[0] - r_refdef.vieworg[0], dy = f->at[1] - r_refdef.vieworg[1], d = dx * dx + dy * dy;
+		int		far_ = d > FPA_FLOWER_NEAR * FPA_FLOWER_NEAR, kind = f->what & 63;
+		vec3_t	lo, hi;
+		sort[i] = 255;
+		if (d > FPA_FLOWER_REACH * FPA_FLOWER_REACH || (far_ && !(f->what >> 8 & 255)))
+			continue;
+		lo[0] = f->at[0] - 24.f; lo[1] = f->at[1] - 24.f; lo[2] = fpa_treadground - 8.f;
+		hi[0] = f->at[0] + 24.f; hi[1] = f->at[1] + 24.f; hi[2] = fpa_treadground + 64.f;
+		if (R_CullBox (lo, hi))
+			continue;
+		sort[i] = (byte) (kind + far_ * FPA_FLOWERS);
+		at[sort[i]] += FPA_FlowerPlants (f->what);
+	}
+	for (i = 0; i < 2 * FPA_FLOWERS; i++)
+	{
+		first[i] = n;
+		n += at[i];
+		at[i] = first[i];
+	}
+	first[i] = n;
+	if (!n)
+		return;
+	for (i = 0; i < fpa_numflowered; i++)
+		if (sort[i] != 255)
+			for (b = FPA_FlowerPlants (fpa_flowered[i].what) - 1; b >= 0; b--)
+			{
+				fpaflowered_t	*f = &sent[at[sort[i]]++];
+				*f = fpa_flowered[i];
+				f->what |= b << 6;
+			}
+	GL_BeginGroup ("fpa flowers");
+	GL_UseProgram (glprogs.fpa_flowers);
+	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, fpa_flowersheet);
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, sent, n * sizeof (*sent), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*sent));
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 3, fpa_flowerkinds, 0, sizeof (fpa_flowertable));
+	GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, indexes);
+	GL_Uniform4fFunc (1, px, FPA_FLOWER_REACH, 0.f, 0.f);
+	for (i = 0; i < 2 * FPA_FLOWERS; i++)
+		if (first[i + 1] > first[i])
+		{
+			GL_Uniform4fFunc (0, blown[0], blown[1], blows, (float) first[i]);
+			GL_DrawElementsInstancedFunc (GL_TRIANGLES, fpa_flowerpieces[i / FPA_FLOWERS][i % FPA_FLOWERS] * 6, GL_UNSIGNED_SHORT, NULL, first[i + 1] - first[i]);
+		}
+	GL_EndGroup ();
+}
+
 void FPA_DrawGrass (void)
 {
 	static GLuint	indexes[2];
@@ -4238,7 +4479,7 @@ void FPA_DrawGrass (void)
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*sent));
 	GL_Uniform4fFunc (1, FPA_GRASS_BLADES, FPA_GRASS_PATCH, FPA_GRASS_FULL, FPA_GRASS_REACH);
 	GL_Uniform4fFunc (2, px, fpa_grassdead, fpa_grassfallen, 0.f);
-	for (first = 0; first < n; first = i)
+	for (first = fpa_garden.value ? n : 0; first < n; first = i)
 	{	// as many together as have as many blades
 		int		far_ = sq[first].dist > FPA_GRASS_COARSE, blades;
 		float	full = q_min (1.f, pow (FPA_GRASS_FULL / q_max (sq[first].dist, 1.f), 1.5f));
@@ -4251,6 +4492,7 @@ void FPA_DrawGrass (void)
 		GL_DrawElementsInstancedFunc (GL_TRIANGLES, blades * (far_ ? 3 : 15), GL_UNSIGNED_SHORT, NULL, i - first);
 	}
 	GL_EndGroup ();
+	FPA_DrawFlowers (blown, q_min (speed / 260.f, 1.f), px);
 }
 
 /*
@@ -4991,6 +5233,7 @@ void FPA_SkyInit (void)
 {
 	Cvar_RegisterVariable (&fpa_sky);
 	Cvar_RegisterVariable (&fpa_standgrass);
+	Cvar_RegisterVariable (&fpa_garden);
 	Cvar_RegisterVariable (&fpa_turn);
 	Cvar_RegisterVariable (&fpa_timespeed);
 	Cmd_AddCommand ("fpa_now", FPA_Now_f);
