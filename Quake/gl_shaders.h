@@ -2631,7 +2631,7 @@ ALIAS_INSTANCE_BUFFER
 "	out_color = clamp(inst.LightColor * vec4(vec3(mix(dot1, dot2, inst.Blend)), 1.0), 0.0, 1.0);\n"
 "	uint overbright = floatBitsToUint(Fog.w) >> 31;\n"
 "	out_color.rgb = ldexp(out_color.rgb, ivec3(overbright));\n"
-"	out_nrm = mat3(worldmatrix) * mix(pose1.nor, pose2.nor, inst.Blend);\n"
+"	out_nrm = mix(pose1.nor, pose2.nor, inst.Blend) * orientation;	// turned only: the model's box scale would bend them\n"
 "	out_light = inst.LightColor.rgb;\n"
 "}\n";
 

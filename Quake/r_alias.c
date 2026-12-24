@@ -273,7 +273,8 @@ void R_SetupAliasLighting (entity_t	*e)
 	// alias_fragment_shader); only the lightmap under the model comes from here
 	if (r_framedata.fpagridsize[3])
 	{
-		VectorScale (lightcolor, 1.0f / 200.0f, lightcolor);
+		// a map without a lightmap adds none (R_LightPoint answers full light)
+		VectorScale (lightcolor, cl.worldmodel->lightdata ? 1.0f / 200.0f : 0.0f, lightcolor);
 		return;
 	}
 
