@@ -30,31 +30,45 @@ const fpa_race_t *FPA_RaceByIndex(int ridx)
 }
 
 /* lookup_monster prefers exact matches, then the first substring. */
-const fpa_race_t *FPA_LookupMonster(const char *name)
+static const fpa_race_t *lookup_monster(const fpa_race_t *list, int count, const char *name)
 {
 	const fpa_race_t *closest = NULL;
 	int i;
 	if (!name || !*name)
 		return NULL;
-	for (i = 0; i < race_count; ++i) {
+	for (i = 0; i < count; ++i) {
 		const char *start;
-		for (start = races[i].name; *start; ++start) {
+		for (start = list[i].name; *start; ++start) {
 			const char *p = start, *q = name;
 			while (*q && toupper((unsigned char)*p) == toupper((unsigned char)*q)) {
 				++p;
 				++q;
 			}
 			if (!*q) {
-				if (!*p && start == races[i].name)
-					return &races[i];
+				if (!*p && start == list[i].name)
+					return &list[i];
 				if (!closest)
-					closest = &races[i];
+					closest = &list[i];
 			}
 			if (closest)
 				break;
 		}
 	}
 	return closest;
+}
+
+const fpa_race_t *FPA_LookupMonster(const char *name)
+{
+	return lookup_monster(races, race_count, name);
+}
+
+static const fpa_base_t *lookup_base(const char *name)
+{
+	const fpa_base_t *b;
+	for (b = bases; b; b = b->next)
+		if (!strcmp(b->name, name))
+			return b;
+	return NULL;
 }
 
 const fpa_base_t *FPA_MonsterBases(void)
@@ -414,13 +428,85 @@ static int parse_drop(fpa_race_t *r, char *text, int specific)
 	return 1;
 }
 
+/* Keep the target text in the input buffer until the race array stops moving.
+ * Both directives prepend entries, but Angband traverses the lists separately. */
+typedef struct {
+	fpa_friend_t entry;
+	const char *name;
+	int line;
+} pending_friend_t;
+
+static int parse_friend(fpa_race_t *r, char *value, int by_base, int line)
+{
+	const fpa_friend_t **head = by_base ? &r->friends_base : &r->friends;
+	fpa_group_role_t role = FPA_GROUP_MEMBER;
+	fpa_blow_t number = {0};
+	pending_friend_t *f;
+	unsigned long chance;
+	char *dice, *name, *role_name;
+
+	errno = 0;
+	chance = strtoul(value, &dice, 0);
+	if (errno || !isdigit((unsigned char)*value) || chance > UINT_MAX || *dice != ':')
+		return 0;
+	name = strchr(++dice, ':');
+	if (!name)
+		return 0;
+	*name++ = 0;
+	if (!parse_damage(dice, &number))
+		return 0;
+	role_name = strchr(name, ':');
+	if (role_name) {
+		*role_name++ = 0;
+		if (!strcmp(role_name, "servant"))
+			role = FPA_GROUP_SERVANT;
+		else if (!strcmp(role_name, "bodyguard"))
+			role = FPA_GROUP_BODYGUARD;
+		else
+			return 0;
+	}
+	if (!*name)
+		return 0;
+	f = calloc(1, sizeof(*f));
+	if (!f)
+		return 0;
+	f->entry.next = *head;
+	f->entry.role = role;
+	f->entry.percent_chance = (unsigned int)chance;
+	f->entry.dice = number.dice;
+	f->entry.sides = number.sides;
+	*head = &f->entry;
+	if (by_base) {
+		f->entry.base = lookup_base(name);
+		return f->entry.base != NULL;
+	}
+	f->name = name;
+	f->line = line;
+	return 1;
+}
+
+static int resolve_friends(fpa_race_t *list, int count)
+{
+	int i;
+	for (i = 0; i < count; ++i) {
+		const fpa_friend_t *entry;
+		for (entry = list[i].friends; entry; entry = entry->next) {
+			pending_friend_t *f = (pending_friend_t *)entry;
+			f->entry.race = same_name(f->name, "same") ? &list[i] :
+				lookup_monster(list, count, f->name);
+			if (!f->entry.race)
+				return f->line;
+			f->name = NULL;
+		}
+	}
+	return 0;
+}
+
 static int parse_stat(fpa_race_t *r, const char *key, char *value)
 {
 	int n;
 	if (!strcmp(key, "base")) {
-		const fpa_base_t *b;
-		for (b = bases; b && strcmp(b->name, value); b = b->next)
-			;
+		const fpa_base_t *b = lookup_base(value);
 		if (!b)
 			return 0;
 		r->base = b;
@@ -482,8 +568,17 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including friends, remain server-owned. */
+	/* Other directives, including mimics, remain server-owned. */
 	return 1;
+}
+
+static void free_friends(const fpa_friend_t *f)
+{
+	while (f) {
+		const fpa_friend_t *next = f->next;
+		free((void *)f);
+		f = next;
+	}
 }
 
 static void free_races(fpa_race_t *list, int count)
@@ -495,6 +590,8 @@ static void free_races(fpa_race_t *list, int count)
 			free((void *)d);
 			d = next;
 		}
+		free_friends(list[count].friends);
+		free_friends(list[count].friends_base);
 		free((void *)list[count].blows);
 		free((void *)list[count].name);
 	}
@@ -535,12 +632,20 @@ int FPA_RacesInit(char *text)
 			if (!race.name)
 				goto fail;
 			list[count++] = race;
-		} else if (!count || !parse_stat(&list[count - 1], key, value)) {
+		} else if (!count) {
+			goto fail;
+		} else if (!strcmp(key, "friends") || !strcmp(key, "friends-base")) {
+			if (!parse_friend(&list[count - 1], value, !strcmp(key, "friends-base"), line))
+				goto fail;
+		} else if (!parse_stat(&list[count - 1], key, value)) {
 			goto fail;
 		}
 	}
 	if (!count)
 		return 1;
+	line = resolve_friends(list, count);
+	if (line)
+		goto fail;
 	races = list;
 	race_count = count;
 	return 0;

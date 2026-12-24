@@ -53,7 +53,15 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int blows = 0, drops = 0;
+	int blows = 0, drops = 0, friends = 0, bases = 0;
+	char unknown_friend[] = "name:first\nfriends:50:2d4:unknown\nname:second";
+	char unknown_base[] = "name:first\nfriends-base:5:1d2:missing";
+	char bad_role[] = "name:first\nfriends:20:1d3:same:leader";
+	char bad_base_role[] = "name:first\nfriends-base:5:1d2:person:member";
+	char bad_group[] = "name:first\nfriends:50:2d:same";
+	char bad_percent[] = "name:first\nfriends:-1:1d2:same";
+	char group[] = "name:first\nfriends:55:3+2d4M1:Cat:bodyguard\nfriends-base:7:d3:person:servant\n"
+		"friends:100:1d2:sAmE\nname:wild cat\nfriends:30:1d1:FIR\nname:cat";
 	char bad_object[] = "name:one\ntype:food\nname:two\ntype:missing";
 	char bad_type[] = "name:test\ndrop-base:no category:5:1:2";
 	char bad_kind[] = "name:test\ndrop:food:Phase Door:5:1:2";
@@ -87,6 +95,12 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(unknown_friend) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(unknown_base) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_role) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_base_role) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_group) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_percent) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_DropKindsInit(bad_object) == 4);
 	CHECK(!load("object.txt", FPA_DropKindsInit));
 	CHECK(FPA_RacesInit(bad_type) == 2 && !FPA_RaceByIndex(0));
@@ -131,6 +145,21 @@ int main(int argc, char **argv)
 				d->kidx, d->percent_chance, d->min, d->max);
 			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
 			++drops;
+		}
+		CHECK(getc(ref) == '\n');
+		for (const fpa_friend_t *f = r->friends; f; f = f->next) {
+			CHECK(f->race && !f->base && FPA_RaceByIndex(f->race->ridx) == f->race);
+			snprintf(actual, sizeof(actual), "race:%d:%d:%u:%d:%d\n", f->race->ridx,
+				f->role, f->percent_chance, f->dice, f->sides);
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++friends;
+		}
+		for (const fpa_friend_t *f = r->friends_base; f; f = f->next) {
+			CHECK(f->base && !f->race);
+			snprintf(actual, sizeof(actual), "base:%s:%d:%u:%d:%d\n", f->base->name,
+				f->role, f->percent_chance, f->dice, f->sides);
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++bases;
 		}
 		CHECK(getc(ref) == '\n');
 	}
@@ -221,6 +250,20 @@ int main(int argc, char **argv)
 	CHECK(!FPA_RaceByIndex(3)->freq_innate && FPA_RaceByIndex(3)->freq_spell == 4);
 	FPA_RacesShutdown();
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(group));
+	{
+		const fpa_race_t *r = FPA_RaceByIndex(0);
+		const fpa_friend_t *f = r->friends;
+		CHECK(f && f->race == r && f->role == FPA_GROUP_MEMBER);
+		f = f->next;
+		CHECK(f && !f->next && f->race == FPA_RaceByIndex(2) && f->role == FPA_GROUP_BODYGUARD);
+		CHECK(f->percent_chance == 55 && f->dice == 2 && f->sides == 4);
+		f = r->friends_base;
+		CHECK(f && !f->next && f->role == FPA_GROUP_SERVANT && f->dice == 1 && f->sides == 3);
+		CHECK(FPA_RaceByIndex(1)->friends->race == r);
+	}
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(order));
 	CHECK(FPA_RaceByIndex(0)->flags[FPA_RF_ORC] && FPA_RaceByIndex(0)->flags[FPA_RF_SMART]);
 	CHECK(!FPA_RaceByIndex(0)->flags[FPA_RF_EVIL] && FPA_RaceByIndex(0)->base->flags[FPA_RF_EVIL]);
@@ -228,6 +271,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
+	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);
 	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
 	return 0;

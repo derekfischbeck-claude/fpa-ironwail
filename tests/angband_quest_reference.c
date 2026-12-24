@@ -57,6 +57,13 @@ int main(int argc, char **argv)
 					d->percent_chance, d->min, d->max);
 			}
 			putchar('\n');
+			for (const struct monster_friends *f = r->friends; f; f = f->next)
+				printf("race:%d:%d:%u:%u:%u\n", f->race->ridx, f->role,
+					f->percent_chance, f->number_dice, f->number_side);
+			for (const struct monster_friends_base *f = r->friends_base; f; f = f->next)
+				printf("base:%s:%d:%u:%u:%u\n", f->base->name, f->role,
+					f->percent_chance, f->number_dice, f->number_side);
+			putchar('\n');
 		}
 	}
 	if (z_info->quest_max != 2)

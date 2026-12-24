@@ -69,8 +69,23 @@ typedef struct fpa_drop_s {
 	unsigned int percent_chance, min, max;
 } fpa_drop_t;
 
-typedef struct {
+/* Values match monster.h monster_group_role. */
+typedef enum {
+	FPA_GROUP_SERVANT = 1, FPA_GROUP_BODYGUARD, FPA_GROUP_MEMBER
+} fpa_group_role_t;
+
+typedef struct fpa_friend_s {
+	const struct fpa_friend_s *next;
+	const struct fpa_race_s *race;
 	const fpa_base_t *base;
+	fpa_group_role_t role;
+	unsigned int percent_chance;
+	int dice, sides;
+} fpa_friend_t;
+
+typedef struct fpa_race_s {
+	const fpa_base_t *base;
+	const fpa_friend_t *friends, *friends_base;
 	const fpa_drop_t *drops;
 	const fpa_blow_t *blows;
 	int blow_count;
