@@ -19,6 +19,7 @@
 #define SOAKING			5.f		// mm in a quarter: less only freshens
 #define BROWNS_BELOW	0.13f	// of the water its ground holds
 #define GREENS_ABOVE	0.28f
+#define EASY_WATER		0.9f	// of what it holds: with less left, the grass draws ever more slowly
 #define FADE_DAYS		13.f	// real days from green to brown, about one game day
 #define DROUGHT			9.f		// quarters brown on end, about four game days without water: then some die
 #define DROUGHT_DEAD	0.3f	// the share that does
@@ -785,7 +786,7 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 		else
 		{
 			s->water += w->rain * (share + 0.8f * o->shed);
-			s->water -= w->dry * (0.45f + 0.55f * sun) * g->dryroll * (0.85f + 0.3f * o->luck) * G_MIN (1.f, s->water / (o->holds * 0.5f));
+			s->water -= w->dry * (0.45f + 0.55f * sun) * g->dryroll * (0.85f + 0.3f * o->luck) * G_MIN (1.f, s->water / (o->holds * EASY_WATER));
 		}
 		// ground water, where it is near enough
 		if (g->at.over[i] != FPA_G_ROOF)
