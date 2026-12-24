@@ -63,8 +63,15 @@ typedef struct {
 	int base, dice, sides, m_bonus;
 } fpa_blow_t;
 
+typedef struct fpa_drop_s {
+	const struct fpa_drop_s *next;
+	int tval, sval, kidx; /* Category drops have sval 0 and kidx -1. */
+	unsigned int percent_chance, min, max;
+} fpa_drop_t;
+
 typedef struct {
 	const fpa_base_t *base;
+	const fpa_drop_t *drops;
 	const fpa_blow_t *blows;
 	int blow_count;
 	char glyph;
@@ -76,6 +83,7 @@ typedef struct {
 	int level, rarity, mexp, freq_innate, freq_spell, spell_power;
 } fpa_race_t;
 
+int FPA_DropKindsInit (char *text);
 int FPA_BasesInit (char *text);
 const fpa_base_t *FPA_MonsterBases (void);
 int FPA_RacesInit (char *text);

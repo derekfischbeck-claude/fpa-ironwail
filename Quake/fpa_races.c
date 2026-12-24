@@ -253,6 +253,167 @@ static int parse_blow(fpa_race_t *r, char *value)
 	return 1;
 }
 
+/* Type IDs follow Angband list-tvals.h. */
+static const char *const types[] = {
+	"none", "chest", "shot", "arrow", "bolt", "bow", "digger", "hafted",
+	"polearm", "sword", "boots", "gloves", "helm", "crown", "shield", "cloak",
+	"soft armor", "hard armor", "dragon armor", "light", "amulet", "ring",
+	"staff", "wand", "rod", "scroll", "potion", "flask", "food", "mushroom",
+	"magic book", "prayer book", "nature book", "shadow book", "other book", "gold"
+};
+#define TYPE_COUNT (sizeof(types) / sizeof(types[0]))
+
+typedef struct drop_kind_s {
+	struct drop_kind_s *next;
+	char *name;
+	int tval, sval, kidx;
+} drop_kind_t;
+
+static drop_kind_t *kinds;
+
+static int same_name(const char *a, const char *b)
+{
+	while (*a && toupper((unsigned char)*a) == toupper((unsigned char)*b)) {
+		++a;
+		++b;
+	}
+	return !*a && !*b;
+}
+
+static int object_type(char *name)
+{
+	int i;
+	char *armour = strstr(name, "armour");
+	if (armour && !armour[6])
+		memmove(armour + 4, armour + 5, 2);
+	if (isdigit((unsigned char)*name)) {
+		char *end;
+		unsigned long id = strtoul(name, &end, 10);
+		return !*end && id < TYPE_COUNT ? (int)id : -1;
+	}
+	for (i = 0; i < (int)TYPE_COUNT; ++i)
+		if (same_name(name, types[i]))
+			return i;
+	return -1;
+}
+
+static void free_kinds(void)
+{
+	while (kinds) {
+		drop_kind_t *next = kinds->next;
+		free(kinds->name);
+		free(kinds);
+		kinds = next;
+	}
+}
+
+/* obj-init.c numbers kinds in file order and subtypes within each type.
+ * Keep only the fields needed to resolve monster.txt item references. */
+int FPA_DropKindsInit(char *text)
+{
+	int line = 0, count = 0, subtypes[TYPE_COUNT] = {0};
+	drop_kind_t **tail = &kinds;
+	char *name = NULL;
+	if (kinds)
+		return 0;
+	while (*text) {
+		char *key = next_line(&text);
+		++line;
+		if (!strncmp(key, "name:", 5)) {
+			char *src, *dst;
+			if (name)
+				goto fail;
+			name = key + 5;
+			/* Singular object.txt names omit article and plural markers. */
+			for (src = dst = name; *src; ++src) {
+				if (*src == '&')
+					src += strspn(src + 1, " ");
+				else if (*src != '~')
+					*dst++ = *src;
+			}
+			*dst = 0;
+			if (!*name)
+				goto fail;
+		} else if (!strncmp(key, "type:", 5)) {
+			int type = object_type(key + 5);
+			drop_kind_t *k;
+			if (!name || type < 0)
+				goto fail;
+			k = calloc(1, sizeof(*k));
+			if (!k)
+				goto fail;
+			*tail = k;
+			tail = &k->next;
+			k->name = copy_name(name);
+			if (!k->name)
+				goto fail;
+			k->kidx = count++;
+			k->tval = type;
+			k->sval = ++subtypes[type];
+			name = NULL;
+		}
+	}
+	if (kinds && !name)
+		return 0;
+fail:
+	free_kinds();
+	return line ? line : 1;
+}
+
+static int parse_drop(fpa_race_t *r, char *text, int specific)
+{
+	fpa_drop_t drop = {0}, *entry;
+	unsigned int *fields[] = { &drop.percent_chance, &drop.min, &drop.max };
+	char *p = strchr(text, ':');
+	int i;
+	if (!p)
+		return 0;
+	*p++ = 0;
+	drop.tval = object_type(text);
+	if (drop.tval < 0)
+		return 0;
+	drop.kidx = -1;
+	if (specific) {
+		const drop_kind_t *k;
+		char *name = p, *end;
+		unsigned long id;
+		p = strchr(name, ':');
+		if (!p)
+			return 0;
+		*p++ = 0;
+		id = strtoul(name, &end, 10);
+		for (k = kinds; k; k = k->next) {
+			if (k->tval == drop.tval && (end == name ? same_name(name, k->name) :
+					!*end && id == (unsigned long)k->sval))
+				break;
+		}
+		if (!k)
+			return 0;
+		drop.sval = k->sval;
+		drop.kidx = k->kidx;
+	}
+	for (i = 0; i < 3; ++i) {
+		char *end;
+		unsigned long n;
+		errno = 0;
+		n = strtoul(p, &end, 0);
+		if (errno || !isdigit((unsigned char)*p) || n > UINT_MAX || (i && n > 99))
+			return 0;
+		if (*end != (i == 2 ? '\0' : ':'))
+			return 0;
+		*fields[i] = (unsigned int)n;
+		p = end + 1;
+	}
+	entry = malloc(sizeof(*entry));
+	if (!entry)
+		return 0;
+	/* parse_monster_drop and parse_monster_drop_base prepend to one list. */
+	drop.next = r->drops;
+	*entry = drop;
+	r->drops = entry;
+	return 1;
+}
+
 static int parse_stat(fpa_race_t *r, const char *key, char *value)
 {
 	int n;
@@ -276,6 +437,8 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 	}
 	if (!strcmp(key, "flags")) return parse_flags(race_names, r->flags, value, 1);
 	if (!strcmp(key, "flags-off")) return parse_flags(race_names, r->flags, value, 0);
+	if (!strcmp(key, "drop")) return parse_drop(r, value, 1);
+	if (!strcmp(key, "drop-base")) return parse_drop(r, value, 0);
 	if (!strcmp(key, "blow")) return parse_blow(r, value);
 	if (!strcmp(key, "spells")) {
 		if (!*value || !parse_flags(spell_names, r->spell_flags, value, 1))
@@ -319,14 +482,19 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including drops, remain server-owned. */
+	/* Other directives, including friends, remain server-owned. */
 	return 1;
 }
 
 static void free_races(fpa_race_t *list, int count)
 {
 	while (count) {
-		--count;
+		const fpa_drop_t *d = list[--count].drops;
+		while (d) {
+			const fpa_drop_t *next = d->next;
+			free((void *)d);
+			d = next;
+		}
 		free((void *)list[count].blows);
 		free((void *)list[count].name);
 	}
@@ -387,5 +555,6 @@ void FPA_RacesShutdown(void)
 	races = NULL;
 	race_count = 0;
 	free_bases(bases);
+	free_kinds();
 	bases = NULL;
 }

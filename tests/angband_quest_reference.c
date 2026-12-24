@@ -5,6 +5,7 @@
 #include "monster.h"
 #include "mon-spell.h"
 #include "mon-blows.h"
+#include "object.h"
 #include "player.h"
 #include "player-quest.h"
 #include "player-util.h"
@@ -47,6 +48,13 @@ int main(int argc, char **argv)
 				const struct monster_blow *b = &r->blow[j];
 				printf("%s:%s:%d:%d:%d:%d\n", b->method->name, b->effect->name,
 					b->dice.base, b->dice.dice, b->dice.sides, b->dice.m_bonus);
+			}
+			putchar('\n');
+			for (const struct monster_drop *d = r->drops; d; d = d->next) {
+				const struct object_kind *k = d->kind;
+				printf("%d:%d:%d:%u:%u:%u\n", k ? (int)k->tval : (int)d->tval,
+					k ? (int)k->sval : 0, k ? (int)k->kidx : -1,
+					d->percent_chance, d->min, d->max);
 			}
 			putchar('\n');
 		}

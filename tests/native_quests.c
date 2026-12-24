@@ -53,7 +53,16 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int blows = 0;
+	int blows = 0, drops = 0;
+	char bad_object[] = "name:one\ntype:food\nname:two\ntype:missing";
+	char bad_type[] = "name:test\ndrop-base:no category:5:1:2";
+	char bad_kind[] = "name:test\ndrop:food:Phase Door:5:1:2";
+	char bad_min[] = "name:test\ndrop-base:food:10:1:1\ndrop:scroll:Phase Door:5:100:1";
+	char bad_max[] = "name:test\ndrop-base:food:10:1:100";
+	char bad_chance[] = "name:test\ndrop-base:food:-1:1:2";
+	char incomplete[] = "name:test\ndrop:scroll:Phase Door:5:1";
+	char items[] = "name:test\ndrop:LIGHT:wooden torch:100:0:99\ndrop-base:magic book:7:1:1\n"
+		"drop:19:1:5:2:3";
 	char bad_method[] = "name:test\nblow:HIT\nblow:HURT";
 	char bad_effect[] = "name:test\nblow:HIT:BITE";
 	char bad_dice[] = "name:test\nblow:HIT:HURT:2d";
@@ -78,6 +87,14 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_DropKindsInit(bad_object) == 4);
+	CHECK(!load("object.txt", FPA_DropKindsInit));
+	CHECK(FPA_RacesInit(bad_type) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_kind) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_min) == 3 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_max) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_chance) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(incomplete) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_method) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_effect) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_dice) == 2 && !FPA_RaceByIndex(0));
@@ -107,6 +124,13 @@ int main(int argc, char **argv)
 				blow->method, blow->effect, blow->base, blow->dice, blow->sides, blow->m_bonus);
 			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
 			++blows;
+		}
+		CHECK(getc(ref) == '\n');
+		for (const fpa_drop_t *d = r->drops; d; d = d->next) {
+			snprintf(actual, sizeof(actual), "%d:%d:%d:%u:%u:%u\n", d->tval, d->sval,
+				d->kidx, d->percent_chance, d->min, d->max);
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++drops;
 		}
 		CHECK(getc(ref) == '\n');
 	}
@@ -164,6 +188,18 @@ int main(int argc, char **argv)
 	FPA_RacesShutdown();
 	CHECK(!FPA_MonsterBases());
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load("object.txt", FPA_DropKindsInit));
+	CHECK(!FPA_RacesInit(items));
+	{
+		const fpa_drop_t *d = FPA_RaceByIndex(0)->drops;
+		CHECK(d && d->kidx == 4 && d->percent_chance == 5);
+		d = d->next;
+		CHECK(d && d->kidx == -1 && d->tval == 30 && !d->sval);
+		d = d->next;
+		CHECK(d && d->kidx == 4 && !d->min && d->max == 99 && !d->next);
+	}
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(mixed));
 	{
 		const fpa_race_t *r = FPA_RaceByIndex(0);
@@ -192,7 +228,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
-	printf("%d ordered blows, ", blows);
+	printf("%d drops, %d ordered blows, ", drops, blows);
 	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
 	return 0;
 }
