@@ -50,10 +50,16 @@ enum { FPA_RACE_FLAGS(FPA_FLAG_ID) FPA_RF_MAX };
 enum { FPA_SPELL_FLAGS(FPA_SPELL_ID) FPA_RSF_MAX };
 #undef FPA_SPELL_ID
 
+typedef struct fpa_pain_s {
+	const struct fpa_pain_s *next;
+	int index;
+	const char *messages[7];
+} fpa_pain_t;
+
 typedef struct fpa_base_s {
 	const struct fpa_base_s *next;
 	const char *name, *description;
-	int pain;
+	const fpa_pain_t *pain;
 	char glyph;
 	unsigned char flags[FPA_RF_MAX];
 } fpa_base_t;
@@ -63,19 +69,82 @@ typedef struct {
 	int base, dice, sides, m_bonus;
 } fpa_blow_t;
 
-typedef struct {
+typedef struct fpa_drop_s {
+	const struct fpa_drop_s *next;
+	int tval, sval, kidx; /* Category drops have sval 0 and kidx -1. */
+	unsigned int percent_chance, min, max;
+} fpa_drop_t;
+
+/* Values match monster.h monster_group_role. */
+typedef enum {
+	FPA_GROUP_SERVANT = 1, FPA_GROUP_BODYGUARD, FPA_GROUP_MEMBER
+} fpa_group_role_t;
+
+typedef struct fpa_friend_s {
+	const struct fpa_friend_s *next;
+	const struct fpa_race_s *race;
 	const fpa_base_t *base;
+	fpa_group_role_t role;
+	unsigned int percent_chance;
+	int dice, sides;
+} fpa_friend_t;
+
+typedef struct fpa_mimic_s {
+	const struct fpa_mimic_s *next;
+	int tval, sval, kidx;
+} fpa_mimic_t;
+
+typedef struct fpa_shape_s {
+	const struct fpa_shape_s *next;
+	const struct fpa_race_s *race;
+	const fpa_base_t *base;
+} fpa_shape_t;
+
+typedef struct fpa_color_cycle_s {
+	const struct fpa_color_cycle_s *next;
+	const char *key; /* group:name */
+	unsigned char steps[32];
+	unsigned int count;
+} fpa_color_cycle_t;
+
+typedef enum {
+	FPA_ALTMSG_SEEN, FPA_ALTMSG_UNSEEN, FPA_ALTMSG_MISS
+} fpa_altmsg_type_t;
+
+typedef struct fpa_altmsg_s {
+	const struct fpa_altmsg_s *next;
+	const char *message;
+	fpa_altmsg_type_t type;
+	int spell;
+} fpa_altmsg_t;
+
+typedef struct fpa_race_s {
+	const fpa_altmsg_t *spell_msgs;
+	unsigned char d_attr;
+	const fpa_color_cycle_t *color_cycle;
+	const fpa_shape_t *shapes;
+	int num_shapes;
+	const fpa_mimic_t *mimic_kinds;
+	const fpa_base_t *base;
+	const fpa_friend_t *friends, *friends_base;
+	const fpa_drop_t *drops;
 	const fpa_blow_t *blows;
 	int blow_count;
 	char glyph;
 	unsigned char flags[FPA_RF_MAX];
 	unsigned char spell_flags[FPA_RSF_MAX];
 	int ridx;
-	const char *name;
+	const char *name, *plural, *description;
 	int speed, avg_hp, light, hearing, smell, ac, sleep;
 	int level, rarity, mexp, freq_innate, freq_spell, spell_power;
 } fpa_race_t;
 
+/* NULL keeps the default message. An empty string suppresses it. */
+const char *FPA_RaceSpellMessage (const fpa_race_t *race, int spell, fpa_altmsg_type_t type);
+int FPA_VisualsInit (char *text);
+unsigned char FPA_RaceFlickerColor (const fpa_race_t *race, unsigned int frame);
+int FPA_DropKindsInit (char *text);
+int FPA_PainInit (char *text);
 int FPA_BasesInit (char *text);
 const fpa_base_t *FPA_MonsterBases (void);
 int FPA_RacesInit (char *text);
