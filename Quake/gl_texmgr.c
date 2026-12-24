@@ -1869,6 +1869,7 @@ qboolean GL_BindNative (GLenum texunit, GLenum type, GLuint handle)
 	GLuint index = texunit - GL_TEXTURE0;
 	SDL_assert(texunit >= GL_TEXTURE0);
 
+	GL_SelectTexture (texunit);	// fpa: also when already bound, as what follows reads or sets up the active unit's texture
 	if (index < countof (currenttexture))
 	{
 		if (currenttexture[index] == handle)
@@ -1876,7 +1877,6 @@ qboolean GL_BindNative (GLenum texunit, GLenum type, GLuint handle)
 		currenttexture[index] = handle;
 	}
 
-	GL_SelectTexture (texunit);
 	glBindTexture (type, handle);
 
 	return true;
