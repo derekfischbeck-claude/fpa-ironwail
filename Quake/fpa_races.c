@@ -306,6 +306,118 @@ static int same_name(const char *a, const char *b)
 	return !*a && !*b;
 }
 
+/* Angband z-color.c color_table order. Index 28 is reserved for shading. */
+static const char color_codes[] = "dwsorgbuDWPyRGBUpvtmYiTVIMzZ";
+static const fpa_color_cycle_t *cycles;
+static unsigned char flicker[sizeof(color_codes) - 1][3];
+static int visuals_loaded;
+
+static unsigned char color_code(char code)
+{
+	const char *p = strchr(color_codes, code);
+	if (code == ' ' || !code)
+		return 0;
+	return p ? (unsigned char)(p - color_codes) : 1;
+}
+
+static unsigned char color_attr(const char *value)
+{
+	static const char *const names[] = {
+		"Dark", "White", "Slate", "Orange", "Red", "Green", "Blue", "Umber",
+		"Light Dark", "Light Slate", "Light Purple", "Yellow", "Light Red",
+		"Light Green", "Light Blue", "Light Umber", "Purple", "Violet", "Teal",
+		"Mud", "Light Yellow", "Magenta-Pink", "Light Teal", "Light Violet",
+		"Light Pink", "Mustard", "Blue Slate", "Deep Light Blue"
+	};
+	unsigned int i;
+	if (!value[1])
+		return color_code(*value);
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+		if (same_name(names[i], value))
+			return (unsigned char)i;
+	return 1; /* Unknown colors default to white. */
+}
+
+static int valid_cycle_key(const char *key)
+{
+	const char *sep = strchr(key, ':');
+	return sep && sep != key && sep[1] && !strchr(sep + 1, ':');
+}
+
+static void free_visuals(void)
+{
+	while (cycles) {
+		const fpa_color_cycle_t *next = cycles->next;
+		free((void *)cycles->key);
+		free((void *)cycles);
+		cycles = next;
+	}
+	memset(flicker, 0, sizeof(flicker));
+	visuals_loaded = 0;
+}
+
+/* ui-visuals.c stores legacy three-step flickers separately from named cycles. */
+int FPA_VisualsInit(char *text)
+{
+	fpa_color_cycle_t *cycle = NULL;
+	int line = 0, attr = -1, step = 0;
+	if (visuals_loaded)
+		return 0;
+	while (*text) {
+		char *key = next_line(&text), *value;
+		++line;
+		if (!*key || *key == '#')
+			continue;
+		value = strchr(key, ':');
+		if (!value || !value[1])
+			goto fail;
+		*value++ = 0;
+		if (!strcmp(key, "cycle")) {
+			if (!valid_cycle_key(value) || (cycle && !cycle->count))
+				goto fail;
+			cycle = calloc(1, sizeof(*cycle));
+			if (!cycle)
+				goto fail;
+			cycle->next = cycles;
+			cycles = cycle;
+			cycle->key = copy_name(value);
+			if (!cycle->key)
+				goto fail;
+		} else if (!strcmp(key, "cycle-color")) {
+			if (!cycle || cycle->count >= sizeof(cycle->steps))
+				goto fail;
+			cycle->steps[cycle->count++] = color_code(*value);
+		} else if (!strcmp(key, "flicker")) {
+			if (!valid_cycle_key(value))
+				goto fail;
+			attr = color_code(*value);
+			step = 0;
+		} else if (!strcmp(key, "flicker-color")) {
+			if (attr < 0)
+				goto fail;
+			if (step < 3)
+				flicker[attr][step++] = color_code(*value);
+		} else {
+			goto fail;
+		}
+	}
+	if ((cycle && !cycle->count) || (!cycle && attr < 0))
+		goto fail;
+	visuals_loaded = 1;
+	return 0;
+fail:
+	free_visuals();
+	return line ? line : 1;
+}
+
+unsigned char FPA_RaceFlickerColor(const fpa_race_t *race, unsigned int frame)
+{
+	const fpa_color_cycle_t *cycle = race->color_cycle;
+	if (cycle)
+		return cycle->steps[frame % cycle->count];
+	return visuals_loaded ? flicker[race->d_attr][frame % 3] : race->d_attr;
+}
+
 static int object_type(char *name)
 {
 	int i;
@@ -598,6 +710,25 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		r->glyph = *value;
 		return 1;
 	}
+	if (!strcmp(key, "color")) {
+		if (!*value)
+			return 0;
+		r->d_attr = color_attr(value);
+		return 1;
+	}
+	if (!strcmp(key, "color-cycle")) {
+		const fpa_color_cycle_t *cycle;
+		if (!valid_cycle_key(value))
+			return 0;
+		/* Bind to this record directly. Angband assigns ridx after parsing. */
+		for (cycle = cycles; cycle; cycle = cycle->next) {
+			if (!strcmp(cycle->key, value)) {
+				r->color_cycle = cycle;
+				break;
+			}
+		}
+		return 1;
+	}
 	if (!strcmp(key, "plural")) {
 		/* Optional override. Angband generates regular plurals at display time. */
 		if (*value) {
@@ -768,6 +899,7 @@ void FPA_RacesShutdown(void)
 	free_races(races, race_count);
 	races = NULL;
 	race_count = 0;
+	free_visuals();
 	free_bases(bases);
 	free_kinds();
 	bases = NULL;

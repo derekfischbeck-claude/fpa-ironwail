@@ -3,6 +3,7 @@
 #include "angband.h"
 #include "init.h"
 #include "monster.h"
+#include "ui-visuals.h"
 #include "mon-spell.h"
 #include "mon-blows.h"
 #include "object.h"
@@ -20,6 +21,41 @@ static void print_flags(const bitflag *flags)
 	putchar('\n');
 }
 
+/* mon-init.c sets cycles before assigning ridx. Read the declared keys
+ * independently and query Angband's initialized tables by group and name. */
+static char **declared_cycles(const char *lib)
+{
+	char path[1024], line[1024];
+	int i = -1;
+	FILE *file;
+	char **keys;
+	snprintf(path, sizeof(path), "%sgamedata/monster.txt", lib);
+	file = fopen(path, "r");
+	if (!file)
+		return NULL;
+	keys = mem_zalloc(z_info->r_max * sizeof(*keys));
+	while (fgets(line, sizeof(line), file)) {
+		char *key, *sep;
+		if (!strncmp(line, "name:", 5))
+			++i;
+		if (strncmp(line, "color-cycle:", 12))
+			continue;
+		key = line + 12;
+		key[strcspn(key, "\r\n")] = 0;
+		sep = strchr(key, ':');
+		if (!sep || i < 0 || i >= z_info->r_max)
+			exit(3);
+		*sep = 0;
+		if (visuals_cycler_get_attr_for_frame(key, sep + 1, 0) != BASIC_COLORS) {
+			*sep = ':';
+			string_free(keys[i]);
+			keys[i] = string_make(key);
+		}
+	}
+	fclose(file);
+	return keys;
+}
+
 int main(int argc, char **argv)
 {
 	int i, mask, depth, added;
@@ -28,6 +64,9 @@ int main(int argc, char **argv)
 	init_file_paths(argv[1], argv[1], argv[1]);
 	struct monster_base *b;
 	init_angband();
+	char **keys = declared_cycles(argv[1]);
+	if (!keys)
+		return 3;
 	for (b = rb_info; b; b = b->next) {
 		printf("%s:%c:%d:%s:", b->name, b->d_char, b->pain->pain_idx, b->text);
 		print_flags(b->flags);
@@ -76,6 +115,17 @@ int main(int argc, char **argv)
 			}
 			printf("%c%s\n", r->text ? '+' : '-', r->text ? r->text : "");
 			printf("%c%s\n", r->plural ? '+' : '-', r->plural ? r->plural : "");
+			printf("%u:%s\n", r->d_attr, keys[i] ? keys[i] : "");
+			char *sep = keys[i] ? strchr(keys[i], ':') : NULL;
+			if (sep) *sep = 0;
+			for (int frame = 0; frame < 64; ++frame) {
+				unsigned int attr = sep ?
+					visuals_cycler_get_attr_for_frame(keys[i], sep + 1, frame) :
+					visuals_flicker_get_attr_for_frame(r->d_attr, frame);
+				printf("%02x", attr);
+			}
+			putchar('\n');
+			string_free(keys[i]);
 		}
 	}
 	if (z_info->quest_max != 2)
@@ -92,6 +142,7 @@ int main(int argc, char **argv)
 			for (added = -128; added <= 128; ++added)
 				printf("%d\n", dungeon_get_next_level(player, depth, added));
 	}
+	mem_free(keys);
 	cleanup_angband();
 	return 0;
 }

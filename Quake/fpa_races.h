@@ -94,7 +94,16 @@ typedef struct fpa_shape_s {
 	const fpa_base_t *base;
 } fpa_shape_t;
 
+typedef struct fpa_color_cycle_s {
+	const struct fpa_color_cycle_s *next;
+	const char *key; /* group:name */
+	unsigned char steps[32];
+	unsigned int count;
+} fpa_color_cycle_t;
+
 typedef struct fpa_race_s {
+	unsigned char d_attr;
+	const fpa_color_cycle_t *color_cycle;
 	const fpa_shape_t *shapes;
 	int num_shapes;
 	const fpa_mimic_t *mimic_kinds;
@@ -112,6 +121,8 @@ typedef struct fpa_race_s {
 	int level, rarity, mexp, freq_innate, freq_spell, spell_power;
 } fpa_race_t;
 
+int FPA_VisualsInit (char *text);
+unsigned char FPA_RaceFlickerColor (const fpa_race_t *race, unsigned int frame);
 int FPA_DropKindsInit (char *text);
 int FPA_BasesInit (char *text);
 const fpa_base_t *FPA_MonsterBases (void);

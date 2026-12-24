@@ -63,6 +63,15 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
+	int cycles = 0;
+	char no_steps[] = "cycle:bad:empty";
+	char no_cycle[] = "cycle-color:r";
+	char missing_color[] = "name:test\ncolor:";
+	char no_group[] = "name:test\ncolor-cycle::storm";
+	char no_key[] = "name:test\ncolor-cycle:fancy:";
+	char visuals[] = "cycle:test:case\ncycle-color:b\ncycle:test:case\ncycle-color:r\ncycle-color:R";
+	char colors[] = "name:a\ncolor:LiGhT sLaTe\ncolor-cycle:test:case\ncolor-cycle:test:missing\n"
+		"name:b\ncolor:unknown\ncolor-cycle:Test:case\nname:c\ncolor:?\nname:d\ncolor: ";
 	int mimics = 0, shapes = 0, descriptions = 0, plurals = 0;
 	char orphan[] = "plural:mice";
 	char names[] = "name:mouse\r\nplural:mouses\r\nplural:mice:  grey\r\nplural:\r\n"
@@ -112,6 +121,9 @@ int main(int argc, char **argv)
 	CHECK(argc == 2 && (ref = fopen(argv[1], "r")) != NULL);
 	CHECK(!load("constants.txt", FPA_ConstantsInit));
 	CHECK(!load("world.txt", FPA_WorldInit));
+	CHECK(FPA_VisualsInit(no_steps) == 1);
+	CHECK(FPA_VisualsInit(no_cycle) == 1);
+	CHECK(!load("visuals.txt", FPA_VisualsInit));
 	CHECK(FPA_BasesInit(invalid) == 2 && !FPA_MonsterBases());
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	for (b = FPA_MonsterBases(); b; b = b->next, ++i) {
@@ -119,6 +131,9 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(missing_color) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(no_group) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(no_key) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(orphan) == 1 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(empty_desc) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_shape) == 3 && !FPA_RaceByIndex(0));
@@ -220,6 +235,15 @@ int main(int argc, char **argv)
 		CHECK(match_optional_text(ref, r->plural));
 		if (r->description) ++descriptions;
 		if (r->plural) ++plurals;
+		if (r->color_cycle) ++cycles;
+		snprintf(actual, sizeof(actual), "%u:%s\n", r->d_attr,
+			r->color_cycle ? r->color_cycle->key : "");
+		CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+		for (unsigned int frame = 0; frame < 64; ++frame) {
+			unsigned int attr = FPA_RaceFlickerColor(r, frame);
+			snprintf(actual + frame * 2, 3, "%02x", attr);
+		}
+		CHECK(fgets(line, sizeof(line), ref) && line[128] == '\n' && !strncmp(actual, line, 128));
 	}
 	/* Angband uses the first substring when there is no exact name. */
 	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
@@ -341,6 +365,17 @@ int main(int argc, char **argv)
 	}
 	FPA_RacesShutdown();
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_VisualsInit(visuals));
+	CHECK(!FPA_RacesInit(colors));
+	memset(visuals, 0, sizeof(visuals));
+	memset(colors, 0, sizeof(colors));
+	CHECK(FPA_RaceByIndex(0)->d_attr == 9);
+	CHECK(FPA_RaceFlickerColor(FPA_RaceByIndex(0), 2) == 4);
+	CHECK(FPA_RaceFlickerColor(FPA_RaceByIndex(0), 3) == 12);
+	CHECK(!FPA_RaceByIndex(1)->color_cycle && FPA_RaceByIndex(1)->d_attr == 1);
+	CHECK(FPA_RaceByIndex(2)->d_attr == 1 && !FPA_RaceByIndex(3)->d_attr);
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(names));
 	memset(names, 0, sizeof(names));
 	CHECK(!strcmp(FPA_RaceByIndex(0)->plural, "mice:  grey"));
@@ -360,6 +395,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
+	printf("%d named cycles, ", cycles);
 	printf("%d explicit plurals, ", plurals);
 	printf("%d descriptions, %d shapes, %d mimic kinds, ", descriptions, shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
