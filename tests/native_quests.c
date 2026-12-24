@@ -31,7 +31,8 @@ static int load(const char *name, int (*parse)(char *))
 
 static int load_bases(void)
 {
-	return load("pain.txt", FPA_PainInit) || load("monster_base.txt", FPA_BasesInit);
+	return load("blow_methods.txt", FPA_MethodsInit) ||
+		load("pain.txt", FPA_PainInit) || load("monster_base.txt", FPA_BasesInit);
 }
 
 static int match_flags(FILE *ref, const char *prefix, const unsigned char *flags, int count)
@@ -68,7 +69,11 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int cycles = 0, messages = 0;
+	int cycles = 0, messages = 0, actions = 0;
+	char bad_msg_type[] = "name:test\nact:one\nmsg:UNKNOWN";
+	char bad_flag[] = "name:test\nphys:-1";
+	char custom[] = "name:TEST\nmsg:mon_hit\ncut:2\ndesc:one\ndesc: two\nact:first\nact:last";
+	char custom_race[] = "name:test\nblow:TEST";
 	char orphan_pain[] = "message:ouch";
 	char short_pain[] = "type:1\nmessage:ouch";
 	char long_pain[] = "type:1\nmessage:a\nmessage:b\nmessage:c\nmessage:d\n"
@@ -141,6 +146,24 @@ int main(int argc, char **argv)
 	CHECK(FPA_PainInit(orphan_pain) == 1);
 	CHECK(FPA_PainInit(short_pain) == 2);
 	CHECK(FPA_PainInit(long_pain) == 9);
+	CHECK(FPA_MethodsInit(bad_msg_type) == 3 && !FPA_BlowMethods());
+	CHECK(FPA_MethodsInit(bad_flag) == 2 && !FPA_BlowMethods());
+	CHECK(!load("blow_methods.txt", FPA_MethodsInit));
+	for (const fpa_method_t *m = FPA_BlowMethods(); m; m = m->next) {
+		int count = 0;
+		snprintf(actual, sizeof(actual), "%s:%d:%d:%d:%d:%d:%d:%s\n", m->name,
+			m->cut, m->stun, m->miss, m->phys, m->msgt, m->num_messages, m->description);
+		CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+		for (const fpa_action_t *a = m->actions; a; a = a->next) {
+			CHECK(match_optional_text(ref, a->text));
+			++count;
+		}
+		CHECK(count == m->num_messages);
+		actions += count;
+		++i;
+	}
+	CHECK(i == 19 && actions == 33);
+	i = 0;
 	CHECK(!load("pain.txt", FPA_PainInit));
 	CHECK(FPA_BasesInit(missing_pain) == 2 && !FPA_MonsterBases());
 	CHECK(FPA_BasesInit(invalid) == 2 && !FPA_MonsterBases());
@@ -208,7 +231,7 @@ int main(int argc, char **argv)
 		for (int j = 0; j < r->blow_count; ++j) {
 			const fpa_blow_t *blow = &r->blows[j];
 			snprintf(actual, sizeof(actual), "%s:%s:%d:%d:%d:%d\n",
-				blow->method, blow->effect, blow->base, blow->dice, blow->sides, blow->m_bonus);
+				blow->method->name, blow->effect, blow->base, blow->dice, blow->sides, blow->m_bonus);
 			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
 			++blows;
 		}
@@ -331,7 +354,19 @@ int main(int argc, char **argv)
 	free(progress);
 	FPA_QuestsShutdown();
 	FPA_RacesShutdown();
-	CHECK(!FPA_MonsterBases());
+	CHECK(!FPA_MonsterBases() && !FPA_BlowMethods());
+	CHECK(!FPA_MethodsInit(custom));
+	memset(custom, 0, sizeof(custom));
+	CHECK(!load("pain.txt", FPA_PainInit));
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(custom_race));
+	{
+		const fpa_method_t *m = FPA_BlowMethods();
+		CHECK(FPA_RaceByIndex(0)->blows[0].method == m);
+		CHECK(m->cut == 1 && !strcmp(m->description, "one two"));
+		CHECK(!strcmp(m->actions->text, "last") && !strcmp(m->actions->next->text, "first"));
+	}
+	FPA_RacesShutdown();
 	CHECK(!load_bases());
 	CHECK(!load("object.txt", FPA_DropKindsInit));
 	CHECK(!FPA_RacesInit(items));
@@ -446,6 +481,6 @@ int main(int argc, char **argv)
 	printf("%d descriptions, %d shapes, %d mimic kinds, ", descriptions, shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);
-	puts("84 pain messages, 56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
+	puts("19 methods, 33 actions, 84 pain messages, 56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
 	return 0;
 }
