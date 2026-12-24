@@ -514,11 +514,38 @@ static int parse_friend(fpa_race_t *r, char *value, int by_base, int line)
 	return 1;
 }
 
-static int resolve_friends(fpa_race_t *list, int count)
+typedef struct {
+	fpa_shape_t entry;
+	const char *name;
+	int line;
+} pending_shape_t;
+
+/* parse_monster_shape prefers an exact base even if a race has that name. */
+static int parse_shape(fpa_race_t *r, const char *name, int line)
+{
+	pending_shape_t *s;
+	if (!*name)
+		return 0;
+	s = calloc(1, sizeof(*s));
+	if (!s)
+		return 0;
+	s->entry.base = lookup_base(name);
+	if (!s->entry.base) {
+		s->name = name;
+		s->line = line;
+	}
+	s->entry.next = r->shapes;
+	r->shapes = &s->entry;
+	++r->num_shapes;
+	return 1;
+}
+
+static int resolve_race_references(fpa_race_t *list, int count)
 {
 	int i;
 	for (i = 0; i < count; ++i) {
 		const fpa_friend_t *entry;
+		const fpa_shape_t *shape;
 		for (entry = list[i].friends; entry; entry = entry->next) {
 			pending_friend_t *f = (pending_friend_t *)entry;
 			f->entry.race = same_name(f->name, "same") ? &list[i] :
@@ -526,6 +553,15 @@ static int resolve_friends(fpa_race_t *list, int count)
 			if (!f->entry.race)
 				return f->line;
 			f->name = NULL;
+		}
+		for (shape = list[i].shapes; shape; shape = shape->next) {
+			pending_shape_t *s = (pending_shape_t *)shape;
+			if (shape->base)
+				continue;
+			s->entry.race = lookup_monster(list, count, s->name);
+			if (!s->entry.race)
+				return s->line;
+			s->name = NULL;
 		}
 	}
 	return 0;
@@ -598,7 +634,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including shapes, remain server-owned. */
+	/* Other directives, including descriptions, remain server-owned. */
 	return 1;
 }
 
@@ -616,6 +652,12 @@ static void free_races(fpa_race_t *list, int count)
 	while (count) {
 		const fpa_drop_t *d = list[--count].drops;
 		const fpa_mimic_t *m = list[count].mimic_kinds;
+		const fpa_shape_t *s = list[count].shapes;
+		while (s) {
+			const fpa_shape_t *next = s->next;
+			free((void *)s);
+			s = next;
+		}
 		while (m) {
 			const fpa_mimic_t *next = m->next;
 			free((void *)m);
@@ -673,13 +715,16 @@ int FPA_RacesInit(char *text)
 		} else if (!strcmp(key, "friends") || !strcmp(key, "friends-base")) {
 			if (!parse_friend(&list[count - 1], value, !strcmp(key, "friends-base"), line))
 				goto fail;
+		} else if (!strcmp(key, "shape")) {
+			if (!parse_shape(&list[count - 1], value, line))
+				goto fail;
 		} else if (!parse_stat(&list[count - 1], key, value)) {
 			goto fail;
 		}
 	}
 	if (!count)
 		return 1;
-	line = resolve_friends(list, count);
+	line = resolve_race_references(list, count);
 	if (line)
 		goto fail;
 	races = list;

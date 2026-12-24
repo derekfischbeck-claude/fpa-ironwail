@@ -67,6 +67,13 @@ int main(int argc, char **argv)
 			for (const struct monster_mimic *m = r->mimic_kinds; m; m = m->next)
 				printf("mimic:%d:%d:%d\n", m->kind->tval, m->kind->sval, m->kind->kidx);
 			putchar('\n');
+			printf("shapes:%d\n", r->num_shapes);
+			for (const struct monster_shape *s = r->shapes; s; s = s->next) {
+				if (s->base)
+					printf("base:%s\n", s->base->name);
+				else
+					printf("race:%d\n", s->race->ridx);
+			}
 		}
 	}
 	if (z_info->quest_max != 2)

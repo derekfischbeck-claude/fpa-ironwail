@@ -88,7 +88,15 @@ typedef struct fpa_mimic_s {
 	int tval, sval, kidx;
 } fpa_mimic_t;
 
+typedef struct fpa_shape_s {
+	const struct fpa_shape_s *next;
+	const struct fpa_race_s *race;
+	const fpa_base_t *base;
+} fpa_shape_t;
+
 typedef struct fpa_race_s {
+	const fpa_shape_t *shapes;
+	int num_shapes;
 	const fpa_mimic_t *mimic_kinds;
 	const fpa_base_t *base;
 	const fpa_friend_t *friends, *friends_base;

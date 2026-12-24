@@ -53,7 +53,11 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int mimics = 0;
+	int mimics = 0, shapes = 0;
+	char unknown_shape[] = "name:first\nshape:person\nshape:Same\nname:second";
+	char empty_shape[] = "name:first\nshape:";
+	char forms[] = "name:first\nshape:person\nshape:PERSON\nshape:cat\nshape:wild\n"
+		"shape:person\nname:wild cat\nname:cat\nname:person";
 	char bad_mimic[] = "name:test\nmimic:gold:copper\nmimic:food:Phase Door";
 	char unknown_type[] = "name:test\nmimic:missing:1";
 	char missing_kind[] = "name:test\nmimic:chest";
@@ -100,6 +104,8 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(unknown_shape) == 3 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(empty_shape) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_friend) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_base) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_role) == 2 && !FPA_RaceByIndex(0));
@@ -177,6 +183,22 @@ int main(int argc, char **argv)
 			++mimics;
 		}
 		CHECK(getc(ref) == '\n');
+		snprintf(actual, sizeof(actual), "shapes:%d\n", r->num_shapes);
+		CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+		int count = 0;
+		for (const fpa_shape_t *s = r->shapes; s; s = s->next) {
+			CHECK((s->base != NULL) != (s->race != NULL));
+			if (s->base)
+				snprintf(actual, sizeof(actual), "base:%s\n", s->base->name);
+			else {
+				CHECK(s->race == FPA_RaceByIndex(s->race->ridx));
+				snprintf(actual, sizeof(actual), "race:%d\n", s->race->ridx);
+			}
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++count;
+		}
+		CHECK(count == r->num_shapes);
+		shapes += count;
 	}
 	/* Angband uses the first substring when there is no exact name. */
 	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
@@ -283,6 +305,21 @@ int main(int argc, char **argv)
 	}
 	FPA_RacesShutdown();
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(forms));
+	{
+		const fpa_race_t *r = FPA_RaceByIndex(0);
+		const fpa_shape_t *s = r->shapes;
+		CHECK(r->num_shapes == 5 && s && s->base && !strcmp(s->base->name, "person"));
+		s = s->next;
+		CHECK(s && s->race == FPA_RaceByIndex(1));
+		s = s->next;
+		CHECK(s && s->race == FPA_RaceByIndex(2));
+		s = s->next;
+		CHECK(s && s->race == FPA_RaceByIndex(3));
+		CHECK(s->next && s->next->base == r->shapes->base && !s->next->next);
+	}
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(order));
 	CHECK(FPA_RaceByIndex(0)->flags[FPA_RF_ORC] && FPA_RaceByIndex(0)->flags[FPA_RF_SMART]);
 	CHECK(!FPA_RaceByIndex(0)->flags[FPA_RF_EVIL] && FPA_RaceByIndex(0)->base->flags[FPA_RF_EVIL]);
@@ -290,7 +327,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
-	printf("%d mimic kinds, ", mimics);
+	printf("%d shapes, %d mimic kinds, ", shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);
 	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
