@@ -99,6 +99,62 @@ static int parse_flags(const char *const *names, unsigned char *flags, char *val
 	return 1;
 }
 
+static const fpa_pain_t *pain_sets;
+
+static void free_pain(void)
+{
+	while (pain_sets) {
+		const fpa_pain_t *next = pain_sets->next;
+		int i;
+		for (i = 0; i < 7; ++i)
+			free((void *)pain_sets->messages[i]);
+		free((void *)pain_sets);
+		pain_sets = next;
+	}
+}
+
+/* pain.txt specifies increasing type IDs and seven messages per type.
+ * Preserve the grammar markers for the message formatter. */
+int FPA_PainInit(char *text)
+{
+	fpa_pain_t *set = NULL;
+	int line = 0, count = 0;
+	if (pain_sets)
+		return 0;
+	while (*text) {
+		char *key = next_line(&text);
+		++line;
+		if (!*key || *key == '#')
+			continue;
+		if (!strncmp(key, "type:", 5)) {
+			int index;
+			if (!read_number(key + 5, &index) || index < 0 || index >= UINT16_MAX ||
+					(set && (count != 7 || index <= set->index)))
+				goto fail;
+			set = calloc(1, sizeof(*set));
+			if (!set)
+				goto fail;
+			set->index = index;
+			set->next = pain_sets;
+			pain_sets = set;
+			count = 0;
+		} else if (!strncmp(key, "message:", 8)) {
+			if (!set || count == 7 || !key[8])
+				goto fail;
+			set->messages[count] = copy_name(key + 8);
+			if (!set->messages[count++])
+				goto fail;
+		} else {
+			goto fail;
+		}
+	}
+	if (count == 7)
+		return 0;
+fail:
+	free_pain();
+	return line ? line : 1;
+}
+
 static void free_bases(const fpa_base_t *b)
 {
 	while (b) {
@@ -156,7 +212,12 @@ int FPA_BasesInit(char *text)
 				goto fail;
 			b->glyph = *value;
 		} else if (!strcmp(key, "pain")) {
-			if (!read_number(value, &b->pain) || b->pain < 0)
+			int index;
+			if (!read_number(value, &index))
+				goto fail;
+			for (b->pain = pain_sets; b->pain && b->pain->index != index; b->pain = b->pain->next)
+				;
+			if (!b->pain)
 				goto fail;
 		} else if (!strcmp(key, "flags")) {
 			if (!parse_flags(race_names, b->flags, value, 1))
@@ -947,6 +1008,7 @@ void FPA_RacesShutdown(void)
 	race_count = 0;
 	free_visuals();
 	free_bases(bases);
+	free_pain();
 	free_kinds();
 	bases = NULL;
 }

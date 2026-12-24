@@ -1447,6 +1447,7 @@ void Host_Init (void)
 	Host_LoadAngbandData ("constants.txt", FPA_ConstantsInit);
 	Host_LoadAngbandData ("world.txt", FPA_WorldInit);
 	Host_LoadAngbandData ("object.txt", FPA_DropKindsInit);
+	Host_LoadAngbandData ("pain.txt", FPA_PainInit);
 	Host_LoadAngbandData ("monster_base.txt", FPA_BasesInit);
 	Host_LoadAngbandData ("visuals.txt", FPA_VisualsInit);
 	Host_LoadAngbandData ("monster.txt", FPA_RacesInit);

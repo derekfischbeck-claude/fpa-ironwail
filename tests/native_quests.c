@@ -29,6 +29,11 @@ static int load(const char *name, int (*parse)(char *))
 	return result;
 }
 
+static int load_bases(void)
+{
+	return load("pain.txt", FPA_PainInit) || load("monster_base.txt", FPA_BasesInit);
+}
+
 static int match_flags(FILE *ref, const char *prefix, const unsigned char *flags, int count)
 {
 	int j;
@@ -64,6 +69,12 @@ int main(int argc, char **argv)
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
 	int cycles = 0, messages = 0;
+	char orphan_pain[] = "message:ouch";
+	char short_pain[] = "type:1\nmessage:ouch";
+	char long_pain[] = "type:1\nmessage:a\nmessage:b\nmessage:c\nmessage:d\n"
+		"message:e\nmessage:f\nmessage:g\nmessage:h";
+	char missing_pain[] = "name:test\npain:13";
+	int seen_pain[13] = {0};
 	char bad_msg[] = "name:first\nmessage-vis:WOUND:old\nmessage-miss:unknown";
 	char msgs[] = "name:first\nmessage-vis:WOUND:old\nmessage-vis:WOUND: {name}: new  \n"
 		"message-invis:WOUND: \t\nmessage-miss:WOUND\nmessage-vis:SHRIEK:";
@@ -127,13 +138,24 @@ int main(int argc, char **argv)
 	CHECK(FPA_VisualsInit(no_steps) == 1);
 	CHECK(FPA_VisualsInit(no_cycle) == 1);
 	CHECK(!load("visuals.txt", FPA_VisualsInit));
+	CHECK(FPA_PainInit(orphan_pain) == 1);
+	CHECK(FPA_PainInit(short_pain) == 2);
+	CHECK(FPA_PainInit(long_pain) == 9);
+	CHECK(!load("pain.txt", FPA_PainInit));
+	CHECK(FPA_BasesInit(missing_pain) == 2 && !FPA_MonsterBases());
 	CHECK(FPA_BasesInit(invalid) == 2 && !FPA_MonsterBases());
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	for (b = FPA_MonsterBases(); b; b = b->next, ++i) {
-		snprintf(actual, sizeof(actual), "%s:%c:%d:%s:", b->name, b->glyph, b->pain, b->description);
+		CHECK(b->pain && b->pain->index >= 1 && b->pain->index <= 12);
+		seen_pain[b->pain->index] = 1;
+		snprintf(actual, sizeof(actual), "%s:%c:%d:%s:", b->name, b->glyph, b->pain->index, b->description);
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
+		for (int j = 0; j < 7; ++j)
+			CHECK(match_optional_text(ref, b->pain->messages[j]));
 	}
 	CHECK(i == 56);
+	for (int j = 1; j <= 12; ++j)
+		CHECK(seen_pain[j]);
 	CHECK(FPA_RacesInit(missing_color) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(no_group) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(no_key) == 2 && !FPA_RaceByIndex(0));
@@ -310,7 +332,7 @@ int main(int argc, char **argv)
 	FPA_QuestsShutdown();
 	FPA_RacesShutdown();
 	CHECK(!FPA_MonsterBases());
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!load("object.txt", FPA_DropKindsInit));
 	CHECK(!FPA_RacesInit(items));
 	{
@@ -326,7 +348,7 @@ int main(int argc, char **argv)
 		CHECK(d && d->kidx == 4 && !d->min && d->max == 99 && !d->next);
 	}
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(mixed));
 	{
 		const fpa_race_t *r = FPA_RaceByIndex(0);
@@ -337,7 +359,7 @@ int main(int argc, char **argv)
 		CHECK(r->blows[4].base == 10 && !r->blows[4].dice);
 	}
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(spells));
 	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_BR_FIRE]);
 	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_WEAVE]);
@@ -347,7 +369,7 @@ int main(int argc, char **argv)
 	CHECK(FPA_RaceByIndex(2)->freq_innate == 4 && !FPA_RaceByIndex(2)->freq_spell);
 	CHECK(!FPA_RaceByIndex(3)->freq_innate && FPA_RaceByIndex(3)->freq_spell == 4);
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(group));
 	{
 		const fpa_race_t *r = FPA_RaceByIndex(0);
@@ -361,7 +383,7 @@ int main(int argc, char **argv)
 		CHECK(FPA_RaceByIndex(1)->friends->race == r);
 	}
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(forms));
 	{
 		const fpa_race_t *r = FPA_RaceByIndex(0);
@@ -376,7 +398,7 @@ int main(int argc, char **argv)
 		CHECK(s->next && s->next->base == r->shapes->base && !s->next->next);
 	}
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_VisualsInit(visuals));
 	CHECK(!FPA_RacesInit(colors));
 	memset(visuals, 0, sizeof(visuals));
@@ -387,7 +409,7 @@ int main(int argc, char **argv)
 	CHECK(!FPA_RaceByIndex(1)->color_cycle && FPA_RaceByIndex(1)->d_attr == 1);
 	CHECK(FPA_RaceByIndex(2)->d_attr == 1 && !FPA_RaceByIndex(3)->d_attr);
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(msgs));
 	memset(msgs, 0, sizeof(msgs));
 	{
@@ -399,19 +421,19 @@ int main(int argc, char **argv)
 		CHECK(!FPA_RaceSpellMessage(r, FPA_RSF_SHRIEK, FPA_ALTMSG_MISS));
 	}
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(names));
 	memset(names, 0, sizeof(names));
 	CHECK(!strcmp(FPA_RaceByIndex(0)->plural, "mice:  grey"));
 	CHECK(!FPA_RaceByIndex(1)->plural && !FPA_RaceByIndex(2)->plural);
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(prose));
 	memset(prose, 0, sizeof(prose));
 	CHECK(!strcmp(FPA_RaceByIndex(0)->description, "One: two  three."));
 	CHECK(!FPA_RaceByIndex(1)->description);
 	FPA_RacesShutdown();
-	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!load_bases());
 	CHECK(!FPA_RacesInit(order));
 	CHECK(FPA_RaceByIndex(0)->flags[FPA_RF_ORC] && FPA_RaceByIndex(0)->flags[FPA_RF_SMART]);
 	CHECK(!FPA_RaceByIndex(0)->flags[FPA_RF_EVIL] && FPA_RaceByIndex(0)->base->flags[FPA_RF_EVIL]);
@@ -424,6 +446,6 @@ int main(int argc, char **argv)
 	printf("%d descriptions, %d shapes, %d mimic kinds, ", descriptions, shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);
-	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
+	puts("84 pain messages, 56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
 	return 0;
 }

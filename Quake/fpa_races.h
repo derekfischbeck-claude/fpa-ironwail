@@ -50,10 +50,16 @@ enum { FPA_RACE_FLAGS(FPA_FLAG_ID) FPA_RF_MAX };
 enum { FPA_SPELL_FLAGS(FPA_SPELL_ID) FPA_RSF_MAX };
 #undef FPA_SPELL_ID
 
+typedef struct fpa_pain_s {
+	const struct fpa_pain_s *next;
+	int index;
+	const char *messages[7];
+} fpa_pain_t;
+
 typedef struct fpa_base_s {
 	const struct fpa_base_s *next;
 	const char *name, *description;
-	int pain;
+	const fpa_pain_t *pain;
 	char glyph;
 	unsigned char flags[FPA_RF_MAX];
 } fpa_base_t;
@@ -138,6 +144,7 @@ const char *FPA_RaceSpellMessage (const fpa_race_t *race, int spell, fpa_altmsg_
 int FPA_VisualsInit (char *text);
 unsigned char FPA_RaceFlickerColor (const fpa_race_t *race, unsigned int frame);
 int FPA_DropKindsInit (char *text);
+int FPA_PainInit (char *text);
 int FPA_BasesInit (char *text);
 const fpa_base_t *FPA_MonsterBases (void);
 int FPA_RacesInit (char *text);

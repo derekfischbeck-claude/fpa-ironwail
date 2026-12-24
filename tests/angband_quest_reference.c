@@ -70,6 +70,8 @@ int main(int argc, char **argv)
 	for (b = rb_info; b; b = b->next) {
 		printf("%s:%c:%d:%s:", b->name, b->d_char, b->pain->pain_idx, b->text);
 		print_flags(b->flags);
+		for (int j = 0; j < 7; ++j)
+			printf("+%s\n", b->pain->messages[j]);
 	}
 	for (i = 0; i < z_info->r_max; ++i) {
 		const struct monster_race *r = &r_info[i];
