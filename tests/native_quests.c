@@ -53,7 +53,9 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int mimics = 0, shapes = 0;
+	int mimics = 0, shapes = 0, descriptions = 0;
+	char empty_desc[] = "name:test\ndesc:first\ndesc:";
+	char prose[] = "name:first\r\ndesc:One: two\r\ndesc:  thr\r\ndesc:ee.\r\nname:second";
 	char unknown_shape[] = "name:first\nshape:person\nshape:Same\nname:second";
 	char empty_shape[] = "name:first\nshape:";
 	char forms[] = "name:first\nshape:person\nshape:PERSON\nshape:cat\nshape:wild\n"
@@ -104,6 +106,7 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(empty_desc) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_shape) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(empty_shape) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_friend) == 2 && !FPA_RaceByIndex(0));
@@ -199,6 +202,13 @@ int main(int argc, char **argv)
 		}
 		CHECK(count == r->num_shapes);
 		shapes += count;
+		CHECK(getc(ref) == (r->description ? '+' : '-'));
+		if (r->description) {
+			for (const char *p = r->description; *p; ++p)
+				CHECK(getc(ref) == (unsigned char)*p);
+			++descriptions;
+		}
+		CHECK(getc(ref) == '\n');
 	}
 	/* Angband uses the first substring when there is no exact name. */
 	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
@@ -320,6 +330,12 @@ int main(int argc, char **argv)
 	}
 	FPA_RacesShutdown();
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(prose));
+	memset(prose, 0, sizeof(prose));
+	CHECK(!strcmp(FPA_RaceByIndex(0)->description, "One: two  three."));
+	CHECK(!FPA_RaceByIndex(1)->description);
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(order));
 	CHECK(FPA_RaceByIndex(0)->flags[FPA_RF_ORC] && FPA_RaceByIndex(0)->flags[FPA_RF_SMART]);
 	CHECK(!FPA_RaceByIndex(0)->flags[FPA_RF_EVIL] && FPA_RaceByIndex(0)->base->flags[FPA_RF_EVIL]);
@@ -327,7 +343,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
-	printf("%d shapes, %d mimic kinds, ", shapes, mimics);
+	printf("%d descriptions, %d shapes, %d mimic kinds, ", descriptions, shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);
 	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");

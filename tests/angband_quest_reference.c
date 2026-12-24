@@ -74,6 +74,7 @@ int main(int argc, char **argv)
 				else
 					printf("race:%d\n", s->race->ridx);
 			}
+			printf("%c%s\n", r->text ? '+' : '-', r->text ? r->text : "");
 		}
 	}
 	if (z_info->quest_max != 2)

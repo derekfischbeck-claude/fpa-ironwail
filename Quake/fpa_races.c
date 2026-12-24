@@ -110,6 +110,22 @@ static void free_bases(const fpa_base_t *b)
 	}
 }
 
+/* Angband's desc lines supply their own spaces between fragments. */
+static int append_description(const char **description, const char *value)
+{
+	size_t n = *description ? strlen(*description) : 0;
+	size_t bytes = strlen(value) + 1;
+	char *desc;
+	if (!*value)
+		return 0;
+	desc = realloc((void *)*description, n + bytes);
+	if (!desc)
+		return 0;
+	memcpy(desc + n, value, bytes);
+	*description = desc;
+	return 1;
+}
+
 int FPA_BasesInit(char *text)
 {
 	fpa_base_t *b = NULL;
@@ -146,12 +162,8 @@ int FPA_BasesInit(char *text)
 			if (!parse_flags(race_names, b->flags, value, 1))
 				goto fail;
 		} else if (!strcmp(key, "desc")) {
-			size_t n = b->description ? strlen(b->description) : 0;
-			char *desc = realloc((void *)b->description, n + strlen(value) + 1);
-			if (!desc)
+			if (!append_description(&b->description, value))
 				goto fail;
-			memcpy(desc + n, value, strlen(value) + 1);
-			b->description = desc;
 		} else {
 			goto fail;
 		}
@@ -586,6 +598,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		r->glyph = *value;
 		return 1;
 	}
+	if (!strcmp(key, "desc")) return append_description(&r->description, value);
 	if (!strcmp(key, "flags")) return parse_flags(race_names, r->flags, value, 1);
 	if (!strcmp(key, "flags-off")) return parse_flags(race_names, r->flags, value, 0);
 	if (!strcmp(key, "mimic")) return parse_mimic(r, value);
@@ -634,7 +647,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including descriptions, remain server-owned. */
+	/* Other directives remain server-owned. */
 	return 1;
 }
 
@@ -671,6 +684,7 @@ static void free_races(fpa_race_t *list, int count)
 		free_friends(list[count].friends);
 		free_friends(list[count].friends_base);
 		free((void *)list[count].blows);
+		free((void *)list[count].description);
 		free((void *)list[count].name);
 	}
 	free(list);
