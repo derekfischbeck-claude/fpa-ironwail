@@ -25,6 +25,31 @@
 enum { FPA_RACE_FLAGS(FPA_FLAG_ID) FPA_RF_MAX };
 #undef FPA_FLAG_ID
 
+/* Angband list-mon-spells.h order, including innate attacks. */
+#define FPA_SPELL_FLAGS(X) \
+	X(NONE) X(SHRIEK) X(WHIP) X(SPIT) X(SHOT) \
+	X(ARROW) X(BOLT) X(BR_ACID) X(BR_ELEC) X(BR_FIRE) \
+	X(BR_COLD) X(BR_POIS) X(BR_NETH) X(BR_LIGHT) X(BR_DARK) \
+	X(BR_SOUN) X(BR_CHAO) X(BR_DISE) X(BR_NEXU) X(BR_TIME) \
+	X(BR_INER) X(BR_GRAV) X(BR_SHAR) X(BR_PLAS) X(BR_WALL) \
+	X(BR_MANA) X(BOULDER) X(WEAVE) X(BA_ACID) X(BA_ELEC) \
+	X(BA_FIRE) X(BA_COLD) X(BA_POIS) X(BA_SHAR) X(BA_NETH) \
+	X(BA_WATE) X(BA_MANA) X(BA_HOLY) X(BA_DARK) X(BA_LIGHT) \
+	X(STORM) X(DRAIN_MANA) X(MIND_BLAST) X(BRAIN_SMASH) X(WOUND) \
+	X(BO_ACID) X(BO_ELEC) X(BO_FIRE) X(BO_COLD) X(BO_POIS) \
+	X(BO_NETH) X(BO_WATE) X(BO_MANA) X(BO_PLAS) X(BO_ICE) \
+	X(MISSILE) X(BE_ELEC) X(BE_NETH) X(SCARE) X(BLIND) \
+	X(CONF) X(SLOW) X(HOLD) X(HASTE) X(HEAL) \
+	X(HEAL_KIN) X(BLINK) X(TPORT) X(TELE_TO) X(TELE_SELF_TO) \
+	X(TELE_AWAY) X(TELE_LEVEL) X(DARKNESS) X(TRAPS) X(FORGET) \
+	X(SHAPECHANGE) X(S_KIN) X(S_HI_DEMON) X(S_MONSTER) X(S_MONSTERS) \
+	X(S_ANIMAL) X(S_SPIDER) X(S_HOUND) X(S_HYDRA) X(S_AINU) \
+	X(S_DEMON) X(S_UNDEAD) X(S_DRAGON) X(S_HI_UNDEAD) X(S_HI_DRAGON) \
+	X(S_WRAITH) X(S_UNIQUE)
+#define FPA_SPELL_ID(name) FPA_RSF_##name,
+enum { FPA_SPELL_FLAGS(FPA_SPELL_ID) FPA_RSF_MAX };
+#undef FPA_SPELL_ID
+
 typedef struct fpa_base_s {
 	const struct fpa_base_s *next;
 	const char *name, *description;
@@ -37,6 +62,7 @@ typedef struct {
 	const fpa_base_t *base;
 	char glyph;
 	unsigned char flags[FPA_RF_MAX];
+	unsigned char spell_flags[FPA_RSF_MAX];
 	int ridx;
 	const char *name;
 	int speed, avg_hp, light, hearing, smell, ac, sleep;

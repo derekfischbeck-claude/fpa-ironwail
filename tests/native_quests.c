@@ -29,13 +29,13 @@ static int load(const char *name, int (*parse)(char *))
 	return result;
 }
 
-static int match_flags(FILE *ref, const char *prefix, const unsigned char *flags)
+static int match_flags(FILE *ref, const char *prefix, const unsigned char *flags, int count)
 {
 	int j;
 	while (*prefix)
 		if (getc(ref) != *prefix++)
 			return 0;
-	for (j = 1; j < FPA_RF_MAX; ++j)
+	for (j = 1; j < count; ++j)
 		if (getc(ref) != '0' + flags[j])
 			return 0;
 	return getc(ref) == '\n';
@@ -53,6 +53,10 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
+	char invalid_spell[] = "name:test\nspells:BR_FIRE | EVIL";
+	char spells[] = "name:first\nspells:WEAVE | BR_FIRE\nspells:BA_ACID | WEAVE\n"
+		"name:second\nspell-freq:5\nspells:BA_ACID | SHRIEK\ninnate-freq:2\n"
+		"name:third\nspells:BR_COLD\nname:fourth\nspells:S_UNIQUE";
 	char invalid_off[] = "name:test\nflags-off:UNKNOWN";
 	char order[] = "name:test\nflags:ORC\nbase:ancient dragon\nflags-off:EVIL | SMART\nflags:SMART";
 	FILE *ref;
@@ -64,9 +68,10 @@ int main(int argc, char **argv)
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	for (b = FPA_MonsterBases(); b; b = b->next, ++i) {
 		snprintf(actual, sizeof(actual), "%s:%c:%d:%s:", b->name, b->glyph, b->pain, b->description);
-		CHECK(match_flags(ref, actual, b->flags));
+		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(invalid_spell) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(missing) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(invalid_off) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_race) == 4 && !FPA_RaceByIndex(0));
@@ -83,7 +88,8 @@ int main(int argc, char **argv)
 		CHECK(!strcmp(actual, line));
 		CHECK(r->base);
 		snprintf(actual, sizeof(actual), "%s:%c:", r->base->name, r->glyph);
-		CHECK(match_flags(ref, actual, r->flags));
+		CHECK(match_flags(ref, actual, r->flags, FPA_RF_MAX));
+		CHECK(match_flags(ref, "", r->spell_flags, FPA_RSF_MAX));
 	}
 	/* Angband uses the first substring when there is no exact name. */
 	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
@@ -139,6 +145,16 @@ int main(int argc, char **argv)
 	FPA_RacesShutdown();
 	CHECK(!FPA_MonsterBases());
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(spells));
+	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_BR_FIRE]);
+	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_WEAVE]);
+	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_BA_ACID]);
+	CHECK(FPA_RaceByIndex(0)->freq_innate == 4 && FPA_RaceByIndex(0)->freq_spell == 4);
+	CHECK(FPA_RaceByIndex(1)->freq_innate == 50 && FPA_RaceByIndex(1)->freq_spell == 20);
+	CHECK(FPA_RaceByIndex(2)->freq_innate == 4 && !FPA_RaceByIndex(2)->freq_spell);
+	CHECK(!FPA_RaceByIndex(3)->freq_innate && FPA_RaceByIndex(3)->freq_spell == 4);
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(order));
 	CHECK(FPA_RaceByIndex(0)->flags[FPA_RF_ORC] && FPA_RaceByIndex(0)->flags[FPA_RF_SMART]);
 	CHECK(!FPA_RaceByIndex(0)->flags[FPA_RF_EVIL] && FPA_RaceByIndex(0)->base->flags[FPA_RF_EVIL]);
@@ -146,6 +162,6 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
-	puts("56 bases, 624 race records, 2 quest targets and 131584 depth decisions passed");
+	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
 	return 0;
 }

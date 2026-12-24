@@ -62,20 +62,22 @@ const fpa_base_t *FPA_MonsterBases(void)
 	return bases;
 }
 
-static int parse_flags(unsigned char *flags, char *value, unsigned char on)
-{
 #define FLAG_NAME(name) #name,
-	static const char *const names[] = { FPA_RACE_FLAGS(FLAG_NAME) };
+static const char *const race_names[] = { FPA_RACE_FLAGS(FLAG_NAME) NULL };
+static const char *const spell_names[] = { FPA_SPELL_FLAGS(FLAG_NAME) NULL };
 #undef FLAG_NAME
+
+static int parse_flags(const char *const *names, unsigned char *flags, char *value, unsigned char on)
+{
 	while (*(value += strspn(value, " |"))) {
 		int i;
 		char *end = value + strcspn(value, " |");
 		if (*end)
 			*end++ = 0;
-		for (i = 1; i < FPA_RF_MAX; ++i)
+		for (i = 1; names[i]; ++i)
 			if (!strcmp(names[i], value))
 				break;
-		if (i == FPA_RF_MAX)
+		if (!names[i])
 			return 0;
 		flags[i] = on;
 		value = end;
@@ -127,7 +129,7 @@ int FPA_BasesInit(char *text)
 			if (!read_number(value, &b->pain) || b->pain < 0)
 				goto fail;
 		} else if (!strcmp(key, "flags")) {
-			if (!parse_flags(b->flags, value, 1))
+			if (!parse_flags(race_names, b->flags, value, 1))
 				goto fail;
 		} else if (!strcmp(key, "desc")) {
 			size_t n = b->description ? strlen(b->description) : 0;
@@ -168,8 +170,22 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		r->glyph = *value;
 		return 1;
 	}
-	if (!strcmp(key, "flags")) return parse_flags(r->flags, value, 1);
-	if (!strcmp(key, "flags-off")) return parse_flags(r->flags, value, 0);
+	if (!strcmp(key, "flags")) return parse_flags(race_names, r->flags, value, 1);
+	if (!strcmp(key, "flags-off")) return parse_flags(race_names, r->flags, value, 0);
+	if (!strcmp(key, "spells")) {
+		if (!*value || !parse_flags(spell_names, r->spell_flags, value, 1))
+			return 0;
+		/* In 4.2.6 SHRIEK through WEAVE are innate, including all breaths.
+		 * parse_monster_spells supplies a missing frequency for each group. */
+		for (n = 1; n < FPA_RSF_MAX; ++n) {
+			if (r->spell_flags[n]) {
+				int *freq = n <= FPA_RSF_WEAVE ? &r->freq_innate : &r->freq_spell;
+				if (!*freq)
+					*freq = 4;
+			}
+		}
+		return 1;
+	}
 	if (!strcmp(key, "speed")) return read_number(value, &r->speed);
 	if (!strcmp(key, "hit-points")) return read_number(value, &r->avg_hp);
 	if (!strcmp(key, "light")) return read_number(value, &r->light);
@@ -198,7 +214,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including blows and spell lists, remain server-owned. */
+	/* Other directives, including blows and drops, remain server-owned. */
 	return 1;
 }
 

@@ -3,6 +3,7 @@
 #include "angband.h"
 #include "init.h"
 #include "monster.h"
+#include "mon-spell.h"
 #include "player.h"
 #include "player-quest.h"
 #include "player-util.h"
@@ -38,6 +39,9 @@ int main(int argc, char **argv)
 				r->freq_spell, r->spell_power, r->name);
 			printf("%s:%c:", r->base->name, r->d_char);
 			print_flags(r->flags);
+			for (int j = 1; j < RSF_MAX; ++j)
+				putchar(rsf_has(r->spell_flags, j) ? '1' : '0');
+			putchar('\n');
 		}
 	}
 	if (z_info->quest_max != 2)
