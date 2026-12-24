@@ -736,6 +736,11 @@ NOISE_FUNCTIONS
 "// where walls are thin, the probes round a point just in front of it, and only those\n"\
 "// seen from its cell (gl_rlight.c FPA_FindSeen)\n"\
 "layout(binding=15) uniform usampler3D FPASeenTex;\n"\
+"// a face that looks down close to the ground has no probe in front of it: on models it\n"\
+"// takes the light of those round it instead (true there), not black\n"\
+"#ifndef FPA_UNDERSIDES\n"\
+"#define FPA_UNDERSIDES false\n"\
+"#endif\n"\
 "vec3 FPA_Bounce(vec3 p, vec3 n)\n"\
 "{\n"\
 "	bool fine = FPA_THIN != 0 && FPAGridSize.w > 1;\n"\
@@ -750,8 +755,8 @@ NOISE_FUNCTIONS
 "	vec3 f = g - vec3(b);\n"\
 "	ivec3 bins = ivec3(n.x > 0. ? 0 : 1, n.y > 0. ? 2 : 3, n.z > 0. ? 4 : 5);\n"\
 "	vec3 n2 = n * n;\n"\
-"	vec3 sum = vec3(0.);\n"\
-"	float wsum = 0.;\n"\
+"	vec3 sum = vec3(0.), sum2 = vec3(0.);\n"\
+"	float wsum = 0., wsum2 = 0.;\n"\
 "	for (int i = 0; i < 8; i++)\n"\
 "	{\n"\
 "		ivec3 c = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);\n"\
@@ -759,7 +764,8 @@ NOISE_FUNCTIONS
 "		if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, FPAProbeSize.xyz)))\n"\
 "			continue;\n"\
 "		vec3 pp = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"\
-"		if (dot(pp - p, n) < 0.)\n"\
+"		bool front = dot(pp - p, n) >= 0.;\n"\
+"		if (!front && !FPA_UNDERSIDES)\n"\
 "			continue;\n"\
 "		if ((seen >> uint(i) & 1u) == 0u)\n"\
 "			continue;\n"\
@@ -778,10 +784,11 @@ NOISE_FUNCTIONS
 "			continue;\n"\
 "		vec3 by = texelFetch(FPAProbeTex, base + ivec3(bins.y, 0, 0), 0).rgb;\n"\
 "		vec3 bz = texelFetch(FPAProbeTex, base + ivec3(bins.z, 0, 0), 0).rgb;\n"\
-"		sum += w * (n2.x * bx.rgb + n2.y * by + n2.z * bz);\n"\
-"		wsum += w;\n"\
+"		vec3 l = w * (n2.x * bx.rgb + n2.y * by + n2.z * bz);\n"\
+"		if (front) { sum += l; wsum += w; }\n"\
+"		else { sum2 += l; wsum2 += w; }\n"\
 "	}\n"\
-"	return wsum > 0. ? sum / wsum : vec3(0.);\n"\
+"	return wsum > 0. ? sum / wsum : wsum2 > 0. ? sum2 / wsum2 : vec3(0.);\n"\
 "}\n"\
 "\n"\
 "layout(binding=5) uniform sampler3D FPAOccTex;\n"\
@@ -2651,6 +2658,7 @@ FRAMEDATA_BUFFER
 "#undef ScreenDither\n"
 LIGHT_BUFFER
 FPA_GRID_FUNCS
+"#define FPA_UNDERSIDES true\n"
 FPA_PROBE_READ
 ALIAS_INSTANCE_BUFFER
 NOISE_FUNCTIONS
