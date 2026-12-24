@@ -4,6 +4,7 @@
 #include "init.h"
 #include "monster.h"
 #include "mon-spell.h"
+#include "mon-blows.h"
 #include "player.h"
 #include "player-quest.h"
 #include "player-util.h"
@@ -41,6 +42,12 @@ int main(int argc, char **argv)
 			print_flags(r->flags);
 			for (int j = 1; j < RSF_MAX; ++j)
 				putchar(rsf_has(r->spell_flags, j) ? '1' : '0');
+			putchar('\n');
+			for (int j = 0; j < z_info->mon_blows_max && r->blow[j].method; ++j) {
+				const struct monster_blow *b = &r->blow[j];
+				printf("%s:%s:%d:%d:%d:%d\n", b->method->name, b->effect->name,
+					b->dice.base, b->dice.dice, b->dice.sides, b->dice.m_bonus);
+			}
 			putchar('\n');
 		}
 	}

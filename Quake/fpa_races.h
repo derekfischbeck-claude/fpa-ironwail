@@ -59,7 +59,14 @@ typedef struct fpa_base_s {
 } fpa_base_t;
 
 typedef struct {
+	const char *method, *effect;
+	int base, dice, sides, m_bonus;
+} fpa_blow_t;
+
+typedef struct {
 	const fpa_base_t *base;
+	const fpa_blow_t *blows;
+	int blow_count;
 	char glyph;
 	unsigned char flags[FPA_RF_MAX];
 	unsigned char spell_flags[FPA_RSF_MAX];

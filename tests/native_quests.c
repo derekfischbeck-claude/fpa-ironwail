@@ -53,6 +53,13 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
+	int blows = 0;
+	char bad_method[] = "name:test\nblow:HIT\nblow:HURT";
+	char bad_effect[] = "name:test\nblow:HIT:BITE";
+	char bad_dice[] = "name:test\nblow:HIT:HURT:2d";
+	char bad_range[] = "name:test\nblow:HIT:HURT:2147483648d6";
+	char mixed[] = "name:test\nblow:BEG\nblow:TOUCH:POISON\nblow:HIT:HURT:-3+2d6M4\n"
+		"blow:KICK:HURT:d8\nblow:KICK:HURT:10";
 	char invalid_spell[] = "name:test\nspells:BR_FIRE | EVIL";
 	char spells[] = "name:first\nspells:WEAVE | BR_FIRE\nspells:BA_ACID | WEAVE\n"
 		"name:second\nspell-freq:5\nspells:BA_ACID | SHRIEK\ninnate-freq:2\n"
@@ -71,6 +78,10 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(bad_method) == 3 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_effect) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_dice) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_range) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(invalid_spell) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(missing) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(invalid_off) == 2 && !FPA_RaceByIndex(0));
@@ -90,6 +101,14 @@ int main(int argc, char **argv)
 		snprintf(actual, sizeof(actual), "%s:%c:", r->base->name, r->glyph);
 		CHECK(match_flags(ref, actual, r->flags, FPA_RF_MAX));
 		CHECK(match_flags(ref, "", r->spell_flags, FPA_RSF_MAX));
+		for (int j = 0; j < r->blow_count; ++j) {
+			const fpa_blow_t *blow = &r->blows[j];
+			snprintf(actual, sizeof(actual), "%s:%s:%d:%d:%d:%d\n",
+				blow->method, blow->effect, blow->base, blow->dice, blow->sides, blow->m_bonus);
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++blows;
+		}
+		CHECK(getc(ref) == '\n');
 	}
 	/* Angband uses the first substring when there is no exact name. */
 	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
@@ -145,6 +164,17 @@ int main(int argc, char **argv)
 	FPA_RacesShutdown();
 	CHECK(!FPA_MonsterBases());
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(mixed));
+	{
+		const fpa_race_t *r = FPA_RaceByIndex(0);
+		CHECK(r && r->blow_count == 5);
+		CHECK(!strcmp(r->blows[0].effect, "NONE") && !r->blows[1].dice);
+		CHECK(r->blows[2].base == -21 && r->blows[2].m_bonus == 4);
+		CHECK(r->blows[3].dice == 1 && r->blows[3].sides == 8);
+		CHECK(r->blows[4].base == 10 && !r->blows[4].dice);
+	}
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(spells));
 	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_BR_FIRE]);
 	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_WEAVE]);
@@ -162,6 +192,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
+	printf("%d ordered blows, ", blows);
 	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
 	return 0;
 }

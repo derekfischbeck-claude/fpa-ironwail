@@ -149,6 +149,110 @@ fail:
 	return line;
 }
 
+/* Damage components in parser.c parse_random are decimal, even with leading zeros. */
+static int damage_number(const char **text, int *value)
+{
+	char *end;
+	unsigned long n;
+	if (!isdigit((unsigned char)**text))
+		return 0;
+	n = strtoul(*text, &end, 10);
+	if (n > INT_MAX)
+		return 0;
+	*value = (int)n;
+	*text = end;
+	return 1;
+}
+
+static int parse_damage(const char *p, fpa_blow_t *b)
+{
+	int negative = *p == '-';
+	int n = 1, have_number;
+	p += negative;
+	have_number = isdigit((unsigned char)*p);
+	if (have_number && !damage_number(&p, &n))
+		return 0;
+	if (have_number && (!*p || *p == '+')) {
+		b->base = n;
+		if (!*p) {
+			if (negative)
+				b->base = -b->base;
+			return 1;
+		}
+		++p;
+		n = 1;
+		have_number = isdigit((unsigned char)*p);
+		if (have_number && !damage_number(&p, &n))
+			return 0;
+	}
+	if (*p == 'd') {
+		b->dice = n;
+		++p;
+		if (!damage_number(&p, &b->sides))
+			return 0;
+	} else if (have_number || *p != 'M') {
+		return 0;
+	}
+	if (*p == 'M') {
+		++p;
+		if (!damage_number(&p, &b->m_bonus))
+			return 0;
+	}
+	if (negative) {
+		int64_t base = -(int64_t)b->base - b->m_bonus - b->dice * ((int64_t)b->sides + 1);
+		if (base < INT_MIN)
+			return 0;
+		b->base = (int)base;
+	}
+	return !*p;
+}
+
+static const char *blow_name(const char *const *names, const char *value)
+{
+	while (*names && strcmp(*names, value))
+		++names;
+	return *names;
+}
+
+static int parse_blow(fpa_race_t *r, char *value)
+{
+	/* Names from Angband 4.2.6 blow_methods.txt and blow_effects.txt. */
+	static const char *const methods[] = {
+		"HIT", "TOUCH", "PUNCH", "KICK", "CLAW", "BITE", "STING", "BUTT",
+		"CRUSH", "ENGULF", "CRAWL", "DROOL", "SPIT", "GAZE", "WAIL",
+		"SPORE", "BEG", "INSULT", "MOAN", NULL
+	};
+	static const char *const effects[] = {
+		"NONE", "HURT", "POISON", "DISENCHANT", "DRAIN_CHARGES", "EAT_GOLD",
+		"EAT_ITEM", "EAT_FOOD", "EAT_LIGHT", "ACID", "ELEC", "FIRE", "COLD",
+		"BLIND", "CONFUSE", "TERRIFY", "PARALYZE", "LOSE_STR", "LOSE_INT",
+		"LOSE_WIS", "LOSE_DEX", "LOSE_CON", "LOSE_ALL", "SHATTER", "EXP_10",
+		"EXP_20", "EXP_40", "EXP_80", "HALLU", "BLACK_BREATH", NULL
+	};
+	fpa_blow_t blow = {0}, *more;
+	char *effect = strchr(value, ':');
+	if (effect) {
+		char *damage;
+		*effect++ = 0;
+		damage = strchr(effect, ':');
+		if (damage) {
+			*damage++ = 0;
+			if (!parse_damage(damage, &blow))
+				return 0;
+		}
+	}
+	blow.method = blow_name(methods, value);
+	blow.effect = blow_name(effects, effect ? effect : "NONE");
+	if (!blow.method || !blow.effect)
+		return 0;
+	more = realloc((void *)r->blows, (r->blow_count + 1) * sizeof(*more));
+	if (!more)
+		return 0;
+	r->blows = more;
+	more[r->blow_count++] = blow;
+	return 1;
+}
+
 static int parse_stat(fpa_race_t *r, const char *key, char *value)
 {
 	int n;
@@ -172,6 +276,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 	}
 	if (!strcmp(key, "flags")) return parse_flags(race_names, r->flags, value, 1);
 	if (!strcmp(key, "flags-off")) return parse_flags(race_names, r->flags, value, 0);
+	if (!strcmp(key, "blow")) return parse_blow(r, value);
 	if (!strcmp(key, "spells")) {
 		if (!*value || !parse_flags(spell_names, r->spell_flags, value, 1))
 			return 0;
@@ -214,14 +319,17 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including blows and drops, remain server-owned. */
+	/* Other directives, including drops, remain server-owned. */
 	return 1;
 }
 
 static void free_races(fpa_race_t *list, int count)
 {
-	while (count)
-		free((void *)list[--count].name);
+	while (count) {
+		--count;
+		free((void *)list[count].blows);
+		free((void *)list[count].name);
+	}
 	free(list);
 }
 
