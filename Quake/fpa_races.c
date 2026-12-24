@@ -691,6 +691,42 @@ static int resolve_race_references(fpa_race_t *list, int count)
 	return 0;
 }
 
+static int parse_message(fpa_race_t *r, char *value, fpa_altmsg_type_t type)
+{
+	fpa_altmsg_t *entry;
+	char *text = strchr(value, ':');
+	int spell;
+	if (text)
+		*text++ = 0;
+	for (spell = 1; spell_names[spell]; ++spell)
+		if (!strcmp(value, spell_names[spell]))
+			break;
+	if (!spell_names[spell])
+		return 0;
+	entry = malloc(sizeof(*entry));
+	if (!entry)
+		return 0;
+	entry->message = copy_name(text && text[strspn(text, " \t")] ? text : "");
+	if (!entry->message) {
+		free(entry);
+		return 0;
+	}
+	entry->type = type;
+	entry->spell = spell;
+	entry->next = r->spell_msgs;
+	r->spell_msgs = entry;
+	return 1;
+}
+
+const char *FPA_RaceSpellMessage(const fpa_race_t *race, int spell, fpa_altmsg_type_t type)
+{
+	const fpa_altmsg_t *m;
+	for (m = race->spell_msgs; m; m = m->next)
+		if (m->spell == spell && m->type == type)
+			return m->message;
+	return NULL;
+}
+
 static int parse_stat(fpa_race_t *r, const char *key, char *value)
 {
 	int n;
@@ -747,6 +783,9 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 	if (!strcmp(key, "drop")) return parse_drop(r, value, 1);
 	if (!strcmp(key, "drop-base")) return parse_drop(r, value, 0);
 	if (!strcmp(key, "blow")) return parse_blow(r, value);
+	if (!strcmp(key, "message-vis")) return parse_message(r, value, FPA_ALTMSG_SEEN);
+	if (!strcmp(key, "message-invis")) return parse_message(r, value, FPA_ALTMSG_UNSEEN);
+	if (!strcmp(key, "message-miss")) return parse_message(r, value, FPA_ALTMSG_MISS);
 	if (!strcmp(key, "spells")) {
 		if (!*value || !parse_flags(spell_names, r->spell_flags, value, 1))
 			return 0;
@@ -808,6 +847,13 @@ static void free_races(fpa_race_t *list, int count)
 		const fpa_drop_t *d = list[--count].drops;
 		const fpa_mimic_t *m = list[count].mimic_kinds;
 		const fpa_shape_t *s = list[count].shapes;
+		const fpa_altmsg_t *msg = list[count].spell_msgs;
+		while (msg) {
+			const fpa_altmsg_t *next = msg->next;
+			free((void *)msg->message);
+			free((void *)msg);
+			msg = next;
+		}
 		while (s) {
 			const fpa_shape_t *next = s->next;
 			free((void *)s);

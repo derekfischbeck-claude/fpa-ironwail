@@ -63,7 +63,10 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int cycles = 0;
+	int cycles = 0, messages = 0;
+	char bad_msg[] = "name:first\nmessage-vis:WOUND:old\nmessage-miss:unknown";
+	char msgs[] = "name:first\nmessage-vis:WOUND:old\nmessage-vis:WOUND: {name}: new  \n"
+		"message-invis:WOUND: \t\nmessage-miss:WOUND\nmessage-vis:SHRIEK:";
 	char no_steps[] = "cycle:bad:empty";
 	char no_cycle[] = "cycle-color:r";
 	char missing_color[] = "name:test\ncolor:";
@@ -134,6 +137,7 @@ int main(int argc, char **argv)
 	CHECK(FPA_RacesInit(missing_color) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(no_group) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(no_key) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_msg) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(orphan) == 1 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(empty_desc) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_shape) == 3 && !FPA_RaceByIndex(0));
@@ -233,6 +237,14 @@ int main(int argc, char **argv)
 		shapes += count;
 		CHECK(match_optional_text(ref, r->description));
 		CHECK(match_optional_text(ref, r->plural));
+		for (const fpa_altmsg_t *m = r->spell_msgs; m; m = m->next) {
+			snprintf(actual, sizeof(actual), "%d:%d:", m->spell, m->type);
+			for (const char *p = actual; *p; ++p)
+				CHECK(getc(ref) == *p);
+			CHECK(match_optional_text(ref, m->message));
+			++messages;
+		}
+		CHECK(getc(ref) == '\n');
 		if (r->description) ++descriptions;
 		if (r->plural) ++plurals;
 		if (r->color_cycle) ++cycles;
@@ -376,6 +388,18 @@ int main(int argc, char **argv)
 	CHECK(FPA_RaceByIndex(2)->d_attr == 1 && !FPA_RaceByIndex(3)->d_attr);
 	FPA_RacesShutdown();
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(msgs));
+	memset(msgs, 0, sizeof(msgs));
+	{
+		const fpa_race_t *r = FPA_RaceByIndex(0);
+		CHECK(!strcmp(FPA_RaceSpellMessage(r, FPA_RSF_WOUND, FPA_ALTMSG_SEEN), " {name}: new  "));
+		CHECK(!strcmp(FPA_RaceSpellMessage(r, FPA_RSF_WOUND, FPA_ALTMSG_UNSEEN), ""));
+		CHECK(!strcmp(FPA_RaceSpellMessage(r, FPA_RSF_WOUND, FPA_ALTMSG_MISS), ""));
+		CHECK(!strcmp(FPA_RaceSpellMessage(r, FPA_RSF_SHRIEK, FPA_ALTMSG_SEEN), ""));
+		CHECK(!FPA_RaceSpellMessage(r, FPA_RSF_SHRIEK, FPA_ALTMSG_MISS));
+	}
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(names));
 	memset(names, 0, sizeof(names));
 	CHECK(!strcmp(FPA_RaceByIndex(0)->plural, "mice:  grey"));
@@ -395,7 +419,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
-	printf("%d named cycles, ", cycles);
+	printf("%d alternate messages, %d named cycles, ", messages, cycles);
 	printf("%d explicit plurals, ", plurals);
 	printf("%d descriptions, %d shapes, %d mimic kinds, ", descriptions, shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);

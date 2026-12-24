@@ -101,7 +101,19 @@ typedef struct fpa_color_cycle_s {
 	unsigned int count;
 } fpa_color_cycle_t;
 
+typedef enum {
+	FPA_ALTMSG_SEEN, FPA_ALTMSG_UNSEEN, FPA_ALTMSG_MISS
+} fpa_altmsg_type_t;
+
+typedef struct fpa_altmsg_s {
+	const struct fpa_altmsg_s *next;
+	const char *message;
+	fpa_altmsg_type_t type;
+	int spell;
+} fpa_altmsg_t;
+
 typedef struct fpa_race_s {
+	const fpa_altmsg_t *spell_msgs;
 	unsigned char d_attr;
 	const fpa_color_cycle_t *color_cycle;
 	const fpa_shape_t *shapes;
@@ -121,6 +133,8 @@ typedef struct fpa_race_s {
 	int level, rarity, mexp, freq_innate, freq_spell, spell_power;
 } fpa_race_t;
 
+/* NULL keeps the default message. An empty string suppresses it. */
+const char *FPA_RaceSpellMessage (const fpa_race_t *race, int spell, fpa_altmsg_type_t type);
 int FPA_VisualsInit (char *text);
 unsigned char FPA_RaceFlickerColor (const fpa_race_t *race, unsigned int frame);
 int FPA_DropKindsInit (char *text);

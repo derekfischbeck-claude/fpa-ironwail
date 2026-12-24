@@ -115,6 +115,9 @@ int main(int argc, char **argv)
 			}
 			printf("%c%s\n", r->text ? '+' : '-', r->text ? r->text : "");
 			printf("%c%s\n", r->plural ? '+' : '-', r->plural ? r->plural : "");
+			for (const struct monster_altmsg *m = r->spell_msgs; m; m = m->next)
+				printf("%d:%d:+%s\n", m->index, m->msg_type, m->message);
+			putchar('\n');
 			printf("%u:%s\n", r->d_attr, keys[i] ? keys[i] : "");
 			char *sep = keys[i] ? strchr(keys[i], ':') : NULL;
 			if (sep) *sep = 0;
