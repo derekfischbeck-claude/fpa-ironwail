@@ -41,6 +41,16 @@ static int match_flags(FILE *ref, const char *prefix, const unsigned char *flags
 	return getc(ref) == '\n';
 }
 
+static int match_optional_text(FILE *ref, const char *text)
+{
+	if (getc(ref) != (text ? '+' : '-'))
+		return 0;
+	while (text && *text)
+		if (getc(ref) != (unsigned char)*text++)
+			return 0;
+	return getc(ref) == '\n';
+}
+
 int main(int argc, char **argv)
 {
 	int i = 0, mask, depth, added, expected, *progress, *other;
@@ -53,7 +63,10 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
-	int mimics = 0, shapes = 0, descriptions = 0;
+	int mimics = 0, shapes = 0, descriptions = 0, plurals = 0;
+	char orphan[] = "plural:mice";
+	char names[] = "name:mouse\r\nplural:mouses\r\nplural:mice:  grey\r\nplural:\r\n"
+		"name:cat\r\nplural:\r\nname:dog\r\nplural";
 	char empty_desc[] = "name:test\ndesc:first\ndesc:";
 	char prose[] = "name:first\r\ndesc:One: two\r\ndesc:  thr\r\ndesc:ee.\r\nname:second";
 	char unknown_shape[] = "name:first\nshape:person\nshape:Same\nname:second";
@@ -106,6 +119,7 @@ int main(int argc, char **argv)
 		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
 	}
 	CHECK(i == 56);
+	CHECK(FPA_RacesInit(orphan) == 1 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(empty_desc) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(unknown_shape) == 3 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(empty_shape) == 2 && !FPA_RaceByIndex(0));
@@ -202,13 +216,10 @@ int main(int argc, char **argv)
 		}
 		CHECK(count == r->num_shapes);
 		shapes += count;
-		CHECK(getc(ref) == (r->description ? '+' : '-'));
-		if (r->description) {
-			for (const char *p = r->description; *p; ++p)
-				CHECK(getc(ref) == (unsigned char)*p);
-			++descriptions;
-		}
-		CHECK(getc(ref) == '\n');
+		CHECK(match_optional_text(ref, r->description));
+		CHECK(match_optional_text(ref, r->plural));
+		if (r->description) ++descriptions;
+		if (r->plural) ++plurals;
 	}
 	/* Angband uses the first substring when there is no exact name. */
 	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
@@ -330,6 +341,12 @@ int main(int argc, char **argv)
 	}
 	FPA_RacesShutdown();
 	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(names));
+	memset(names, 0, sizeof(names));
+	CHECK(!strcmp(FPA_RaceByIndex(0)->plural, "mice:  grey"));
+	CHECK(!FPA_RaceByIndex(1)->plural && !FPA_RaceByIndex(2)->plural);
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
 	CHECK(!FPA_RacesInit(prose));
 	memset(prose, 0, sizeof(prose));
 	CHECK(!strcmp(FPA_RaceByIndex(0)->description, "One: two  three."));
@@ -343,6 +360,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
+	printf("%d explicit plurals, ", plurals);
 	printf("%d descriptions, %d shapes, %d mimic kinds, ", descriptions, shapes, mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);

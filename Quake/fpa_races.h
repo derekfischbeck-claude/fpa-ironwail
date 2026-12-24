@@ -107,7 +107,7 @@ typedef struct fpa_race_s {
 	unsigned char flags[FPA_RF_MAX];
 	unsigned char spell_flags[FPA_RSF_MAX];
 	int ridx;
-	const char *name, *description;
+	const char *name, *plural, *description;
 	int speed, avg_hp, light, hearing, smell, ac, sleep;
 	int level, rarity, mexp, freq_innate, freq_spell, spell_power;
 } fpa_race_t;

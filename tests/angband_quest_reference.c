@@ -75,6 +75,7 @@ int main(int argc, char **argv)
 					printf("race:%d\n", s->race->ridx);
 			}
 			printf("%c%s\n", r->text ? '+' : '-', r->text ? r->text : "");
+			printf("%c%s\n", r->plural ? '+' : '-', r->plural ? r->plural : "");
 		}
 	}
 	if (z_info->quest_max != 2)

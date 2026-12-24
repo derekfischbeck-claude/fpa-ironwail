@@ -598,6 +598,17 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		r->glyph = *value;
 		return 1;
 	}
+	if (!strcmp(key, "plural")) {
+		/* Optional override. Angband generates regular plurals at display time. */
+		if (*value) {
+			char *plural = copy_name(value);
+			if (!plural)
+				return 0;
+			free((void *)r->plural);
+			r->plural = plural;
+		}
+		return 1;
+	}
 	if (!strcmp(key, "desc")) return append_description(&r->description, value);
 	if (!strcmp(key, "flags")) return parse_flags(race_names, r->flags, value, 1);
 	if (!strcmp(key, "flags-off")) return parse_flags(race_names, r->flags, value, 0);
@@ -684,6 +695,7 @@ static void free_races(fpa_race_t *list, int count)
 		free_friends(list[count].friends);
 		free_friends(list[count].friends_base);
 		free((void *)list[count].blows);
+		free((void *)list[count].plural);
 		free((void *)list[count].description);
 		free((void *)list[count].name);
 	}
@@ -704,6 +716,8 @@ int FPA_RacesInit(char *text)
 		if (!*key || *key == '#')
 			continue;
 		value = strchr(key, ':');
+		if (!value && count && !strcmp(key, "plural"))
+			continue;
 		if (!value)
 			goto fail;
 		*value++ = 0;
