@@ -64,6 +64,9 @@ int main(int argc, char **argv)
 				printf("base:%s:%d:%u:%u:%u\n", f->base->name, f->role,
 					f->percent_chance, f->number_dice, f->number_side);
 			putchar('\n');
+			for (const struct monster_mimic *m = r->mimic_kinds; m; m = m->next)
+				printf("mimic:%d:%d:%d\n", m->kind->tval, m->kind->sval, m->kind->kidx);
+			putchar('\n');
 		}
 	}
 	if (z_info->quest_max != 2)

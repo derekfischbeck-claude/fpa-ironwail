@@ -53,6 +53,11 @@ int main(int argc, char **argv)
 	const fpa_base_t *b;
 	char invalid[] = "name:test\nflags:UNKNOWN";
 	char missing[] = "name:test\nbase:missing";
+	int mimics = 0;
+	char bad_mimic[] = "name:test\nmimic:gold:copper\nmimic:food:Phase Door";
+	char unknown_type[] = "name:test\nmimic:missing:1";
+	char missing_kind[] = "name:test\nmimic:chest";
+	char unknown_id[] = "name:test\nmimic:19:9999";
 	int blows = 0, drops = 0, friends = 0, bases = 0;
 	char unknown_friend[] = "name:first\nfriends:50:2d4:unknown\nname:second";
 	char unknown_base[] = "name:first\nfriends-base:5:1d2:missing";
@@ -70,7 +75,7 @@ int main(int argc, char **argv)
 	char bad_chance[] = "name:test\ndrop-base:food:-1:1:2";
 	char incomplete[] = "name:test\ndrop:scroll:Phase Door:5:1";
 	char items[] = "name:test\ndrop:LIGHT:wooden torch:100:0:99\ndrop-base:magic book:7:1:1\n"
-		"drop:19:1:5:2:3";
+		"drop:19:1:5:2:3\nmimic:LIGHT:wooden torch\nmimic:light:Lantern\nmimic:19:1";
 	char bad_method[] = "name:test\nblow:HIT\nblow:HURT";
 	char bad_effect[] = "name:test\nblow:HIT:BITE";
 	char bad_dice[] = "name:test\nblow:HIT:HURT:2d";
@@ -103,6 +108,10 @@ int main(int argc, char **argv)
 	CHECK(FPA_RacesInit(bad_percent) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_DropKindsInit(bad_object) == 4);
 	CHECK(!load("object.txt", FPA_DropKindsInit));
+	CHECK(FPA_RacesInit(bad_mimic) == 3 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(unknown_type) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(missing_kind) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(unknown_id) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_type) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_kind) == 2 && !FPA_RaceByIndex(0));
 	CHECK(FPA_RacesInit(bad_min) == 3 && !FPA_RaceByIndex(0));
@@ -160,6 +169,12 @@ int main(int argc, char **argv)
 				f->role, f->percent_chance, f->dice, f->sides);
 			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
 			++bases;
+		}
+		CHECK(getc(ref) == '\n');
+		for (const fpa_mimic_t *m = r->mimic_kinds; m; m = m->next) {
+			snprintf(actual, sizeof(actual), "mimic:%d:%d:%d\n", m->tval, m->sval, m->kidx);
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++mimics;
 		}
 		CHECK(getc(ref) == '\n');
 	}
@@ -221,6 +236,10 @@ int main(int argc, char **argv)
 	CHECK(!FPA_RacesInit(items));
 	{
 		const fpa_drop_t *d = FPA_RaceByIndex(0)->drops;
+		const fpa_mimic_t *m = FPA_RaceByIndex(0)->mimic_kinds;
+		CHECK(m && m->kidx == 4 && m->tval == 19 && m->sval == 1);
+		CHECK(m->next && m->next->kidx == 5);
+		CHECK(m->next->next && m->next->next->kidx == 4 && !m->next->next->next);
 		CHECK(d && d->kidx == 4 && d->percent_chance == 5);
 		d = d->next;
 		CHECK(d && d->kidx == -1 && d->tval == 30 && !d->sval);
@@ -271,6 +290,7 @@ int main(int argc, char **argv)
 	FPA_WorldShutdown();
 	FPA_ConstantsShutdown();
 	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
+	printf("%d mimic kinds, ", mimics);
 	printf("%d race friends, %d base friends, ", friends, bases);
 	printf("%d drops, %d ordered blows, ", drops, blows);
 	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");

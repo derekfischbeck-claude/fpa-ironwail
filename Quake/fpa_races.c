@@ -374,6 +374,41 @@ fail:
 	return line ? line : 1;
 }
 
+static const drop_kind_t *lookup_kind(int type, const char *name)
+{
+	const drop_kind_t *k;
+	char *end;
+	unsigned long id = strtoul(name, &end, 10);
+	for (k = kinds; k; k = k->next) {
+		if (k->tval == type && (end == name ? same_name(name, k->name) :
+				!*end && id == (unsigned long)k->sval))
+			return k;
+	}
+	return NULL;
+}
+
+static int parse_mimic(fpa_race_t *r, char *text)
+{
+	const drop_kind_t *k;
+	fpa_mimic_t *m;
+	char *name = strchr(text, ':');
+	if (!name)
+		return 0;
+	*name++ = 0;
+	k = lookup_kind(object_type(text), name);
+	if (!k)
+		return 0;
+	m = malloc(sizeof(*m));
+	if (!m)
+		return 0;
+	m->tval = k->tval;
+	m->sval = k->sval;
+	m->kidx = k->kidx;
+	m->next = r->mimic_kinds;
+	r->mimic_kinds = m;
+	return 1;
+}
+
 static int parse_drop(fpa_race_t *r, char *text, int specific)
 {
 	fpa_drop_t drop = {0}, *entry;
@@ -389,18 +424,12 @@ static int parse_drop(fpa_race_t *r, char *text, int specific)
 	drop.kidx = -1;
 	if (specific) {
 		const drop_kind_t *k;
-		char *name = p, *end;
-		unsigned long id;
+		char *name = p;
 		p = strchr(name, ':');
 		if (!p)
 			return 0;
 		*p++ = 0;
-		id = strtoul(name, &end, 10);
-		for (k = kinds; k; k = k->next) {
-			if (k->tval == drop.tval && (end == name ? same_name(name, k->name) :
-					!*end && id == (unsigned long)k->sval))
-				break;
-		}
+		k = lookup_kind(drop.tval, name);
 		if (!k)
 			return 0;
 		drop.sval = k->sval;
@@ -523,6 +552,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 	}
 	if (!strcmp(key, "flags")) return parse_flags(race_names, r->flags, value, 1);
 	if (!strcmp(key, "flags-off")) return parse_flags(race_names, r->flags, value, 0);
+	if (!strcmp(key, "mimic")) return parse_mimic(r, value);
 	if (!strcmp(key, "drop")) return parse_drop(r, value, 1);
 	if (!strcmp(key, "drop-base")) return parse_drop(r, value, 0);
 	if (!strcmp(key, "blow")) return parse_blow(r, value);
@@ -568,7 +598,7 @@ static int parse_stat(fpa_race_t *r, const char *key, char *value)
 		if (!strcmp(key, "innate-freq")) r->freq_innate = 100 / n;
 		else r->freq_spell = 100 / n;
 	}
-	/* Other directives, including mimics, remain server-owned. */
+	/* Other directives, including shapes, remain server-owned. */
 	return 1;
 }
 
@@ -585,6 +615,12 @@ static void free_races(fpa_race_t *list, int count)
 {
 	while (count) {
 		const fpa_drop_t *d = list[--count].drops;
+		const fpa_mimic_t *m = list[count].mimic_kinds;
+		while (m) {
+			const fpa_mimic_t *next = m->next;
+			free((void *)m);
+			m = next;
+		}
 		while (d) {
 			const fpa_drop_t *next = d->next;
 			free((void *)d);
