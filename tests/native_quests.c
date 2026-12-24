@@ -1,0 +1,198 @@
+/* Run in a private lib/gamedata directory. Pass the Angband reference
+ * output from angband_quest_reference.c as the only argument. */
+#include "../Quake/fpa_quests.h"
+#include "../Quake/fpa_constants.h"
+#include "../Quake/fpa_world.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { \
+	fprintf(stderr, "line %d, record %d: %s\n", __LINE__, i, #expr); return 1; \
+} } while (0)
+
+static int load(const char *name, int (*parse)(char *))
+{
+	FILE *file = fopen(name, "rb");
+	int result = -1;
+	if (file && !fseek(file, 0, SEEK_END)) {
+		long size = ftell(file);
+		char *data = size > 0 ? malloc(size + 1) : NULL;
+		rewind(file);
+		if (data && fread(data, 1, size, file) == (size_t)size) {
+			data[size] = 0;
+			result = parse(data);
+		}
+		free(data);
+	}
+	if (file) fclose(file);
+	return result;
+}
+
+static int match_flags(FILE *ref, const char *prefix, const unsigned char *flags, int count)
+{
+	int j;
+	while (*prefix)
+		if (getc(ref) != *prefix++)
+			return 0;
+	for (j = 1; j < count; ++j)
+		if (getc(ref) != '0' + flags[j])
+			return 0;
+	return getc(ref) == '\n';
+}
+
+int main(int argc, char **argv)
+{
+	int i = 0, mask, depth, added, expected, *progress, *other;
+	char line[1024], actual[1024];
+	char bad_race[] = "name:one\nspeed:110\nname:two\nspell-freq:0";
+	char bad_target[] = "name:test\nlevel:99\nrace:missing target\nnumber:1";
+	char bad_depth[] = "name:test\nlevel:128\nrace:Sauron\nnumber:1";
+	char partial[] = "name:test\nlevel:99\nrace:Sauron";
+	char multi[] = "name:test\r\nlevel:12\r\nrace:SAURON, THE SORCERER\r\nnumber:2";
+	const fpa_base_t *b;
+	char invalid[] = "name:test\nflags:UNKNOWN";
+	char missing[] = "name:test\nbase:missing";
+	int blows = 0;
+	char bad_method[] = "name:test\nblow:HIT\nblow:HURT";
+	char bad_effect[] = "name:test\nblow:HIT:BITE";
+	char bad_dice[] = "name:test\nblow:HIT:HURT:2d";
+	char bad_range[] = "name:test\nblow:HIT:HURT:2147483648d6";
+	char mixed[] = "name:test\nblow:BEG\nblow:TOUCH:POISON\nblow:HIT:HURT:-3+2d6M4\n"
+		"blow:KICK:HURT:d8\nblow:KICK:HURT:10";
+	char invalid_spell[] = "name:test\nspells:BR_FIRE | EVIL";
+	char spells[] = "name:first\nspells:WEAVE | BR_FIRE\nspells:BA_ACID | WEAVE\n"
+		"name:second\nspell-freq:5\nspells:BA_ACID | SHRIEK\ninnate-freq:2\n"
+		"name:third\nspells:BR_COLD\nname:fourth\nspells:S_UNIQUE";
+	char invalid_off[] = "name:test\nflags-off:UNKNOWN";
+	char order[] = "name:test\nflags:ORC\nbase:ancient dragon\nflags-off:EVIL | SMART\nflags:SMART";
+	FILE *ref;
+
+	CHECK(argc == 2 && (ref = fopen(argv[1], "r")) != NULL);
+	CHECK(!load("constants.txt", FPA_ConstantsInit));
+	CHECK(!load("world.txt", FPA_WorldInit));
+	CHECK(FPA_BasesInit(invalid) == 2 && !FPA_MonsterBases());
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	for (b = FPA_MonsterBases(); b; b = b->next, ++i) {
+		snprintf(actual, sizeof(actual), "%s:%c:%d:%s:", b->name, b->glyph, b->pain, b->description);
+		CHECK(match_flags(ref, actual, b->flags, FPA_RF_MAX));
+	}
+	CHECK(i == 56);
+	CHECK(FPA_RacesInit(bad_method) == 3 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_effect) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_dice) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_range) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(invalid_spell) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(missing) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(invalid_off) == 2 && !FPA_RaceByIndex(0));
+	CHECK(FPA_RacesInit(bad_race) == 4 && !FPA_RaceByIndex(0));
+	CHECK(!load("monster.txt", FPA_RacesInit));
+	for (i = 0; i < 624; ++i) {
+		const fpa_race_t *r = FPA_RaceByIndex(i);
+		CHECK(r && FPA_LookupMonster(r->name) == r);
+		snprintf(actual, sizeof(actual), "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %s",
+			r->ridx, r->speed, r->avg_hp, r->light, r->hearing, r->smell, r->ac,
+			r->sleep, r->level, r->rarity, r->mexp, r->freq_innate, r->freq_spell,
+			r->spell_power, r->name);
+		CHECK(fgets(line, sizeof(line), ref));
+		line[strcspn(line, "\r\n")] = 0;
+		CHECK(!strcmp(actual, line));
+		CHECK(r->base);
+		snprintf(actual, sizeof(actual), "%s:%c:", r->base->name, r->glyph);
+		CHECK(match_flags(ref, actual, r->flags, FPA_RF_MAX));
+		CHECK(match_flags(ref, "", r->spell_flags, FPA_RSF_MAX));
+		for (int j = 0; j < r->blow_count; ++j) {
+			const fpa_blow_t *blow = &r->blows[j];
+			snprintf(actual, sizeof(actual), "%s:%s:%d:%d:%d:%d\n",
+				blow->method, blow->effect, blow->base, blow->dice, blow->sides, blow->m_bonus);
+			CHECK(fgets(line, sizeof(line), ref) && !strcmp(actual, line));
+			++blows;
+		}
+		CHECK(getc(ref) == '\n');
+	}
+	/* Angband uses the first substring when there is no exact name. */
+	CHECK(FPA_LookupMonster("sauron") == FPA_RaceByIndex(540));
+	CHECK(!FPA_RaceByIndex(i) && !FPA_RaceByIndex(-1));
+	CHECK(FPA_QuestsInit(bad_target) == 3 && !FPA_QuestByIndex(0));
+	CHECK(FPA_QuestsInit(bad_depth) == 2 && !FPA_NewQuestProgress());
+	CHECK(FPA_QuestsInit(partial) && !FPA_QuestByIndex(0));
+	CHECK(!load("quest.txt", FPA_QuestsInit));
+	for (i = 0; i < 2; ++i) {
+		const fpa_quest_t *q = FPA_QuestByIndex(i);
+		CHECK(q);
+		snprintf(actual, sizeof(actual), "%d %d %d %s", q->level, q->race->ridx, q->max_num, q->name);
+		CHECK(fgets(line, sizeof(line), ref));
+		line[strcspn(line, "\r\n")] = 0;
+		CHECK(!strcmp(actual, line));
+	}
+	CHECK(!FPA_QuestByIndex(2));
+	other = FPA_NewQuestProgress();
+	CHECK(other);
+	for (mask = 0; mask < 4; ++mask) {
+		progress = FPA_NewQuestProgress();
+		CHECK(progress && !FPA_IsQuest(progress, 0));
+		for (i = 0; i < 2; ++i) {
+			const fpa_quest_t *q = FPA_QuestByIndex(i);
+			CHECK(!FPA_QuestKill(progress, q->level - 1, q->race->ridx));
+			CHECK(!FPA_QuestKill(progress, q->level, 1));
+			if (mask & (1 << i)) {
+				CHECK(FPA_QuestKill(progress, q->level, q->race->ridx) == 1);
+				CHECK(!FPA_QuestKill(progress, q->level, q->race->ridx));
+			}
+		}
+		for (depth = 0; depth < 128; ++depth) {
+			for (added = -128; added <= 128; ++added) {
+				CHECK(fscanf(ref, "%d", &expected) == 1);
+				CHECK(FPA_NextDepth(progress, depth, added) == expected);
+			}
+		}
+		CHECK(FPA_IsQuest(other, 99) && FPA_IsQuest(other, 100));
+		free(progress);
+	}
+	free(other);
+	CHECK(fscanf(ref, "%d", &expected) == EOF && feof(ref));
+	fclose(ref);
+	FPA_QuestsShutdown();
+	CHECK(!FPA_QuestsInit(multi));
+	progress = FPA_NewQuestProgress();
+	CHECK(progress && !FPA_QuestKill(progress, 12, 619));
+	CHECK(FPA_NextDepth(progress, 11, 2) == 12);
+	CHECK(FPA_QuestKill(progress, 12, 619) == 1);
+	CHECK(FPA_NextDepth(progress, 11, 2) == 13);
+	free(progress);
+	FPA_QuestsShutdown();
+	FPA_RacesShutdown();
+	CHECK(!FPA_MonsterBases());
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(mixed));
+	{
+		const fpa_race_t *r = FPA_RaceByIndex(0);
+		CHECK(r && r->blow_count == 5);
+		CHECK(!strcmp(r->blows[0].effect, "NONE") && !r->blows[1].dice);
+		CHECK(r->blows[2].base == -21 && r->blows[2].m_bonus == 4);
+		CHECK(r->blows[3].dice == 1 && r->blows[3].sides == 8);
+		CHECK(r->blows[4].base == 10 && !r->blows[4].dice);
+	}
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(spells));
+	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_BR_FIRE]);
+	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_WEAVE]);
+	CHECK(FPA_RaceByIndex(0)->spell_flags[FPA_RSF_BA_ACID]);
+	CHECK(FPA_RaceByIndex(0)->freq_innate == 4 && FPA_RaceByIndex(0)->freq_spell == 4);
+	CHECK(FPA_RaceByIndex(1)->freq_innate == 50 && FPA_RaceByIndex(1)->freq_spell == 20);
+	CHECK(FPA_RaceByIndex(2)->freq_innate == 4 && !FPA_RaceByIndex(2)->freq_spell);
+	CHECK(!FPA_RaceByIndex(3)->freq_innate && FPA_RaceByIndex(3)->freq_spell == 4);
+	FPA_RacesShutdown();
+	CHECK(!load("monster_base.txt", FPA_BasesInit));
+	CHECK(!FPA_RacesInit(order));
+	CHECK(FPA_RaceByIndex(0)->flags[FPA_RF_ORC] && FPA_RaceByIndex(0)->flags[FPA_RF_SMART]);
+	CHECK(!FPA_RaceByIndex(0)->flags[FPA_RF_EVIL] && FPA_RaceByIndex(0)->base->flags[FPA_RF_EVIL]);
+	FPA_RacesShutdown();
+	FPA_WorldShutdown();
+	FPA_ConstantsShutdown();
+	CHECK(!FPA_QuestByIndex(0) && !FPA_RaceByIndex(0));
+	printf("%d ordered blows, ", blows);
+	puts("56 bases, 624 race records with spell flags, 2 quest targets and 131584 depth decisions passed");
+	return 0;
+}

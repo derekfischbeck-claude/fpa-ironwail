@@ -219,6 +219,11 @@ GLOBJS = \
 	gl_rmisc.o \
 	r_part.o \
 	r_world.o \
+	fpa_constants.o \
+	fpa_time.o \
+	fpa_world.o \
+	fpa_races.o \
+	fpa_quests.o \
 	fpa_ground.o \
 	fpa_level.o \
 	fpa_link.o \

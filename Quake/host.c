@@ -24,6 +24,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "fpa.h"
+#include "fpa_constants.h"
+#include "fpa_world.h"
+#include "fpa_quests.h"
 #include "bgmusic.h"
 #include "steam.h"
 #include <setjmp.h>
@@ -1379,6 +1382,32 @@ void Host_Frame (double time)
 	Con_Printf ("serverprofile: %2i clients %2i msec\n",  c,  m);
 }
 
+static void Host_LoadAngbandData (const char *file, int (*parse)(char *))
+{
+	char path[MAX_OSPATH];
+	char *data;
+	int line;
+
+	q_snprintf (path, sizeof(path), "gamedata/%s", file);
+	data = (char *)COM_LoadMallocFile (path, NULL);
+
+	// During conversion run-fpa.bat starts in the project root. Read the
+	// same file as Angband until the game packages its own gamedata.
+	if (!data)
+	{
+		q_snprintf (path, sizeof(path), "build/angband-fpa/game/lib/gamedata/%s", file);
+		data = (char *)COM_LoadMallocFile_TextMode_OSPath (path, NULL);
+		if (!data)
+			return;
+	}
+	line = parse (data);
+	free (data);
+	if (line)
+		Con_Printf ("Invalid or incomplete Angband data at %s line %d\n", path, line);
+	else
+		Con_Printf ("Angband data loaded from %s\n", path);
+}
+
 /*
 ====================
 Host_Init
@@ -1415,6 +1444,11 @@ void Host_Init (void)
 	Mod_Init ();
 	NET_Init ();
 	SV_Init ();
+	Host_LoadAngbandData ("constants.txt", FPA_ConstantsInit);
+	Host_LoadAngbandData ("world.txt", FPA_WorldInit);
+	Host_LoadAngbandData ("monster_base.txt", FPA_BasesInit);
+	Host_LoadAngbandData ("monster.txt", FPA_RacesInit);
+	Host_LoadAngbandData ("quest.txt", FPA_QuestsInit);
 
 	Con_Printf ("Exe: " __TIME__ " " __DATE__ " (%s %d-bit)\n", SDL_GetPlatform (), (int)sizeof(void*)*8);
 	Con_Printf ("%4.1f megabyte heap\n", host_parms->memsize/ (1024*1024.0));
@@ -1506,6 +1540,10 @@ void Host_Shutdown(void)
 // keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;
 
+	FPA_QuestsShutdown ();
+	FPA_RacesShutdown ();
+	FPA_WorldShutdown ();
+	FPA_ConstantsShutdown ();
 	Steam_Shutdown ();
 
 	AsyncQueue_Destroy (&async_queue);
