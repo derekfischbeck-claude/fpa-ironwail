@@ -301,14 +301,138 @@ static const char *blow_name(const char *const *names, const char *value)
 	return *names;
 }
 
+static const fpa_method_t *methods;
+
+const fpa_method_t *FPA_BlowMethods(void)
+{
+	return methods;
+}
+
+static void free_methods(void)
+{
+	while (methods) {
+		const fpa_method_t *next = methods->next;
+		const fpa_action_t *a = methods->actions;
+		while (a) {
+			const fpa_action_t *rest = a->next;
+			free((void *)a->text);
+			free((void *)a);
+			a = rest;
+		}
+		free((void *)methods->name);
+		free((void *)methods->description);
+		free((void *)methods);
+		methods = next;
+	}
+}
+
+static int same_name(const char *a, const char *b);
+
+/* message_lookup_by_name uses list-message.h order, excluding MSG_MAX. */
+static int message_index(const char *value)
+{
+	static const char *const names[] = {
+		"GENERIC", "BIRTH", "HIT", "MISS", "FLEE", "DROP",
+		"KILL", "LEVEL", "DEATH", "STUDY", "TELEPORT", "SHOOT",
+		"QUAFF", "ZAP_ROD", "WALK", "TPOTHER", "HITWALL", "EAT",
+		"STORE1", "STORE2", "STORE3", "STORE4", "DIG", "OPENDOOR",
+		"SHUTDOOR", "TPLEVEL", "BELL", "NOTHING_TO_OPEN", "LOCKPICK_FAIL", "STAIRS_DOWN",
+		"HITPOINT_WARN", "ACT_ARTIFACT", "USE_STAFF", "DESTROY", "MON_HIT", "MON_TOUCH",
+		"MON_PUNCH", "MON_KICK", "MON_CLAW", "MON_BITE", "MON_STING", "MON_BUTT",
+		"MON_CRUSH", "MON_ENGULF", "MON_CRAWL", "MON_DROOL", "MON_SPIT", "MON_GAZE",
+		"MON_WAIL", "MON_SPORE", "MON_BEG", "MON_INSULT", "MON_MOAN", "RECOVER",
+		"BLIND", "CONFUSED", "POISONED", "AFRAID", "PARALYZED", "DRUGGED",
+		"SPEED", "SLOW", "SHIELD", "BLESSED", "HERO", "BERSERK",
+		"BOLD", "PROT_EVIL", "INVULN", "SEE_INVIS", "INFRARED", "RES_ACID",
+		"RES_ELEC", "RES_FIRE", "RES_COLD", "RES_POIS", "STUN", "CUT",
+		"STAIRS_UP", "STORE_ENTER", "STORE_LEAVE", "STORE_HOME", "MONEY1", "MONEY2",
+		"MONEY3", "SHOOT_HIT", "STORE5", "LOCKPICK", "DISARM", "IDENT_BAD",
+		"IDENT_EGO", "IDENT_ART", "BR_ELEMENTS", "BR_FROST", "BR_ELEC", "BR_ACID",
+		"BR_GAS", "BR_FIRE", "BR_DISEN", "BR_CHAOS", "BR_SHARDS", "BR_SOUND",
+		"BR_LIGHT", "BR_DARK", "BR_NETHER", "BR_NEXUS", "BR_TIME", "BR_INERTIA",
+		"BR_GRAVITY", "BR_PLASMA", "BR_FORCE", "SUM_MONSTER", "SUM_AINU", "SUM_UNDEAD",
+		"SUM_ANIMAL", "SUM_SPIDER", "SUM_HOUND", "SUM_HYDRA", "SUM_DEMON", "SUM_DRAGON",
+		"SUM_HI_UNDEAD", "SUM_HI_DRAGON", "SUM_HI_DEMON", "SUM_WRAITH", "SUM_UNIQUE", "WIELD",
+		"QUIVER", "CURSED", "RUNE", "HUNGRY", "NOTICE", "AMBIENT_DAY",
+		"AMBIENT_NITE", "AMBIENT_DNG1", "AMBIENT_DNG2", "AMBIENT_DNG3", "AMBIENT_DNG4", "AMBIENT_DNG5",
+		"CREATE_TRAP", "SHRIEK", "CAST_FEAR", "HIT_GOOD", "HIT_GREAT", "HIT_SUPERB",
+		"HIT_HI_GREAT", "HIT_HI_SUPERB", "SPELL", "PRAYER", "KILL_UNIQUE", "KILL_KING",
+		"DRAIN_STAT", "MULTIPLY", "SCRAMBLE",
+	};
+	char *end;
+	unsigned long n = strtoul(value, &end, 10);
+	if (end != value)
+		return !end[strspn(end, " \t")] && n < sizeof(names) / sizeof(names[0]) ? (int)n : -1;
+	for (n = 0; n < sizeof(names) / sizeof(names[0]); ++n)
+		if (same_name(names[n], value))
+			return (int)n;
+	return -1;
+}
+
+int FPA_MethodsInit(char *text)
+{
+	fpa_method_t *m = NULL;
+	int line = 0;
+	if (methods)
+		return 0;
+	while (*text) {
+		char *key = next_line(&text), *value;
+		++line;
+		if (!*key || *key == '#')
+			continue;
+		if (m && !strcmp(key, "msg"))
+			continue;
+		value = strchr(key, ':');
+		if (!value)
+			goto fail;
+		*value++ = 0;
+		if (!strcmp(key, "name")) {
+			m = calloc(1, sizeof(*m));
+			if (!m)
+				goto fail;
+			m->next = methods;
+			methods = m;
+			if (!*value || !(m->name = copy_name(value)))
+				goto fail;
+		} else if (!m) {
+			goto fail;
+		} else if (!strcmp(key, "msg")) {
+			if (*value && (m->msgt = message_index(value)) < 0)
+				goto fail;
+		} else if (!strcmp(key, "desc")) {
+			if (!append_description(&m->description, value))
+				goto fail;
+		} else if (!strcmp(key, "act")) {
+			fpa_action_t *a = malloc(sizeof(*a));
+			if (!a)
+				goto fail;
+			a->next = m->actions;
+			m->actions = a;
+			a->text = copy_name(value);
+			if (!*value || !a->text)
+				goto fail;
+			++m->num_messages;
+		} else {
+			int n;
+			if (!read_number(value, &n) || n < 0)
+				goto fail;
+			if (!strcmp(key, "cut")) m->cut = !!n;
+			else if (!strcmp(key, "stun")) m->stun = !!n;
+			else if (!strcmp(key, "miss")) m->miss = !!n;
+			else if (!strcmp(key, "phys")) m->phys = !!n;
+			else goto fail;
+		}
+	}
+	if (methods)
+		return 0;
+fail:
+	free_methods();
+	return line ? line : 1;
+}
+
 static int parse_blow(fpa_race_t *r, char *value)
 {
-	/* Names from Angband 4.2.6 blow_methods.txt and blow_effects.txt. */
-	static const char *const methods[] = {
-		"HIT", "TOUCH", "PUNCH", "KICK", "CLAW", "BITE", "STING", "BUTT",
-		"CRUSH", "ENGULF", "CRAWL", "DROOL", "SPIT", "GAZE", "WAIL",
-		"SPORE", "BEG", "INSULT", "MOAN", NULL
-	};
+	/* Names from Angband 4.2.6 blow_effects.txt. */
 	static const char *const effects[] = {
 		"NONE", "HURT", "POISON", "DISENCHANT", "DRAIN_CHARGES", "EAT_GOLD",
 		"EAT_ITEM", "EAT_FOOD", "EAT_LIGHT", "ACID", "ELEC", "FIRE", "COLD",
@@ -328,7 +452,9 @@ static int parse_blow(fpa_race_t *r, char *value)
 				return 0;
 		}
 	}
-	blow.method = blow_name(methods, value);
+	for (blow.method = methods; blow.method; blow.method = blow.method->next)
+		if (!strcmp(blow.method->name, value))
+			break;
 	blow.effect = blow_name(effects, effect ? effect : "NONE");
 	if (!blow.method || !blow.effect)
 		return 0;
@@ -1009,6 +1135,7 @@ void FPA_RacesShutdown(void)
 	free_visuals();
 	free_bases(bases);
 	free_pain();
+	free_methods();
 	free_kinds();
 	bases = NULL;
 }

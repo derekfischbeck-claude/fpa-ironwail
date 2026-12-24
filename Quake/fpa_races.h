@@ -64,8 +64,21 @@ typedef struct fpa_base_s {
 	unsigned char flags[FPA_RF_MAX];
 } fpa_base_t;
 
+typedef struct fpa_action_s {
+	const char *text;
+	const struct fpa_action_s *next;
+} fpa_action_t;
+
+typedef struct fpa_method_s {
+	const struct fpa_method_s *next;
+	const char *name, *description;
+	const fpa_action_t *actions;
+	int cut, stun, miss, phys, msgt, num_messages;
+} fpa_method_t;
+
 typedef struct {
-	const char *method, *effect;
+	const fpa_method_t *method;
+	const char *effect;
 	int base, dice, sides, m_bonus;
 } fpa_blow_t;
 
@@ -144,6 +157,8 @@ const char *FPA_RaceSpellMessage (const fpa_race_t *race, int spell, fpa_altmsg_
 int FPA_VisualsInit (char *text);
 unsigned char FPA_RaceFlickerColor (const fpa_race_t *race, unsigned int frame);
 int FPA_DropKindsInit (char *text);
+int FPA_MethodsInit (char *text);
+const fpa_method_t *FPA_BlowMethods (void);
 int FPA_PainInit (char *text);
 int FPA_BasesInit (char *text);
 const fpa_base_t *FPA_MonsterBases (void);

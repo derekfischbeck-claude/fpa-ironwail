@@ -67,6 +67,12 @@ int main(int argc, char **argv)
 	char **keys = declared_cycles(argv[1]);
 	if (!keys)
 		return 3;
+	for (const struct blow_method *m = &blow_methods[1]; m; m = m->next) {
+		printf("%s:%d:%d:%d:%d:%d:%d:%s\n", m->name, m->cut, m->stun, m->miss,
+			m->phys, m->msgt, m->num_messages, m->desc);
+		for (const struct blow_message *a = m->messages; a; a = a->next)
+			printf("+%s\n", a->act_msg);
+	}
 	for (b = rb_info; b; b = b->next) {
 		printf("%s:%c:%d:%s:", b->name, b->d_char, b->pain->pain_idx, b->text);
 		print_flags(b->flags);
