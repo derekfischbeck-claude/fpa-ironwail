@@ -252,7 +252,7 @@ void V_DriftPitch (void)
 */
 
 cshift_t cshift_empty = { {130,80,50}, 0 };
-static cshift_t cshift_water = { {130,80,50}, 128 };
+static cshift_t cshift_water = { {40,46,28}, 70 };	// fpa: a pond's brown-green
 static cshift_t cshift_slime = { {0,25,5}, 150 };
 static cshift_t cshift_lava = { {255,80,0}, 150 };
 

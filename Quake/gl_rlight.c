@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "fpa.h"
 #include "fpa_ground.h"
 #include "fpa_land.h"
+#include "fpa_water.h"
 #include "fpa_stars.h"
 
 extern cvar_t r_flatlightstyles; //johnfitz
@@ -148,6 +149,7 @@ static int fpa_gridcell = 8;	// units a cell: 8, or 32 in Angband's levels, whos
 #define FPA_PLAIN_COLOR	77		// a solid cell with no surface on it: dull grey
 #define FPA_GRID_MAX	1024		// an Angband level, 200 squares of 128 units, is 800 cells of 32
 #define FPA_MIXED_ALPHA	100		// a cell a wall only partly fills: the shaders look at its units (FPA_BuildFine)
+#define FPA_LEAF_ALPHA	110		// the same, with nothing but leaves and branches in it: some of the sky's light finds a way (FPA_PlantPut)
 #define FPA_SKY_ALPHA	200		// a sky cell: solid, but open to the sky (the shaders' FPA_IsSky)
 
 cvar_t	fpa_light_trace = {"fpa_light_trace", "1", CVAR_NONE};
@@ -167,6 +169,9 @@ static unsigned	fpa_entsig;			// which brush entities are shown, and where
 static unsigned	*fpa_words;			// the partly filled cells, a unit at a time (FPA_BuildFine)
 static int		fpa_numwords, fpa_maxwords, fpa_numfine;
 static int		fpa_finerows;		// the card's room for them, rows of 4096 words
+static double	fpa_turnnow;
+extern int		fpa_seasondays;
+extern double	fpa_dayturns;
 static int		*fpa_sparewords, fpa_numspare, fpa_roomspare;	// places of cells that are partly filled no longer (FPA_LandRelight)
 static short	(*fpa_landcells)[2];	// each column's lowest and highest cell that the land's surface is in
 static byte		*fpa_filled;		// how full each of them is, 0-255
@@ -196,7 +201,7 @@ static void FPA_BuildOpenness (const byte *cells)
 	occ = (byte *) malloc (n);
 	tmp = (byte *) malloc (n);
 	for (i = 0; i < n; i++)
-		occ[i] = cells[i*4+3] == FPA_MIXED_ALPHA ? fpa_filled[i] : cells[i*4+3] ? 255 : 0;
+		occ[i] = cells[i*4+3] == FPA_MIXED_ALPHA ? fpa_filled[i] : cells[i*4+3] == FPA_LEAF_ALPHA ? 0 : cells[i*4+3] ? 255 : 0;
 
 	size[0] = sx; size[1] = sy; size[2] = sz;
 	step[0] = 1; step[1] = sx; step[2] = sx * sy;
@@ -250,6 +255,7 @@ typedef struct {
 	vec3_t	color;
 	int		style;
 	qboolean	out;		// put out
+	int			night;		// lit at dusk and put out in the morning: 1, and 2 or 3 as it last was (2 day)
 	float	burn;			// how high it burns, 1 full; out, its embers fade below FPA_EMBERS
 	float	smoke;
 } fpafixedlight_t;
@@ -303,6 +309,15 @@ static void FPA_BurnFixed (void)
 	{
 		fpafixedlight_t	*l = &fpa_fixed[i];
 		vec3_t			at, up = {0.f, 0.f, 24.f};
+		if (l->night)
+		{	// lit as the sun nears the ground, out again when it is as high in the morning; one put out or lit by hand stays so till then
+			int now = r_framedata.fpasun[2] > 0.06f ? 2 : 3;
+			if (l->night == 1)
+				l->burn = now == 3;		// as it is when you come
+			if (l->night != now)
+				l->out = now == 2;
+			l->night = now;
+		}
 		if (!l->out)
 		{
 			l->burn = q_min (1.f, l->burn + dt * (l->burn < 0.3f ? 0.25f : 0.5f));
@@ -324,7 +339,8 @@ static void FPA_BurnFixed (void)
 FPA_LoadFixedLights
 
 Reads the map's fpa_light entities: "origin", "light" (its reach in units,
-as Quake's light entities: 300 if not given), "_color", "style".
+as Quake's light entities: 300 if not given), "_color", "style",
+"night" (1: lit from dusk to morning).
 =============
 */
 static void FPA_LoadFixedLights (void)
@@ -359,6 +375,8 @@ static void FPA_LoadFixedLights (void)
 				l.radius = atof (value);
 			else if (!strcmp (key, "_color"))
 				sscanf (value, "%f %f %f", &l.color[0], &l.color[1], &l.color[2]);
+			else if (!strcmp (key, "night"))
+				l.night = atoi (value) != 0;
 			else if (!strcmp (key, "style"))
 				l.style = CLAMP (0, atoi (value), 255);
 		}
@@ -795,6 +813,56 @@ static void FPA_MakeFine (byte *cells, int i, int x, int y, int z, qboolean befo
 	cells[i * 4 + 3] = FPA_MIXED_ALPHA;
 }
 
+static byte	*fpa_plantcells;	// the grid being built
+
+static void FPA_PlantPut (const vec3_t at, const byte *color)
+{
+	int			i, k, c[3], u[3];
+	unsigned	*w, bit;
+	byte		*cell;
+
+	for (k = 0; k < 3; k++)
+	{
+		u[k] = (int) floor (at[k] - fpa_gridorigin[k]);
+		c[k] = u[k] >> 3;
+		if (u[k] < 0 || c[k] >= fpa_gridsize[k])
+			return;
+	}
+	i = c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2]);
+	cell = fpa_plantcells + i * 4;
+	if (cell[3] && cell[3] != FPA_MIXED_ALPHA && cell[3] != FPA_LEAF_ALPHA)
+		return;
+	if (!cell[3])
+	{
+		FPA_FineCell (fpa_plantcells, i);
+		cell[3] = FPA_LEAF_ALPHA;
+	}
+	w = fpa_words + fpa_words[i];
+	k = (u[0] & 7) + 8 * (u[1] & 7) + 64 * (u[2] & 7);
+	bit = 1u << (k & 31);
+	if (w[k >> 5] & bit)
+		return;
+	w[k >> 5] |= bit;
+	if (!fpa_filled[i])
+		memcpy (cell, color, 3);
+	fpa_filled[i] = q_min (fpa_filled[i] + ((u[0] ^ u[1] ^ u[2]) & 1), 255);	// 512 units a cell
+	for (k = 0; k < 3; k++)		// the color of what is in it, on the whole
+		cell[k] += ((int) color[k] - cell[k]) / 8;
+}
+
+/*
+=============
+FPA_PlantSeason
+
+The year's first quarter is spring (FPA_SetupSky).
+=============
+*/
+int FPA_PlantSeason (void)
+{
+	static const int	skins[4] = {5, 0, 1, 6};
+	return skins[(int) floor (fpa_turnnow / (fpa_seasondays * fpa_dayturns)) & 3];
+}
+
 static void FPA_BuildFine (byte *cells)
 {
 	int			x, y, z, i, k, n, rows;
@@ -817,6 +885,8 @@ static void FPA_BuildFine (byte *cells)
 		for (y = 0; y < fpa_gridsize[1]; y++)
 			for (x = 0; x < fpa_gridsize[0]; x++, i++)
 				FPA_MakeFine (cells, i, x, y, z, false);
+	fpa_plantcells = cells;
+	FPA_PlantBits (FPA_PlantPut);
 
 	data = cl.worldmodel->entities;
 	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
@@ -975,7 +1045,7 @@ qboolean FPA_SpotsOn (void)
 	return fpa_light_spots.value && fpa_numfine && r_framedata.fpagridsize[3] && framebufs.scene.samples <= 1;
 }
 
-static void FPA_BindSpots (void)
+void FPA_BindSpots (void)
 {
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, fpa_spotbuffer, 0, FPA_SPOTS_BYTES);
 	GL_BindImageTextureFunc (6, fpa_spotpicture, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
@@ -1146,7 +1216,7 @@ static void FPA_BuildProbes (void)
 			if (c[k] < 0 || c[k] >= fpa_gridsize[k])
 				break;
 		}
-		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~FPA_MIXED_ALPHA) == 0)
+		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~(FPA_MIXED_ALPHA | FPA_LEAF_ALPHA)) == 0)
 			fpa_probelist[fpa_numprobes++] = i;
 	}
 	fpa_stirred = (int *) realloc (fpa_stirred, n * sizeof (int));
@@ -2577,6 +2647,9 @@ static void FPA_BuildSnowField (const byte *cells)
 		{
 			int i = y * nx + x;
 			zref = zrefs[i];
+			z = (((nz - 1) * ny + y) * nx + x) * 4 + 3;
+			if (cells[z] && cells[z] != FPA_SKY_ALPHA && fpa_land.on)
+				continue;	// no sky over it: outside the map, where there is nothing to shade the ground
 			fpa_groundover[i] = kind[i] == 2 ? FPA_G_ROOF : kind[i] >= 3 ? FPA_G_SOLID : FPA_G_OPEN;
 			for (z = zref + 1; z < nz; z++)
 				if (cells[((z * ny + y) * nx + x) * 4 + 3] && cells[((z * ny + y) * nx + x) * 4 + 3] != FPA_SKY_ALPHA)
@@ -2990,7 +3063,7 @@ void FPA_LandRelight (int x0, int y0, int x1, int y1)
 							}
 							k = qx + nx * (qy + ny * qz);
 							a = fpa_mapcells[k * 4 + 3];
-							sum += a == FPA_MIXED_ALPHA ? fpa_filled[k] : a ? 255 : 0;
+							sum += a == FPA_MIXED_ALPHA ? fpa_filled[k] : a == FPA_LEAF_ALPHA ? 0 : a ? 255 : 0;
 						}
 				part[i] = sum / 125;
 			}
@@ -3024,7 +3097,7 @@ void FPA_LandRelight (int x0, int y0, int x1, int y1)
 			{
 				int		c[3] = {(int) ((fpa_probeorigin[0] + x * FPA_PROBE_SPACING - fpa_gridorigin[0]) / 8.f), (int) ((fpa_probeorigin[1] + y * FPA_PROBE_SPACING - fpa_gridorigin[1]) / 8.f),
 							(int) ((fpa_probeorigin[2] + z * FPA_PROBE_SPACING - fpa_gridorigin[2]) / 8.f)};
-				if (c[0] >= nx || c[1] >= ny || c[2] >= nz || (fpa_mapcells[4 * (c[0] + nx * (c[1] + ny * c[2])) + 3] & ~FPA_MIXED_ALPHA))
+				if (c[0] >= nx || c[1] >= ny || c[2] >= nz || (fpa_mapcells[4 * (c[0] + nx * (c[1] + ny * c[2])) + 3] & ~(FPA_MIXED_ALPHA | FPA_LEAF_ALPHA)))
 					continue;
 				k = x + fpa_probesize[0] * (y + fpa_probesize[1] * z);
 				for (i = 0; i < fpa_numprobes && fpa_probelist[i] != k; i++)
@@ -3055,6 +3128,7 @@ void FPA_BuildLightGrid (void)
 	fpa_gridcell = FPA_IsLevel (cl.worldmodel->name) ? 32 : 8;
 	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
 	FPA_LandLoad (cl.worldmodel->name, false);
+	FPA_PlantsLoad (cl.worldmodel->name);
 	for (i = 0; i < 3; i++)
 	{
 		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
@@ -3606,6 +3680,7 @@ void FPA_SetFrameLightGrid (void)
 
 	FPA_SetupSky ();
 	FPA_LandFrame ();
+	FPA_WaterFrame (r_framedata.fpaskyhorizon[3], fpa_ground.table);
 	FPA_SkyViewport (&vx, &vy, &vw, &vh);
 	r_framedata.fpaskyview[0] = (float) vx;
 	r_framedata.fpaskyview[1] = (float) vy;
@@ -4958,6 +5033,14 @@ void FPA_SetupSky (void)
 		for (i = 0; i < 3; i++)
 			r_framedata.fogdata[i] = r_framedata.skyfogdata[i] = q_min (c * (i == 2 ? 1.03f : 1.f), 1.f);
 		r_framedata.fogdata[3] = t;
+	}
+	if (FPA_InWater (r_refdef.vieworg))
+	{	// under a pond: half as clear at every 2.5 m, brown-green
+		static const float	murk[3] = {0.62f, 0.66f, 0.38f};
+		for (i = 0; i < 3; i++)
+			r_framedata.fogdata[i] = r_framedata.skyfogdata[i] = r_framedata.fpaskylight[i] * murk[i] * 0.8f;
+		r_framedata.fogdata[3] = 1.f / (70.f * 70.f);
+		r_framedata.skyfogdata[3] = 1.f;
 	}
 }
 

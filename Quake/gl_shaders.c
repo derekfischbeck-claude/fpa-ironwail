@@ -352,6 +352,8 @@ void GL_CreateShaders (void)
 	for (dither = 0; dither < 3; dither++)
 		glprogs.fpa_spotworld[dither] = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world light by the spot|OIT 0; DITHER %d; MODE 0; FPA_THIN 1; FPA_SPOTS 1", dither); // fpa
 	glprogs.fpa_spotfind = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world find spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2"); // fpa
+	glprogs.fpa_water = GL_CreateProgram (fpa_water_vertex_shader, fpa_water_fragment_shader, "fpa water|FPA_THIN 1; FPA_MIRROR 0"); // fpa
+	glprogs.fpa_mirror = GL_CreateProgram (fpa_water_vertex_shader, fpa_water_fragment_shader, "fpa water mirror|FPA_THIN 1; FPA_MIRROR 1"); // fpa
 	glprogs.fpa_landdepth = GL_CreateProgram (fpa_land_vertex_shader, fpa_depth_fragment_shader, "fpa land depth"); // fpa
 	glprogs.fpa_landfind = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land finds spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2; FPA_LAND 1"); // fpa
 	for (mode = 0; mode < 2; mode++)
@@ -380,6 +382,13 @@ void GL_CreateShaders (void)
 				for (poseverttype = 0; poseverttype < 3; poseverttype++) 
 					glprogs.alias[oit][mode][alphatest][poseverttype] =
 					GL_CreateProgram (alias_vertex_shader, alias_fragment_shader, "alias|OIT %d; MODE %d; ALPHATEST %d; POSEVERTTYPE %d", oit, mode, alphatest, poseverttype);
+
+	for (alphatest = 0; alphatest < 2; alphatest++)	// fpa: what stands still, its light by the spot
+		for (poseverttype = 0; poseverttype < 3; poseverttype++)
+			for (mode = 0; mode < 5; mode++)
+				glprogs.fpa_prop[mode][alphatest][poseverttype] =
+				GL_CreateProgram (alias_vertex_shader, alias_fragment_shader, "fpa props|OIT 0; MODE %d; ALPHATEST %d; POSEVERTTYPE %d; FPA_PROP %d; FPA_SPOTS %d",
+					mode < 3 ? mode : 0, alphatest, poseverttype, 1 + alphatest, mode < 3 ? 1 : mode - 1);
 
 	glprogs.debug3d = GL_CreateProgram (debug3d_vertex_shader, debug3d_fragment_shader, "debug3d");
 

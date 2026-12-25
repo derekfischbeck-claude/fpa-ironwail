@@ -13,6 +13,7 @@ of the License, or (at your option) any later version.
 #include "quakedef.h"
 #include "fpa.h"
 #include "fpa_land.h"
+#include "fpa_water.h"
 
 fpaland_t	fpa_land;
 
@@ -92,10 +93,11 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 		fpa_land.v[i][3] = fpa_land.v[i][0];
 	}
 	memcpy (fpa_land.mat, file + 20 + n * 4, n * 4);
-	free (file);
 	fpa_land.highest = FPA_NO_LAND;
 	fpa_land.on = true;
 	FPA_LandChanged (0, 0, w, h);
+	FPA_WaterLoad (file + 20 + n * 8, (int) com_filesize - (20 + n * 8));
+	free (file);
 	Con_DPrintf ("FPA: land, %d by %d squares\n", w, h);
 }
 
@@ -393,14 +395,15 @@ static float FPA_LandHeap (float x, float y, float r, float vol, const byte *mat
 			qboolean	slid = false;
 			for (k = y0; k <= y1; k++)
 				for (i = x0; i <= x1; i++)
-					for (m = 0; m < 2; m++)
-					{
+					for (m = 0; m < 4; m++)
+					{	// east, north, and the two corners between, so a hole is round
+						static const signed char	to[4][2] = {{1, 0}, {0, 1}, {1, 1}, {-1, 1}};
 						float	*a = fpa_land.v[k * w + i], *b, *t, over;
-						if ((m ? k : i) == (m ? y1 : x1))
+						if (i + to[m][0] > x1 || i + to[m][0] < x0 || k + to[m][1] > y1)
 							continue;
-						b = a + (m ? w * 4 : 4);
+						b = a + (to[m][1] * w + to[m][0]) * 4;
 						if (b[0] > a[0]) { t = a; a = b; b = t; }
-						over = a[0] - b[0] - (a[0] > a[3] + 0.4f ? DIG_LOOSE : q_max (DIG_BANK, a[3] - b[3]));
+						over = a[0] - b[0] - (a[0] > a[3] + 0.4f ? DIG_LOOSE : q_max (DIG_BANK, a[3] - b[3])) * (m > 1 ? 1.414f : 1.f);
 						if (over <= 0.05f)
 							continue;
 						if (a[0] > a[3] + 0.4f)
@@ -582,8 +585,6 @@ numbers (gl_shaders.h fpa_land_vertex_shader). Drawn in the world's own passes
 (r_world.c R_DrawBrushModels) by the world's own fragment shader, so it is lit as the world is.
 =============
 */
-#define FPA_LAND_PATCH	8
-
 static GLuint	fpa_landtexture, fpa_landmats, fpa_landindexes;
 static int		fpa_landonw, fpa_landonh;		// their size on the card
 static float	(*fpa_landpatch)[2];			// each patch's lowest and highest
@@ -656,6 +657,35 @@ void FPA_LandFrame (void)
 	u[2] = u[3] = -1;
 }
 
+void FPA_LandBind (void)
+{
+	GL_BindNative (GL_TEXTURE24, GL_TEXTURE_2D, fpa_landtexture);
+	GL_BindNative (GL_TEXTURE25, GL_TEXTURE_2D, fpa_landmats);
+}
+
+void FPA_DrawPatches (const float (*patches)[4], int n)
+{
+	GLuint	buf;
+	GLbyte	*ofs;
+	int		i;
+
+	if (!fpa_landindexes)
+	{
+		unsigned short	ix[FPA_LAND_PATCH * FPA_LAND_PATCH * 6];
+		for (i = 0; i < (int) countof (ix); i++)
+		{
+			static const byte	corner[6][2] = {{0, 0}, {1, 1}, {1, 0}, {0, 0}, {0, 1}, {1, 1}};	// clockwise from above, as Quake's
+			int		q = i / 6;
+			ix[i] = (unsigned short) ((q / FPA_LAND_PATCH + corner[i % 6][1]) * (FPA_LAND_PATCH + 1) + q % FPA_LAND_PATCH + corner[i % 6][0]);
+		}
+		fpa_landindexes = GL_CreateBuffer (GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW, "fpa land", sizeof (ix), ix);
+	}
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, patches, n * sizeof (*patches), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*patches));
+	GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, fpa_landindexes);
+	GL_DrawElementsInstancedFunc (GL_TRIANGLES, FPA_LAND_PATCH * FPA_LAND_PATCH * 6, GL_UNSIGNED_SHORT, NULL, n);
+}
+
 void FPA_DrawLand (int pass)
 {
 	static float	(*sent)[4];
@@ -663,8 +693,6 @@ void FPA_DrawLand (int pass)
 	int				x, y, i, n = 0, pw = (fpa_land.w + FPA_LAND_PATCH - 1) / FPA_LAND_PATCH, ph = (fpa_land.h + FPA_LAND_PATCH - 1) / FPA_LAND_PATCH;
 	unsigned		state = GLS_CULL_BACK | GLS_ATTRIBS (0) | GLS_BLEND_OPAQUE;
 	texture_t		*turf = NULL;
-	GLuint			buf;
-	GLbyte			*ofs;
 
 	if (!fpa_land.on || !fpa_landpatch || !glprogs.fpa_land[0])
 		return;
@@ -684,17 +712,6 @@ void FPA_DrawLand (int pass)
 		}
 	if (!n)
 		return;
-	if (!fpa_landindexes)
-	{
-		unsigned short	ix[FPA_LAND_PATCH * FPA_LAND_PATCH * 6];
-		for (i = 0; i < (int) countof (ix); i++)
-		{
-			static const byte	corner[6][2] = {{0, 0}, {1, 1}, {1, 0}, {0, 0}, {0, 1}, {1, 1}};	// clockwise from above, as Quake's
-			int		q = i / 6;
-			ix[i] = (unsigned short) ((q / FPA_LAND_PATCH + corner[i % 6][1]) * (FPA_LAND_PATCH + 1) + q % FPA_LAND_PATCH + corner[i % 6][0]);
-		}
-		fpa_landindexes = GL_CreateBuffer (GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW, "fpa land", sizeof (ix), ix);
-	}
 	for (i = 0; i < cl.worldmodel->numtextures; i++)
 		if (cl.worldmodel->textures[i] && !strcmp (cl.worldmodel->textures[i]->name, "pasture"))
 			turf = cl.worldmodel->textures[i];
@@ -706,11 +723,9 @@ void FPA_DrawLand (int pass)
 	GL_SetState (state);
 	GL_Bind (GL_TEXTURE0, turf ? turf->gltexture : greytexture);
 	GL_Bind (GL_TEXTURE2, greytexture);
-	GL_BindNative (GL_TEXTURE24, GL_TEXTURE_2D, fpa_landtexture);
-	GL_BindNative (GL_TEXTURE25, GL_TEXTURE_2D, fpa_landmats);
-	GL_Upload (GL_SHADER_STORAGE_BUFFER, sent, n * sizeof (*sent), &buf, &ofs);
-	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*sent));
-	GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, fpa_landindexes);
-	GL_DrawElementsInstancedFunc (GL_TRIANGLES, FPA_LAND_PATCH * FPA_LAND_PATCH * 6, GL_UNSIGNED_SHORT, NULL, n);
+	FPA_LandBind ();
+	if (fpa_watertexture)
+		GL_BindNative (GL_TEXTURE26, GL_TEXTURE_2D, fpa_watertexture);
+	FPA_DrawPatches (sent, n);
 	GL_EndGroup ();
 }

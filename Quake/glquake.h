@@ -509,6 +509,9 @@ void FPA_GroundLine (const char *line);	// the server's "ground" and "quarter" l
 void FPA_DrawSkyPicture (void);
 qboolean FPA_SpotsOn (void);
 void FPA_FindSpots (void);
+void FPA_BindSpots (void);
+void FPA_DrawStill (int pass);	// r_alias.c: what stands still (FPA_IsProp): 0 its depth, 1 its spots of light found
+qboolean FPA_IsProp (const struct entity_s *e);	// fpa_link.c
 void FPA_LightSpots (void);
 
 extern gpulightbuffer_t r_lightbuffer;
@@ -619,6 +622,7 @@ typedef struct glprogs_s {
 	GLuint		skycubemap[2][2];	// [anim][dither]
 	GLuint		skyboxside[2];		// [dither]
 	GLuint		alias[2][3][2][3];	// [OIT][mode:standard/dithered/noperspective][alpha test][poseverttype]
+	GLuint		fpa_prop[5][2][3];	// fpa: what stands still: [as alias's mode, its light by the spot; 3 finding the spots; 4 its depth alone][alpha test][poseverttype]
 	GLuint		sprites[2];			// [dither]
 	GLuint		particles[2][2];	// [OIT][dither]
 	GLuint		debug3d;
@@ -632,6 +636,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_thinworld[2][3][3];	// world, for maps with thin walls
 	GLuint		fpa_spotworld[3];		// the same, its light worked out by the spot
 	GLuint		fpa_spotfind;
+	GLuint		fpa_water, fpa_mirror;	// water on the land, what stands in it (fpa_water.c)
 	GLuint		fpa_landdepth, fpa_landfind, fpa_land[2];	// the land (fpa_land.c), its light by the pixel or by the spot
 	GLuint		fpa_spots;
 	GLuint		fpa_air;

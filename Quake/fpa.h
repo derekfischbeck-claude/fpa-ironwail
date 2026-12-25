@@ -49,6 +49,9 @@ int			FPA_Lights (float (*out)[8], int max, qboolean steady);	// gl_rlight.c: th
 int			FPA_PieceLights (float (*out)[8], int max);	// and of smashed torches still burning
 int			FPA_LightTable (float (*pos)[4], float (*color)[4], int max);	// gl_rlight.c: every light standing in the level by its number: place and reach (0: none), color now
 qboolean	FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell, qboolean all);	// gl_rlight.c: what the props' leaves and branches keep off, by the column
+void		FPA_PlantsLoad (const char *mapname);	// gl_rlight.c: a map's own trees, bushes and stones
+void		FPA_PlantBits (void (*put) (const vec3_t at, const byte *color));	// gl_rlight.c: every unit they fill
+int			FPA_PlantSeason (void);		// gl_rlight.c: the skin plants wear now, but for snow
 int			FPA_SnowPosts (const vec3_t eye, float range, float *out, int max);	// gl_rlight.c: the props' posts within range, x y radius height each
 
 // fpa_level.c

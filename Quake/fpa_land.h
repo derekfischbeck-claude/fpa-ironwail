@@ -14,6 +14,7 @@ of the License, or (at your option) any later version.
 
 #define FPA_LAND_CELL	8
 #define FPA_NO_LAND		-1e6f
+#define FPA_LAND_PATCH	8			// squares a patch, as drawn
 
 enum { FPA_EARTH, FPA_SAND, FPA_STONY, FPA_MATS };	// how much of each shows at a corner, 0-255; the rest is turf
 
@@ -41,6 +42,8 @@ void		FPA_LandChanged (int x0, int y0, int x1, int y1);	// corners whose height 
 void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace);	// world.c: the land in the way of a move
 void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a walking body has moved
 void		FPA_LandFrame (void);			// gl_rlight.c: what changed goes to the card and into the light
+void		FPA_LandBind (void);
+void		FPA_DrawPatches (const float (*patches)[4], int n);	// patches of squares, by their first corners; the program places them
 void		FPA_DrawLand (int pass);		// r_world.c, as the brush models: 0 depth, 1 spots found, 2 drawn
 
 // digging, one stroke of the shovel after another: +fpa_dig held, or +attack with the shovel

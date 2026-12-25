@@ -403,6 +403,11 @@ NOISE_FUNCTIONS
 "#ifndef FPA_THIN\n"\
 "#define FPA_THIN 1\n"\
 "#endif\n"\
+"// how often FPA_Cast goes on through a cell of leaves\n"\
+"#ifndef FPA_LEAVES\n"\
+"#define FPA_LEAVES 0.\n"\
+"#endif\n"\
+"float FPA_Leaf = -1.;	// how much of the sky's own light the leaves have let by so far (FPA_SkyOpen)\n"\
 "layout(binding=3) uniform sampler3D FPAGridTex;\n"\
 "layout(binding=13) uniform usampler2D FPAFineTex;	// gl_rlight.c FPA_BuildFine\n"\
 "layout(binding=14) uniform sampler2D FPALeadTex;	// a window's lead: 1 where it stands in the light\n"\
@@ -616,7 +621,9 @@ NOISE_FUNCTIONS
 "		}\n"\
 "		float t1 = min(min(tmax.x, min(tmax.y, tmax.z)), tend);\n"\
 "		vec3 n;\n"\
-"		if (FPA_IsMixed(s) && FPA_Fine(cell, pa, dir, t, t1, 0.5, th, n))\n"\
+"		// a crown lets some of the sky's own light by, cell after cell of leaves the less\n"\
+"		bool by = FPA_LEAVES > 0. && s > 0.41 && s < 0.45 && fract(sin(dot(vec3(cell) + dir * 7., vec3(12.99, 78.23, 37.72))) * 43758.5) < FPA_LEAVES;\n"\
+"		if (!by && FPA_IsMixed(s) && FPA_Fine(cell, pa, dir, t, t1, 0.5, th, n))\n"\
 "		{\n"\
 "			hit = a + dir * (th * FPAGrid.w);\n"\
 "			hitcell = cell;\n"\
@@ -654,6 +661,15 @@ NOISE_FUNCTIONS
 "	return a > 0.6 && a < 0.9;\n"\
 "}\n"\
 "\n"\
+"// fpa: the sky's light met a leaf in a cell of nothing else: it goes on, dimmer\n"\
+"bool FPA_LeafBy(float a)\n"\
+"{\n"\
+"	if (FPA_Leaf < 0. || a < 0.41)\n"\
+"		return false;\n"\
+"	FPA_Leaf *= 0.88;\n"\
+"	return true;\n"\
+"}\n"\
+"\n"\
 "// fpa: true if the first solid cell from a along the unit direction dir is sky:\n"\
 "// the sky is open that way (the sun, the moon, rain falling)\n"\
 "bool FPA_SkyVisible(vec3 a, vec3 dir)\n"\
@@ -686,7 +702,7 @@ NOISE_FUNCTIONS
 "	float t = 0., th;\n"\
 "	vec3 n;\n"\
 "	if (fine && all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) && FPA_IsMixed(texelFetch(FPAGridTex, cell, 0).a)\n"\
-"		&& FPA_Fine(cell, pa, dir, 0., min(tmax.x, min(tmax.y, tmax.z)), 0.0093, th, n))\n"\
+"		&& FPA_Fine(cell, pa, dir, 0., min(tmax.x, min(tmax.y, tmax.z)), 0.0093, th, n) && !FPA_LeafBy(texelFetch(FPAGridTex, cell, 0).a))\n"\
 "		return false;\n"\
 "	vec4 g = all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, FPAGridSize.xyz)) ? texelFetch(FPAGridTex, cell, 0) : vec4(1.);\n"\
 "	for (int i = 0; i < 640; i++)\n"\
@@ -698,10 +714,20 @@ NOISE_FUNCTIONS
 "		float s = g.a;\n"\
 "		if (s > 0.5)\n"\
 "			return s < 0.9;\n"\
-"		if (fine && FPA_IsMixed(s) && FPA_Fine(cell, pa, dir, t, min(tmax.x, min(tmax.y, tmax.z)), 0.0093, th, n))\n"\
+"		if (fine && FPA_IsMixed(s) && FPA_Fine(cell, pa, dir, t, min(tmax.x, min(tmax.y, tmax.z)), 0.0093, th, n) && !FPA_LeafBy(s))\n"\
 "			return false;\n"\
 "	}\n"\
 "	return false;\n"\
+"}\n"\
+"\n"\
+"// fpa: how much of the sky's own light comes down on a, some of it through leaves\n"\
+"float FPA_SkyOpen(vec3 a)\n"\
+"{\n"\
+"	FPA_Leaf = 1.;\n"\
+"	bool open = FPA_SkyVisible(a, normalize(vec3(0.15, -0.1, 1.)));\n"\
+"	float much = open ? FPA_Leaf : 0.;\n"\
+"	FPA_Leaf = -1.;\n"\
+"	return much;\n"\
 "}\n"\
 "\n"\
 "// fpa: true if the sun shines on a; near you and with the sun low, the strips say\n"\
@@ -1757,6 +1783,100 @@ WORLD_VERTEX_BUFFER
 "	FPASpot	FPASpots[FPA_SPOTS_MAX];\n"\
 "};\n"\
 
+// fpa: this pixel's spot, for the world, the land and the models that stand still (FPA_PROP 1,
+// 2 with leaves): from fpa_at, fpa_pos and fpa_front
+#define FPA_FIND_SPOT \
+"#ifndef FPA_PROP\n"\
+"#define FPA_PROP 0\n"\
+"#endif\n"\
+"#ifndef FPA_LAND\n"\
+"#define FPA_LAND 0\n"\
+"#endif\n"\
+"	{\n"\
+"		// this pixel's spot: a cell a unit wide, or a pixel where that is more, and how it faces\n"\
+"		float wide = sqrt(length(dFdx(fpa_at)) * length(dFdy(fpa_at)));\n"\
+"#if FPA_PROP == 2\n"\
+"		uint level = uint(max(ceil(log2(max(wide * 1.4, 1e-3))), 1.)), frame = uint(FPABoxCount.w);	// leaves: two units\n"\
+"#else\n"\
+"		uint level = uint(max(ceil(log2(max(wide, 1e-3))), 0.)), frame = uint(FPABoxCount.w);\n"\
+"#endif\n"\
+"		ivec3 c = ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level)));\n"\
+"		uvec3 k = uvec3(c + 16384), f = uvec3(ivec3(round(fpa_front * 32.)) + 32);\n"\
+"#if FPA_LAND\n"\
+"		uint way = 127u | level << 21;	// its slope is where it is\n"\
+"#else\n"\
+"		uint way = f.x | f.y << 7 | f.z << 14 | level << 21 | uint(FPA_PROP) << 28;\n"\
+"#endif\n"\
+"		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | uint(FPABoxCount.z) << 16) * 0x85EBCA77u ^ way * 0xC2B2AE3Du;\n"\
+"		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"\
+"		n ^= n >> 13;\n"\
+"		uint name = max((k.x * 0x27D4EB2Fu ^ k.y * 0x165667B1u ^ k.z * 0x9E3779B1u) + way * 0x2C1B3C6Du + uint(FPABoxCount.z), 1u);\n"\
+"		// its place: one of eight side by side, or of eight more elsewhere. A new spot takes\n"\
+"		// the one longest unseen: the frame is claimed first, then the name written, so no two\n"\
+"		// spots can take the same place. A pixel that loses looks again (the winner may be its own spot)\n"\
+"		uint slot = ~0u, base[2] = uint[2](n & FPA_SPOTS_MAX - 8u, (n * 0x7FEB352Du >> 7) & FPA_SPOTS_MAX - 8u);\n"\
+"		bool first = false;\n"\
+"		for (int tries = 0; tries < 4 && slot == ~0u; tries++)\n"\
+"		{\n"\
+"			uint oldest = 0u, best = 0u, was = 0u;\n"\
+"			for (uint i = 0u; i < 16u && slot == ~0u; i++)\n"\
+"			{\n"\
+"				uint at = base[i >> 3] + (i & 7u);\n"\
+"				uvec2 e = FPASpotName[at];\n"\
+"				if (e.x == name)\n"\
+"				{\n"\
+"					slot = at;\n"\
+"					first = e.y != frame && atomicCompSwap(FPASpotName[at].y, e.y, frame) == e.y;\n"\
+"				}\n"\
+"				else if (frame - e.y > oldest)\n"\
+"					oldest = frame - e.y, best = at, was = e.y;\n"\
+"			}\n"\
+"			if (slot == ~0u && oldest > 0u && atomicCompSwap(FPASpotName[best].y, was, frame) == was)\n"\
+"			{\n"\
+"				FPASpotName[best].x = name;\n"\
+"				slot = best;\n"\
+"				first = true;\n"\
+"				// where its light is worked out: its cell's middle laid on the surface, so it is\n"\
+"				// the same for every pixel, unless that is in a wall\n"\
+"				vec3 p = (vec3(c) + 0.5) * float(1u << level);\n"\
+"#if FPA_PROP\n"\
+"				p -= fpa_flat * dot(p - fpa_at, fpa_flat);\n"\
+"#else\n"\
+"				p -= fpa_front * dot(p - fpa_at, fpa_front);\n"\
+"				ivec3 g = clamp(ivec3(floor((p + fpa_front - FPAGrid.xyz) / FPAGrid.w)), ivec3(0), FPAGridSize.xyz - 1);\n"\
+"				if (texelFetch(FPAGridTex, g, 0).a > 0.5 || FPA_InWall(g, p + fpa_front))\n"\
+"					p = fpa_pos;\n"\
+"#endif\n"\
+"				FPASpots[slot].pos = p;\n"\
+"				vec3 o = fpa_front / dot(abs(fpa_front), vec3(1.));\n"\
+"				FPASpots[slot].normal = packSnorm2x16(o.z >= 0. ? o.xy : (1. - abs(o.yx)) * mix(vec2(-1.), vec2(1.), greaterThanEqual(o.xy, vec2(0.))));\n"\
+"				FPASpots[slot].sunmoon = (frame & 0xffffu) << 16 | 0xffffu;\n"\
+"				FPASpots[slot].fixedA = FPASpots[slot].fixedB = ~0u;\n"\
+"				FPASpots[slot].open = 2u | uint(FPA_PROP) << 2;\n"\
+"			}\n"\
+"		}\n"\
+"		if (slot == ~0u)\n"\
+"			slot = base[0];\n"\
+"		// the first pixel to reach it this frame puts it on the list\n"\
+"		if (first)\n"\
+"		{\n"\
+"#if FPA_LAND\n"\
+"			// where it is now: digging may have moved it\n"\
+"			vec2 xy = (vec2(c.xy) + 0.5) * float(1u << level);\n"\
+"			vec4 l = FPA_Land(xy);\n"\
+"			vec3 o = FPA_LandFront(xy, l.yz);\n"\
+"			o /= dot(abs(o), vec3(1.));\n"\
+"			FPASpots[slot].pos = vec3(xy, l.x + 0.1);\n"\
+"			FPASpots[slot].normal = packSnorm2x16(o.xy);\n"\
+"#endif\n"\
+"			uint i = atomicAdd(FPASpotCount, 1u);\n"\
+"			FPASpotList[i] = slot;\n"\
+"			if ((i & 63u) == 0u)\n"\
+"				atomicAdd(FPASpotGroups[0], 1u);\n"\
+"		}\n"\
+"		imageStore(FPASpotPic, ivec2(gl_FragCoord.xy), uvec4(slot));\n"\
+"	}\n"\
+
 // fpa: the land (fpa_land.c FPA_DrawLand), with the world's own fragment shader
 static const char fpa_land_vertex_shader[] =
 FRAMEDATA_BUFFER
@@ -1791,6 +1911,190 @@ FPA_LAND_READ
 "	out_alpha = 1.;\n"
 "	out_styles = vec4(0., -1., -1., -1.);	// no baked light\n"
 "	out_lmofs = 0.;\n"
+"}\n";
+
+// fpa: water on the land (fpa_water.c FPA_DrawWater)
+static const char fpa_water_vertex_shader[] =
+FRAMEDATA_BUFFER
+"layout(std430, binding=2) restrict readonly buffer FPAPatchBuffer\n"
+"{\n"
+"	vec4 Patches[];	// each patch's first corner\n"
+"};\n"
+"layout(binding=26) uniform sampler2D FPAWaterTex;	// its surface, depth, speed east and north\n"
+"layout(location=0) out vec3 out_pos;\n"
+"layout(location=1) out vec2 out_flow;\n"
+"void main()\n"
+"{\n"
+"	ivec2 c = min(ivec2(Patches[gl_InstanceID].xy) + ivec2(gl_VertexID % 9, gl_VertexID / 9), textureSize(FPAWaterTex, 0) - 1);\n"
+"	vec4 s = texelFetch(FPAWaterTex, c, 0);\n"
+"	out_pos = vec3(FPALand.xy + vec2(c) * FPALand.z, s.x);\n"
+"	out_flow = s.zw;\n"
+"	gl_Position = ViewProj * vec4(out_pos, 1.);\n"
+"}\n";
+
+static const char fpa_water_fragment_shader[] =
+FRAMEDATA_BUFFER
+LIGHT_BUFFER
+FPA_GRID_FUNCS
+FPA_PROBE_READ
+FPA_LAND_READ
+"layout(location=0) in vec3 in_pos;\n"
+"layout(location=1) in vec2 in_flow;\n"
+"layout(location=0) out vec4 out_fragcolor;\n"
+"// what stands in the water is worked out first, for a quarter of the pixels (FPA_MIRROR 1)\n"
+"#if FPA_MIRROR\n"
+"layout(location=1) out vec4 out_light;	// and what light falls on it\n"
+"#else\n"
+"layout(binding=27) uniform sampler2D FPAMirrorTex;\n"
+"layout(binding=28) uniform sampler2D FPAMirrorLight;\n"
+"layout(location=0) uniform vec2 Corner;	// the picture's first pixel\n"
+"#endif\n"
+"float Hash(vec2 p)\n"
+"{\n"
+"	vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));\n"
+"	q += dot(q, q.yzx + 33.33);\n"
+"	return fract((q.x + q.y) * q.z);\n"
+"}\n"
+"// smooth noise and how it slopes\n"
+"vec3 Lumps(vec2 x)\n"
+"{\n"
+"	vec2 i = floor(x), f = fract(x), u = f * f * (3. - 2. * f), du = 6. * f * (1. - f);\n"
+"	float a = Hash(i), b = Hash(i + vec2(1., 0.)), c = Hash(i + vec2(0., 1.)), d = Hash(i + vec2(1., 1.));\n"
+"	return vec3(a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y, du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx));\n"
+"}\n"
+"// what light falls there\n"
+"vec3 Lit(vec3 p, vec3 n)\n"
+"{\n"
+"	vec3 total = vec3(0.);\n"
+"	float ds = dot(FPASun.xyz, n), dm = dot(FPAMoon.xyz, n);\n"
+"	if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n))\n"
+"		total += FPASunColor.rgb * ds * FPA_Tint;\n"
+"	if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
+"		total += FPAMoonColor.rgb * dm * FPA_Tint;\n"
+"	total += vec3(0.8, 0.85, 1.) * FPASunColor.w * 0.7;\n"
+"	if (FPAProbeSize.w != 0)\n"
+"		total += FPA_Bounce(p, n) * FPABounce.x;\n"
+"	return total;\n"
+"}\n"
+"void main()\n"
+"{\n"
+"	float deep = in_pos.z - FPA_LandHigh(in_pos.xy);\n"
+"	// everything in it by the unit, as the world's own grain is\n"
+"	vec2 g = floor(in_pos.xy) + 0.5;\n"
+"	if (deep < (FPA_MIRROR != 0 ? 0. : 0.1 + 0.4 * Hash(g)))\n"
+"		discard;\n"
+"	vec3 from = in_pos - EyePos;\n"
+"	float far = length(from), speed = length(in_flow);\n"
+"	vec3 v = from / far;\n"
+"	// ripples: carried along by the stream in two turns that take over from each other, so they\n"
+"	// never stretch; a little of the wind's on still water\n"
+"	vec2 slope = vec2(0.);\n"
+"	float foam = 0., wind = clamp(length(WindDir.xy), 0., 1.);\n"
+"	vec2 along = speed > 0.5 ? in_flow / speed : vec2(1., 0.);\n"
+"	for (int k = 0; k < 2; k++)\n"
+"	{\n"
+"		float t = Time * 0.7 + float(k) * 0.5, turn = fract(t), share = 1. - abs(2. * turn - 1.);\n"
+"		vec2 q = g - in_flow * (turn - 0.5) / 0.7 + floor(t) * 7.7 + float(k) * 31.;\n"
+"		vec3 a = Lumps(q / 9.), b = Lumps(q / 3.7 + 11.);\n"
+"		slope += share * (a.yz / 9. * 1.6 + b.yz / 3.7 * 0.7);\n"
+"		// white water lies in streaks along the stream: noise smeared that way\n"
+"		if (FPA_MIRROR == 0 && speed > 18.)\n"
+"			for (int i = -2; i < 3; i++)\n"
+"				foam += share * 0.2 * (Lumps((q + along * float(i) * 2.2) / 2.3).x * 0.65 + a.x * 0.35);\n"
+"	}\n"
+"	float rush = smoothstep(8., 55., speed);\n"
+"	slope *= 0.10 + 0.9 * rush;\n"
+"	slope += (Lumps(g / 13. + Time * vec2(0.5, 0.35)).yz / 13. + Lumps(g / 5.3 - Time * vec2(0.55, -0.7)).yz / 5.3) * (0.25 + 0.5 * wind);\n"
+"	// drops of rain: rings that widen and are gone\n"
+"	float rain = FPASkyHorizon.w;\n"
+"	if (rain > 0. && far < 700.)\n"
+"		for (int k = 0; k < 2; k++)\n"
+"		{\n"
+"			vec2 q = g / 7. + float(k) * 0.5, c = floor(q);\n"
+"			float h = Hash(c + float(k) * 91.), t = Time * 1.6 + h * 9., n = floor(t);\n"
+"			if (Hash(c + n * 3.1) > 0.15 + 0.7 * min(rain, 1.))\n"
+"				continue;\n"
+"			vec2 o = (q - c - 0.3 - 0.4 * vec2(Hash(c + n), Hash(c - n))) * 7.;\n"
+"			float r = length(o), at = fract(t) * 4.;\n"
+"			slope += o / max(r, 0.3) * (1. - smoothstep(0.4, 1., abs(r - at))) * 0.5 * (1. - fract(t));\n"
+"		}\n"
+"	slope *= 1. / (1. + far / 900.);\n"
+"	vec3 n = normalize(vec3(-slope, 1.));\n"
+"	bool under = v.z > 0.;\n"
+"	float edge = max(dot(-v, n), 0.), bright = 0.03 + 0.97 * pow(1. - edge, 5.);\n"
+"#if !FPA_MIRROR\n"
+"	ivec2 at = ivec2(gl_FragCoord.xy - Corner) / 2;\n"
+"	vec4 back = texelFetch(FPAMirrorTex, at, 0);\n"
+"	for (int i = 0; i < 4 && back.a == 0.; i++)	// at its edge: a neighbor's\n"
+"	{\n"
+"		ivec2 b = ivec2(gl_FragCoord.xy - Corner) / 2 + ivec2(i & 1, i >> 1) * 2 - 1;\n"
+"		vec4 c = texelFetch(FPAMirrorTex, b, 0);\n"
+"		if (c.a != 0.)\n"
+"			back = c, at = b;\n"
+"	}\n"
+"	vec3 light = texelFetch(FPAMirrorLight, at, 0).rgb;\n"
+"	if (back.a == 0.)\n"
+"		back.rgb = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.4), light = Lit(in_pos + vec3(0., 0., 1.), vec3(0., 0., 1.));\n"
+"	light = min(light, 1.) * 2.;\n"
+"	light = min(light, 0.6) + 0.35 * (1. - exp(-max(light - 0.6, 0.) / 0.35));\n"
+"	// what is seen through it: less the longer the way down, brown-green with what is stirred up\n"
+"	float way = deep * 1.33 / max(abs(v.z) * 0.75 + 0.33, 0.33);\n"
+"	float hides = 1. - exp(-way * 0.065);\n"
+"	vec3 murk = mix(vec3(0.16, 0.15, 0.085), vec3(0.085, 0.10, 0.06), smoothstep(6., 34., deep)) * light;\n"
+"	if (under)\n"
+"	{	// from below: the sky in a round window overhead, past its edge only the water again\n"
+"		vec3 c = mix(murk * 1.6, mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.5) * vec3(0.62, 0.7, 0.5), smoothstep(0.5, 0.75, v.z + (slope.x + slope.y) * 0.6));\n"
+"		out_fragcolor = vec4(ApplyFog(c, from), 0.95);\n"
+"		return;\n"
+"	}\n"
+"	float a = bright + (1. - bright) * hides;\n"
+"	vec3 c = (back.rgb * bright + murk * (1. - bright) * hides) / a;\n"
+"	// where it hurries over the stones it breaks white\n"
+"	float white = smoothstep(0.56, 0.68, foam * (0.75 + 0.35 * rush)) * smoothstep(20., 50., speed) * (0.4 + 0.6 * Hash(g + floor(Time * 6.)));\n"
+"	c = mix(c, vec3(0.62, 0.64, 0.6) * light, white * 0.7);\n"
+"	a = max(a, white * 0.7) * smoothstep(0., 1.6, deep + 0.4);\n"
+"	out_fragcolor = vec4(ApplyFog(c, from), a);\n"
+"#else\n"
+"	vec3 light = Lit(in_pos + vec3(0., 0., 1.), vec3(0., 0., 1.));\n"
+"	for (uint i = 0u; i < NumLights; i++)\n"
+"	{\n"
+"		Light l = Lights[i];\n"
+"		vec3 d = l.origin - in_pos;\n"
+"		float len = length(d);\n"
+"		if (len >= l.radius || d.z < 0. || FPA_Blocked(l.origin, in_pos + vec3(0., 0., 1.)))\n"
+"			continue;\n"
+"		vec3 lit = (l.minlight < 0. ? FPA_FlameFall(-d, in_pos, l.radius, 0.) : (l.radius - len) / 256.) * l.color;\n"
+"		light += lit * (0.4 + 0.6 * d.z / len);\n"
+"	}\n"
+"	out_light = vec4(light, 1.);\n"
+"	vec3 r = reflect(v, n), back;\n"
+"	r.z = abs(r.z) + 0.01;\n"
+"	r = normalize(r);\n"
+"	vec3 hit, side;\n"
+"	ivec3 cell;\n"
+"	back = mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, sqrt(r.z));\n"
+"	if (bright > 0.06 && !under && FPA_Cast(in_pos + vec3(0., 0., 0.5), r, 1400., hit, side, cell) && !FPA_IsSky(cell))\n"
+"	{\n"
+"		// the bank, the trees and the house stand in it, by the grid the light goes through\n"
+"		vec3 l = min(Lit(hit, side), 1.) * 2.;\n"
+"		back = ApplyFog(FPA_ColorOf(cell) * (min(l, 0.6) + 0.35 * (1. - exp(-max(l - 0.6, 0.) / 0.35))) * (0.8 + 0.4 * Hash(floor(hit.xy + hit.zz))), hit - EyePos);\n"
+"	}\n"
+"	else\n"
+"	{\n"
+"		float glint = pow(max(dot(r, FPASun.xyz), 0.), 350.) * step(0., FPASun.z);\n"
+"		if (glint > 0.02 && FPA_SunVisible(in_pos + vec3(0., 0., 1.)))\n"
+"			back += FPASunColor.rgb * glint * 3.;\n"
+"		back += FPAMoonColor.rgb * pow(max(dot(r, FPAMoon.xyz), 0.), 250.) * 2.;\n"
+"	}\n"
+"	for (uint i = 0u; i < NumLights; i++)\n"
+"	{\n"
+"		vec3 d = Lights[i].origin - in_pos;\n"
+"		float len = length(d);\n"
+"		if (len < Lights[i].radius)\n"
+"			back += Lights[i].color * pow(max(dot(r, d / len), 0.), 300.) * (1. - len / Lights[i].radius) * 1.5;\n"
+"	}\n"
+"	out_fragcolor = vec4(back, 1.);\n"
+"#endif\n"
 "}\n";
 
 // fpa: only how near the world is, drawn before its light is worked out
@@ -1834,6 +2138,7 @@ NOISE_FUNCTIONS
 "#if FPA_LAND\n"
 FPA_LAND_READ
 "layout(binding=25) uniform sampler2D FPALandMat;	// earth, sand, stony ground: how much of each shows (fpa_land.h FPA_EARTH)\n"
+"layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c: the water's surface, depth, speed\n"
 "#endif\n"
 "layout(binding=11) uniform sampler2D FPAKeepAtlas;\n"
 "layout(binding=12) uniform sampler2D FPAKeepBounce;\n"
@@ -2014,82 +2319,8 @@ FPA_REMEMBER_FUNCS
 "#endif\n"
 "\n"
 "#if FPA_SPOTS == 2\n"
-"	{\n"
-"		// this pixel's spot: a cell a unit wide, or a pixel where that is more, and how it faces\n"
-"		float wide = sqrt(length(dFdx(in_pos)) * length(dFdy(in_pos)));\n"
-"		uint level = uint(max(ceil(log2(max(wide, 1e-3))), 0.)), frame = uint(FPABoxCount.w);\n"
-"		ivec3 c = ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level)));\n"
-"		uvec3 k = uvec3(c + 16384), f = uvec3(ivec3(round(fpa_front * 32.)) + 32);\n"
-"#if FPA_LAND\n"
-"		uint way = 127u | level << 21;	// its slope is where it is\n"
-"#else\n"
-"		uint way = f.x | f.y << 7 | f.z << 14 | level << 21;\n"
-"#endif\n"
-"		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | uint(FPABoxCount.z) << 16) * 0x85EBCA77u ^ way * 0xC2B2AE3Du;\n"
-"		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"
-"		n ^= n >> 13;\n"
-"		uint name = max((k.x * 0x27D4EB2Fu ^ k.y * 0x165667B1u ^ k.z * 0x9E3779B1u) + way * 0x2C1B3C6Du + uint(FPABoxCount.z), 1u);\n"
-"		// its place: one of eight side by side, or of eight more elsewhere. A new spot takes\n"
-"		// the one longest unseen: the frame is claimed first, then the name written, so no two\n"
-"		// spots can take the same place. A pixel that loses looks again (the winner may be its own spot)\n"
-"		uint slot = ~0u, base[2] = uint[2](n & FPA_SPOTS_MAX - 8u, (n * 0x7FEB352Du >> 7) & FPA_SPOTS_MAX - 8u);\n"
-"		bool first = false;\n"
-"		for (int tries = 0; tries < 4 && slot == ~0u; tries++)\n"
-"		{\n"
-"			uint oldest = 0u, best = 0u, was = 0u;\n"
-"			for (uint i = 0u; i < 16u && slot == ~0u; i++)\n"
-"			{\n"
-"				uint at = base[i >> 3] + (i & 7u);\n"
-"				uvec2 e = FPASpotName[at];\n"
-"				if (e.x == name)\n"
-"				{\n"
-"					slot = at;\n"
-"					first = e.y != frame && atomicCompSwap(FPASpotName[at].y, e.y, frame) == e.y;\n"
-"				}\n"
-"				else if (frame - e.y > oldest)\n"
-"					oldest = frame - e.y, best = at, was = e.y;\n"
-"			}\n"
-"			if (slot == ~0u && oldest > 0u && atomicCompSwap(FPASpotName[best].y, was, frame) == was)\n"
-"			{\n"
-"				FPASpotName[best].x = name;\n"
-"				slot = best;\n"
-"				first = true;\n"
-"				// where its light is worked out: its cell's middle laid on the surface, so it is\n"
-"				// the same for every pixel, unless that is in a wall\n"
-"				vec3 p = (vec3(c) + 0.5) * float(1u << level);\n"
-"				p -= fpa_front * dot(p - in_pos, fpa_front);\n"
-"				ivec3 g = clamp(ivec3(floor((p + fpa_front - FPAGrid.xyz) / FPAGrid.w)), ivec3(0), FPAGridSize.xyz - 1);\n"
-"				if (texelFetch(FPAGridTex, g, 0).a > 0.5 || FPA_InWall(g, p + fpa_front))\n"
-"					p = fpa_pos;\n"
-"				FPASpots[slot].pos = p;\n"
-"				vec3 o = fpa_front / dot(abs(fpa_front), vec3(1.));\n"
-"				FPASpots[slot].normal = packSnorm2x16(o.z >= 0. ? o.xy : (1. - abs(o.yx)) * mix(vec2(-1.), vec2(1.), greaterThanEqual(o.xy, vec2(0.))));\n"
-"				FPASpots[slot].sunmoon = (frame & 0xffffu) << 16 | 0xffffu;\n"
-"				FPASpots[slot].fixedA = FPASpots[slot].fixedB = ~0u;\n"
-"				FPASpots[slot].open = 2u;\n"
-"			}\n"
-"		}\n"
-"		if (slot == ~0u)\n"
-"			slot = base[0];\n"
-"		// the first pixel to reach it this frame puts it on the list\n"
-"		if (first)\n"
-"		{\n"
-"#if FPA_LAND\n"
-"			// where it is now: digging may have moved it\n"
-"			vec2 xy = (vec2(c.xy) + 0.5) * float(1u << level);\n"
-"			vec4 l = FPA_Land(xy);\n"
-"			vec3 o = FPA_LandFront(xy, l.yz);\n"
-"			o /= dot(abs(o), vec3(1.));\n"
-"			FPASpots[slot].pos = vec3(xy, l.x + 0.1);\n"
-"			FPASpots[slot].normal = packSnorm2x16(o.xy);\n"
-"#endif\n"
-"			uint i = atomicAdd(FPASpotCount, 1u);\n"
-"			FPASpotList[i] = slot;\n"
-"			if ((i & 63u) == 0u)\n"
-"				atomicAdd(FPASpotGroups[0], 1u);\n"
-"		}\n"
-"		imageStore(FPASpotPic, ivec2(gl_FragCoord.xy), uvec4(slot));\n"
-"	}\n"
+"	vec3 fpa_at = in_pos;\n"
+FPA_FIND_SPOT
 "	return;\n"
 "#endif\n"
 "#if FPA_SPOTS == 1\n"
@@ -2167,6 +2398,7 @@ FPA_REMEMBER_FUNCS
 "			result.rgb = mix(result.rgb, (result.rgb * 0.35 + textureLod(Tex, uv, 4.).rgb * 0.65) * 0.5, min(fpa_trod.r * 1.2, 1.) * (1. - smoothstep(0.3, 0.7, fpa_trod.g)));	// laid flat: its blades no longer stand apart\n"
 "	}\n"
 "#if FPA_LAND\n"
+"	bool fpa_drowned;\n"
 "	{\n"
 "		// what shows where there is no turf, the edges ragged; on a steep side the grain runs down it\n"
 "		vec2 g = fpa_front.z > 0.6 ? fpa_pos.xy : vec2(abs(fpa_front.x) > abs(fpa_front.y) ? fpa_pos.y : fpa_pos.x, fpa_pos.z);\n"
@@ -2180,6 +2412,11 @@ FPA_REMEMBER_FUNCS
 "			result.rgb = mix(result.rgb, FPA_SandLook(g), k.g);\n"
 "		if (k.b > 0.)\n"
 "			result.rgb = mix(result.rgb, FPA_StonyLook(g), k.b);\n"
+"		// dark with wet under water and a hand above it\n"
+"		vec4 w = textureLod(FPAWaterTex, ((fpa_pos.xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPAWaterTex, 0)), 0.);\n"
+"		fpa_drowned = w.x > fpa_pos.z;\n"
+"		if (w.x > fpa_pos.z - 2.9)\n"
+"			result.rgb *= mix(1., 0.62, smoothstep(-2.8, 0.2, w.x - fpa_pos.z + (n - 0.5) * 2.) * max(max(k.r, k.g), max(k.b, 0.4)));\n"
 "	}\n"
 "#endif\n"
 "	// fpa: lying snow (the server's depth in cm, FPAClouds.w) on what faces up\n"
@@ -2204,6 +2441,9 @@ FPA_REMEMBER_FUNCS
 "		// soft drifts and a coarse grain, so deep snow is not one flat sheet\n"
 "		float drift = FPA_SnowNoise(g / 150. + 9.1) * 0.6 + FPA_SnowNoise(g / 45. + 2.7) * 0.4;\n"
 "		vec3 snow = vec3(0.95, 0.96, 1.) * (0.72 + 0.28 * drift) * (0.86 + 0.14 * FPA_SnowHash(floor(g / 2.) + 17.));\n"
+"#if FPA_LAND\n"
+"		a = fpa_drowned ? 0. : a;\n"
+"#endif\n"
 "		result.rgb = mix(result.rgb, snow, a);\n"
 "		fpa_snow = a;\n"
 "	}\n"
@@ -2381,8 +2621,8 @@ FPA_REMEMBER_FUNCS
 "		float dm = dot(FPAMoon.xyz, fpa_front);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
 "			sky += FPAMoonColor.rgb * dm * FPA_Sky(8u, fpa_pos + fpa_front, FPAMoon.xyz);\n"
-"		if (FPASunColor.w > 0. && FPA_SkyVisible(fpa_pos + fpa_front, normalize(vec3(0.15, -0.1, 1.))))\n"
-"			sky += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(fpa_front.z, 0.));\n"
+"		if (FPASunColor.w > 0.)\n"
+"			sky += FPA_SkyOpen(fpa_pos + fpa_front) * vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(fpa_front.z, 0.));\n"
 "		total_light += max(min(sky, 1. - total_light), 0.);\n"
 "	}\n"
 "#if FPA_REMEMBER\n"
@@ -2899,6 +3139,7 @@ ALIAS_INSTANCE_BUFFER
 "layout(location=2) out vec3 out_pos;\n"
 "layout(location=3) out vec3 out_nrm;	// fpa: the world normal\n"
 "layout(location=4) out vec3 out_light;	// fpa: the lightmap's light under the model\n"
+"invariant gl_Position;	// fpa: its depth is drawn first\n"
 "\n"
 "void main()\n"
 "{\n"
@@ -2959,6 +3200,21 @@ NOISE_FUNCTIONS
 "\n"
 OIT_OUTPUT (out_fragcolor)
 "\n"
+"#ifndef FPA_SPOTS\n"
+"#define FPA_SPOTS 0	// 1 its light is read by the spot, 2 the spots are found, 3 its depth alone\n"
+"#endif\n"
+"#if FPA_SPOTS == 1 || FPA_SPOTS == 2\n"
+FPA_SPOTS_BUFFER
+"layout(r32ui, binding=6) uniform restrict uimage2D FPASpotPic;	// each pixel's spot, its place in the table\n"
+"layout(early_fragment_tests) in;\n"
+"#endif\n"
+"\n"
+"// plants and stones stand in the light's grid themselves (fpa_link.c FPA_PlantBits): light is looked for a little off, so a leaf doesn't shade itself\n"
+"#if ALPHATEST\n"
+"#define FPA_OWN 9.\n"
+"#else\n"
+"#define FPA_OWN 0.\n"
+"#endif\n"
 "// fpa: the light on a model at world point p facing n, as the world shader\n"
 "// lights a surface: the lightmap under it, torches (from its front, not\n"
 "// through walls), the sun and the moon where the sky is open toward them,\n"
@@ -2973,7 +3229,7 @@ OIT_OUTPUT (out_fragcolor)
 "		vec3 d = l.origin - p;\n"
 "		float len = length(d);\n"
 "		float ndl = dot(d, n) / max(len, 1e-3);\n"
-"		if (ndl <= 0. || len >= l.radius || FPA_Blocked(l.origin, p + n))\n"
+"		if (ndl <= 0. || len >= l.radius || FPA_Blocked(l.origin, p + n + d * (min(FPA_OWN, len * 0.5) / max(len, 1e-3))))\n"
 "			continue;\n"
 "		float fall = l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight) : (l.radius - len) / 256.;\n"
 "		dyn += fall * (0.4 + 0.6 * ndl) * l.color * FPA_Tint;\n"
@@ -2983,13 +3239,13 @@ OIT_OUTPUT (out_fragcolor)
 "	{\n"
 "		vec3 sky = vec3(0.);\n"
 "		float ds = dot(FPASun.xyz, n);\n"
-"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n))\n"
+"		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n + FPASun.xyz * FPA_OWN))\n"
 "			sky += FPASunColor.rgb * ds * FPA_Tint;\n"
 "		float dm = dot(FPAMoon.xyz, n);\n"
-"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n, FPAMoon.xyz))\n"
+"		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n + FPAMoon.xyz * FPA_OWN, FPAMoon.xyz))\n"
 "			sky += FPAMoonColor.rgb * dm * FPA_Tint;\n"
-"		if (FPASunColor.w > 0. && FPA_SkyVisible(p + n, normalize(vec3(0.15, -0.1, 1.))))\n"
-"			sky += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
+"		if (FPASunColor.w > 0.)\n"
+"			sky += FPA_SkyOpen(p + n + vec3(0., 0., FPA_OWN)) * vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "		total += max(min(sky, 1. - total), 0.);\n"
 "	}\n"
 "	if (FPAProbeSize.w != 0)\n"
@@ -3004,6 +3260,13 @@ OIT_OUTPUT (out_fragcolor)
 "\n"
 "void main()\n"
 "{\n"
+"#if FPA_SPOTS == 2\n"
+"	vec3 fpa_at = in_pos, fpa_pos = in_pos + EyePos, fpa_flat = normalize(cross(dFdx(in_pos), dFdy(in_pos)));\n"
+"	vec3 fpa_front = normalize(round(normalize(in_nrm) * 8.));\n"
+"	fpa_at = fpa_pos;\n"
+FPA_FIND_SPOT
+"	return;\n"
+"#endif\n"
 "	vec2 uv = in_texcoord;\n"
 "#if MODE == " QS_STRINGIFY (ALIASSHADER_NOPERSP) "\n"
 "	uv -= 0.5 / vec2(textureSize(Tex, 0).xy);\n"
@@ -3011,12 +3274,23 @@ OIT_OUTPUT (out_fragcolor)
 "#else\n"
 "	vec4 result = texture(Tex, uv);\n"
 "#endif\n"
-"	vec3 light = in_color.rgb;\n"
-"	if (FPAGridSize.w != 0)\n"
-"		light = FPA_ModelLight(in_pos + EyePos, normalize(in_nrm));\n"
-"#if ALPHATEST\n"
+"#if ALPHATEST && FPA_SPOTS != 1\n"
 "	if (result.a < 0.666)\n"
 "		discard;\n"
+"#endif\n"
+"#if FPA_SPOTS == 3\n"
+"	return;\n"
+"#endif\n"
+"	vec3 light = in_color.rgb;\n"
+"#if FPA_SPOTS == 1\n"
+"	uint fpa_spot = FPASpotLight[imageLoad(FPASpotPic, ivec2(gl_FragCoord.xy)).r];\n"
+"	light = vec3(uvec3(fpa_spot, fpa_spot >> 10, fpa_spot >> 20) & 1023u) / 1023.;\n"
+"	light *= light * 2.;\n"
+"#else\n"
+"	if (FPAGridSize.w != 0)\n"
+"		light = FPA_ModelLight(in_pos + EyePos, normalize(in_nrm));\n"
+"#endif\n"
+"#if ALPHATEST\n"
 "	result.rgb *= light;\n"
 "#else\n"
 "	result.rgb = mix(result.rgb, result.rgb * light, result.a);\n"
@@ -4516,7 +4790,14 @@ FPA_REMEMBER_FUNCS
 "	fpa_sunmoon = s.sunmoon & 0xffffu;\n"
 "	fpa_since = s.sunmoon >> 16;\n"
 "	if ((frame - fpa_since & 0xffffu) >= 60u + (slot & 63u))\n"
+"	{\n"
 "		FPA_Forget();\n"
+"		s.open &= 255u;\n"
+"	}\n"
+"	// a plant or a stone stands in the grid itself: light is looked for a little off, so it\n"
+"	// doesn't shade itself; and how much of the sky gets down to it is remembered too\n"
+"	uint prop = s.open >> 2 & 3u;\n"
+"	float own = prop == 0u ? 0. : prop == 1u ? 2. : 9.;\n"
 "\n"
 "	vec3 light = vec3(0.);\n"
 "	for (uint j = 0u; j < NumLights; j++)\n"
@@ -4536,17 +4817,29 @@ FPA_REMEMBER_FUNCS
 "		if (v <= 0.)\n"
 "			continue;\n"
 "		// fixed lights are numbered from 0.001 on (R_PushDlights)\n"
-"		light += v * l.color * FPA_From(l.origin, p + n, l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
+"		light += v * l.color * FPA_From(l.origin, p + n + (own > 0. ? (l.origin - p) * min(own / max(length(l.origin - p), 1e-3), 0.5) : vec3(0.)), l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
 "	}\n"
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		float ds = dot(FPASun.xyz, n), dm = dot(FPAMoon.xyz, n);\n"
 "		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002)\n"
-"			light += FPASunColor.rgb * ds * FPA_Sky(0u, p + n, FPASun.xyz);\n"
+"			light += FPASunColor.rgb * ds * FPA_Sky(0u, p + n + FPASun.xyz * own, FPASun.xyz);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
-"			light += FPAMoonColor.rgb * dm * FPA_Sky(8u, p + n, FPAMoon.xyz);\n"
-"		if (FPASunColor.w > 0. && FPA_SkyVisible(p + n, normalize(vec3(0.15, -0.1, 1.))))\n"
-"			light += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
+"			light += FPAMoonColor.rgb * dm * FPA_Sky(8u, p + n + FPAMoon.xyz * own, FPAMoon.xyz);\n"
+"		float open = 1.;\n"
+"		if (prop != 0u && FPASunColor.w > 0.)\n"
+"		{\n"
+"			if (s.open >> 8 == 0u)\n"
+"			{\n"
+"				s.open |= 1u + uint(FPA_SkyOpen(p + n + vec3(0., 0., own)) * 254. + 0.5) << 8;\n"
+"				FPASpots[slot].open = s.open;\n"
+"			}\n"
+"			open = float((s.open >> 8) - 1u) / 254.;\n"
+"		}\n"
+"		else if (FPASunColor.w > 0.)\n"
+"			open = FPA_SkyOpen(p + n);\n"
+"		if (FPASunColor.w > 0.)\n"
+"			light += open * vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "	}\n"
 "	if (FPAProbeSize.w != 0)\n"
 "	{\n"
@@ -4574,6 +4867,7 @@ FPA_REMEMBER_FUNCS
 ////////////////////////////////////////////////////////////////
 
 static const char fpa_probes_compute_shader[] =
+"#define FPA_LEAVES 0.6\n"
 FRAMEDATA_BUFFER
 FPA_GRID_FUNCS
 "layout(local_size_x=64) in;\n"
@@ -5172,6 +5466,7 @@ FPA_KEEP_FACES
 "}\n"\
 
 static const char fpa_snow_vertex_shader[] =
+"layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c\n"
 FRAMEDATA_BUFFER
 FPA_LAND_READ
 LIGHT_BUFFER
@@ -5324,6 +5619,11 @@ FPA_OFF_WALL
 "		float t = 0.;\n"
 "		for (int i = 0; i < 4; i++)\n"
 "			t += 0.25 * textureLod(FPATreadTex, uv + (vec2(i & 1, i >> 1) * 6. - 3.) * one, 0.).r;\n"
+"		if (FPALand.z != 0.)\n"
+"		{	// none on a stream, and it slopes down to its edge\n"
+"			float w = textureLod(FPAWaterTex, ((xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPAWaterTex, 0)), 0.).x;\n"
+"			h = w > gz - 0.3 ? -4. : h * smoothstep(0., 7., gz - w);\n"
+"		}\n"
 "		out_tread = vec2(h, t);\n"
 "		h *= 1. - t;\n"
 "		vec3 p = vec3(xy, gz + max(h, 0.) + 2.) + FPA_OffWall(xy);\n"

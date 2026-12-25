@@ -343,6 +343,10 @@ void R_SetupAliasLighting (entity_t	*e)
 	VectorScale (lightcolor, 1.0f / 200.0f, lightcolor);
 }
 
+// fpa: what stands still has its depth drawn before anything is lit, then its spots of light
+// found with the world's (gl_rlight.c), and is drawn at last by reading them
+static int	fpa_proppass = -1;	// 0 depth, 1 spots, 2 drawn; -1 as every other model
+
 /*
 =================
 R_FlushAliasInstances
@@ -391,6 +395,9 @@ void R_FlushAliasInstances (qboolean showtris)
 		mode = r_softemu_mdl_warp.value > 0.f ? ALIASSHADER_NOPERSP : ALIASSHADER_STANDARD;
 		break;
 	}
+	if (fpa_proppass >= 0)
+		GL_UseProgram (glprogs.fpa_prop[fpa_proppass == 2 ? mode : 4 - fpa_proppass][alphatest][poseverttype]);
+	else
 	GL_UseProgram (glprogs.alias[oit][mode][alphatest][poseverttype]);
 
 	if (poseverttype == PV_IQM)
@@ -686,7 +693,8 @@ static void R_DrawAliasModel_Real (entity_t *e, aliasmode_t mode)
 	// set up lighting
 	//
 	rs_aliaspolys += paliashdr->numtris;
-	R_SetupAliasLighting (e);
+	if (fpa_proppass < 0)
+		R_SetupAliasLighting (e);
 
 	//
 	// draw it
@@ -739,9 +747,38 @@ R_DrawAliasModels
 void R_DrawAliasModels (entity_t **ents, int count)
 {
 	int i;
+	qboolean	props = fpa_light_trace.value && FPA_SpotsOn () && !r_fullbright_cheatsafe && !r_lightmap_cheatsafe;	// fpa
 	for (i = 0; i < count; i++)
-		R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
+		if (!props || !FPA_IsProp (ents[i]) || !ENTALPHA_OPAQUE (ents[i]->alpha))
+			R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
 	R_FlushAliasInstances (false);
+	if (props && count && ents[0] != &cl.viewent && ENTALPHA_OPAQUE (ents[0]->alpha))
+	{
+		FPA_BindSpots ();
+		FPA_DrawStill (2);
+	}
+}
+
+/*
+=================
+FPA_DrawStill
+=================
+*/
+void FPA_DrawStill (int pass)
+{
+	int			i, count;
+	entity_t	**ents = R_GetVisEntities (mod_alias, false, &count);
+
+	fpa_proppass = pass;
+	if (pass)
+		glDepthFunc (GL_EQUAL);
+	for (i = 0; i < count; i++)
+		if (FPA_IsProp (ents[i]))
+			R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
+	R_FlushAliasInstances (false);
+	if (pass)
+		glDepthFunc (gl_clipcontrol_able ? GL_GEQUAL : GL_LEQUAL);
+	fpa_proppass = -1;
 }
 
 /*

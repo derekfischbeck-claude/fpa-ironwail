@@ -23,6 +23,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "fpa.h"
+#include "fpa_land.h"
+#include "fpa_water.h"
 
 edict_t	*sv_player;
 
@@ -241,6 +243,11 @@ void SV_WaterMove (void)
 		wishvel[2] -= 60;		// drift towards bottom
 	else
 		wishvel[2] += cmd.upmove;
+	{	// fpa: in our ponds one floats
+		float	rise;
+		if (!(cmd.forwardmove > 0.f && sv_player->v.v_angle[0] > 30.f) && FPA_Float (sv_player, &rise))
+			wishvel[2] = rise / 0.7f;
+	}
 
 	wishspeed = VectorLength(wishvel);
 	if (wishspeed > sv_maxspeed.value)

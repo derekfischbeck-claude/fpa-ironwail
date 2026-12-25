@@ -316,6 +316,7 @@ copy "$(SolutionDir)..\zlib\$(PlatformShortName)\*.dll" "$(TargetDir)"</Command>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\..\Quake\fpa_land.c" />
+    <ClCompile Include="..\..\Quake\fpa_water.c" />
     <ClCompile Include="..\..\Quake\fpa_level.c" />
     <ClCompile Include="..\..\Quake\fpa_link.c" />
     <ClCompile Include="..\..\Quake\sbar.c" />

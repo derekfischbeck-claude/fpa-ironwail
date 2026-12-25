@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "fpa_land.h"
+#include "fpa_water.h"
 
 /*
 
@@ -594,6 +595,8 @@ int SV_PointContents (vec3_t p)
 
 	cont = SV_HullPointContents (&sv.worldmodel->hulls[0], 0, p);
 	if (cont <= CONTENTS_CURRENT_0 && cont >= CONTENTS_CURRENT_DOWN)
+		cont = CONTENTS_WATER;
+	if (cont == CONTENTS_EMPTY && FPA_InWater (p)) // fpa: streams and ponds
 		cont = CONTENTS_WATER;
 	return cont;
 }

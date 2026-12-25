@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "fpa_land.h"
+#include "fpa_water.h"
 
 qboolean	r_cache_thrash;		// compatability
 
@@ -1007,7 +1008,7 @@ void R_SetupView (void)
 	r_oldviewleaf = r_viewleaf;
 	r_viewleaf = Mod_PointInLeaf (r_origin, cl.worldmodel);
 
-	V_SetContentsColor (r_viewleaf->contents);
+	V_SetContentsColor (FPA_InWater (r_origin) ? CONTENTS_WATER : r_viewleaf->contents); // fpa
 	V_CalcBlend ();
 
 	//johnfitz -- calculate r_fovx and r_fovy here
@@ -1016,7 +1017,7 @@ void R_SetupView (void)
 	water_warp = false;
 	if (r_waterwarp.value)
 	{
-		int contents = Mod_PointInLeaf (r_origin, cl.worldmodel)->contents;
+		int contents = FPA_InWater (r_origin) ? CONTENTS_WATER : Mod_PointInLeaf (r_origin, cl.worldmodel)->contents; // fpa
 		qboolean forced = M_ForcedUnderwater ();
 		if (contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA || cl.forceunderwater || forced)
 		{
@@ -1936,6 +1937,8 @@ void R_RenderScene (void)
 	Sky_DrawSky (); //johnfitz
 
 	R_DrawWater (false);
+
+	FPA_DrawWater (); // fpa: streams and ponds
 
 	R_BeginTranslucency ();
 

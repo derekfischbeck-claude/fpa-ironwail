@@ -41,6 +41,7 @@ of the License, or (at your option) any later version.
 #include "net_sys.h"
 #include "fpa.h"
 #include "fpa_land.h"
+#include "fpa_water.h"
 #include <sys/stat.h>
 
 #define FPA_PORT		47390
@@ -119,19 +120,27 @@ typedef struct
 static fpathing_t	fpa_monsters[FPA_MAX_THINGS], fpa_objects[FPA_MAX_THINGS];
 
 // props: models the server places in the world (DESIGN.md "Props"), picture only
-#define FPA_MAX_PROPS	256		// the server's FPA_PROPS_MAX
-#define FPA_MAX_POSTS	1024
+#define FPA_MAX_PROPS	1024	// the server sends 256 at most (its FPA_PROPS_MAX), a map of ours has its own
+#define FPA_MAX_POSTS	2048
 typedef struct
 {
 	char		name[32];
-	float		origin[2], yaw;
+	float		origin[2], yaw, z;
+	int			look;				// the skin its place gives it, -1 the season's
 	entity_t	ent;
 } fpaprop_t;
 
 static fpaprop_t	fpa_props[FPA_MAX_PROPS];
+
+qboolean FPA_IsProp (const entity_t *e)
+{
+	return (const byte *) e >= (const byte *) fpa_props && (const byte *) e < (const byte *) (fpa_props + FPA_MAX_PROPS);
+}
 static int			fpa_numprops;
 static float		fpa_posts[FPA_MAX_POSTS][4];	// what stands in the snow: x, y, radius, height
 static int			fpa_numposts = -1;			// -1 until worked out for these props
+static qboolean		fpa_planted;				// they are the map's own (FPA_PlantsLoad)
+static void			FPA_PlantsDress (void);
 static void			FPA_DrawProps (void);
 
 // lights: the torches on the dungeon's walls (the server's fpa-lights.c)
@@ -694,6 +703,11 @@ void FPA_AddThings (void)
 	static double last;
 	float dt = (float) CLAMP (0.0, cl.time - last, 0.1);
 	last = cl.time;
+	if (fpa_planted && cls.signon == SIGNONS && cl.worldmodel && !FPA_IsLevel (cl.worldmodel->name))
+	{
+		FPA_PlantsDress ();
+		FPA_DrawProps ();
+	}
 	if (fpa_sock == INVALID_SOCKET || cls.signon != SIGNONS || !cl.worldmodel || !FPA_IsLevel (cl.worldmodel->name)
 		|| fpa_builtserial != fpa_level.serial)
 		return;
@@ -802,6 +816,7 @@ static void FPA_ClearThings (void)
 	memset (fpa_monsters, 0, sizeof (fpa_monsters));
 	memset (fpa_objects, 0, sizeof (fpa_objects));
 	fpa_numprops = 0;
+	fpa_planted = false;
 	fpa_numposts = -1;
 	memset (fpa_lights, 0, sizeof (fpa_lights));
 	fpa_numnear = 0;
@@ -987,7 +1002,7 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 {
 	static int	done, mark;
 	int			i, x, y, k, now = 0, n = q_max (1, (int) (cell / FPA_CROWN_CELL));
-	int			num = cl.worldmodel && FPA_IsLevel (cl.worldmodel->name) ? fpa_numprops : 0;	// no other map shows them
+	int			num = cl.worldmodel && fpa_planted != FPA_IsLevel (cl.worldmodel->name) ? fpa_numprops : 0;	// no other map shows them
 
 	for (i = 0; i < num; i++)
 		now = now * 31 + fpa_props[i].ent.skinnum + (int) fpa_props[i].origin[0] * 7 + (int) fpa_props[i].origin[1];
@@ -1021,6 +1036,157 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 	return true;
 }
 
+/*
+=============
+Plants and stones of a map of our own
+
+maps/<name>.plants, written with the map (game/tools/make_farmhouse.py): a line each, "model x y
+z yaw look". Look: the skin its place gives it, or -1: the season's. They stand in the light's
+grid too, leaf by leaf (FPA_PlantBits), so the sun falls through a crown in patches, a torch
+throws a tree's shadow, and what the grid shows, a pond's mirror, has them. A trunk stops a body
+by a brush in the map.
+=============
+*/
+void FPA_PlantsLoad (const char *mapname)
+{
+	char		path[MAX_QPATH], *buf;
+	const char	*t;
+	fpaprop_t	*p;
+	int			n;
+
+	if (FPA_IsLevel (mapname))
+	{
+		if (fpa_planted)
+			fpa_numprops = 0;
+		fpa_planted = false;
+		return;
+	}
+	fpa_numprops = 0;
+	fpa_numposts = -1;
+	fpa_planted = true;
+	COM_StripExtension (mapname, path, sizeof (path));
+	q_strlcat (path, ".plants", sizeof (path));
+	buf = (char *) COM_LoadMallocFile (path, NULL);
+	for (t = buf; t && *t && fpa_numprops < FPA_MAX_PROPS; t += n)
+	{
+		p = &fpa_props[fpa_numprops];
+		memset (p, 0, sizeof (*p));
+		if (sscanf (t, "%31s %f %f %f %f %d%n", p->name, &p->origin[0], &p->origin[1], &p->z, &p->yaw, &p->look, &n) != 6)
+			break;
+		fpa_numprops++;
+	}
+	free (buf);
+}
+
+// the skin each wears now. Plants: 0 summer, 1 autumn, 2 under snow, 5 spring, 6 bare winter;
+// stones: 0 dry, 1 wet, 2 under snow, and what their place gives them
+static void FPA_PlantsDress (void)
+{
+	static int	last = -1;
+	int			i, season = FPA_PlantSeason ();
+	float		rain = r_framedata.fpaskyhorizon[3];
+
+	for (i = 0; i < fpa_numprops; i++)
+	{
+		fpaprop_t	*p = &fpa_props[i];
+		qboolean	stone = !strncmp (p->name, "stone_", 6);
+		if (fpa_snowdepth.value >= 3.f)
+			p->ent.skinnum = 2;
+		else if (p->look >= 0)
+			p->ent.skinnum = p->look ? p->look : rain > 0.f;
+		else
+			p->ent.skinnum = stone ? rain > 0.f : season;
+	}
+	if (fpa_numprops && last >= 0 && last != season)
+		FPA_BuildLightGrid ();		// the leaves the light falls through have come or gone
+	last = season;
+}
+
+/*
+=============
+FPA_PlantBits
+
+Every unit a plant's or stone's surface passes through, for the light's grid. Found by even
+points over each triangle, those left out that the skin leaves clear.
+=============
+*/
+void FPA_PlantBits (void (*put) (const vec3_t at, const byte *color))
+{
+	int			i, j, k, l, n, size, season = FPA_PlantSeason ();
+	char		path[64], was[32] = "";
+	byte		*buf = NULL, *at, *skin = NULL;
+	mdl_t		*m = NULL;
+	stvert_t	*st = NULL;
+	dtriangle_t	*tri = NULL;
+	trivertx_t	*v = NULL;
+
+	for (l = 0; l < fpa_numprops && fpa_planted; l++)
+	{
+		fpaprop_t	*p = &fpa_props[l];
+		float		c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw));
+		if (strcmp (was, p->name))
+		{
+			q_strlcpy (was, p->name, sizeof (was));
+			free (buf);
+			q_snprintf (path, sizeof (path), "progs/%s.mdl", p->name);
+			buf = COM_LoadMallocFile (path, NULL);
+			if (!buf)
+			{
+				Con_Warning ("fpa: no %s\n", path);
+				continue;
+			}
+			m = (mdl_t *) buf;
+			size = m->skinwidth * m->skinheight;
+			at = buf + sizeof (*m);
+			skin = at + 4 + CLAMP (0, p->look >= 0 || !strncmp (was, "stone_", 6) ? 0 : season, m->numskins - 1) * (size + 4);	// our own models: single skins, single frames
+			at += m->numskins * (size + 4);
+			st = (stvert_t *) at;
+			tri = (dtriangle_t *) (st + m->numverts);
+			at = (byte *) (tri + m->numtris) + 4 + sizeof (daliasframe_t);
+			v = (trivertx_t *) at;
+		}
+		if (!buf)
+			continue;
+		for (i = 0; i < m->numtris; i++)
+		{
+			float	q[3][5], e[3], longest = 0.f;
+			for (j = 0; j < 3; j++)
+			{
+				float	o[3];
+				n = tri[i].vertindex[j];
+				for (k = 0; k < 3; k++)
+					o[k] = v[n].v[k] * m->scale[k] + m->scale_origin[k];
+				q[j][0] = p->origin[0] + o[0] * c - o[1] * s;
+				q[j][1] = p->origin[1] + o[0] * s + o[1] * c;
+				q[j][2] = p->z + o[2];
+				q[j][3] = st[n].s + (st[n].onseam && !tri[i].facesfront ? m->skinwidth / 2 : 0);
+				q[j][4] = st[n].t;
+			}
+			for (j = 0; j < 3; j++)
+			{
+				VectorSubtract (q[(j + 1) % 3], q[j], e);
+				longest = q_max (longest, VectorLength (e));
+			}
+			n = CLAMP (1, (int) (longest * 1.3f), 600);
+			for (j = 0; j < n; j++)
+				for (k = 0; k < n - j; k++)
+				{
+					float	a = (j + 0.33f) / n, b = (k + 0.33f) / n, o[5];
+					int		x, y, g;
+					for (g = 0; g < 5; g++)
+						o[g] = q[0][g] + (q[1][g] - q[0][g]) * a + (q[2][g] - q[0][g]) * b;
+					x = CLAMP (0, (int) o[3], m->skinwidth - 1);
+					y = CLAMP (0, (int) o[4], m->skinheight - 1);
+					g = skin[y * m->skinwidth + x];
+					if ((m->flags & MF_HOLEY) && g == 255)
+						continue;
+					put (o, (const byte *) &d_8to24table[g]);
+				}
+		}
+	}
+	free (buf);
+}
+
 static void FPA_DrawProps (void)
 {
 	int			i;
@@ -1041,7 +1207,7 @@ static void FPA_DrawProps (void)
 		p->ent.scale = ENTSCALE_DEFAULT;
 		p->ent.origin[0] = p->origin[0];
 		p->ent.origin[1] = p->origin[1];
-		p->ent.origin[2] = 0.f;
+		p->ent.origin[2] = p->z;
 		p->ent.angles[1] = p->yaw;
 		cl_visedicts[cl_numvisedicts++] = &p->ent;
 	}
@@ -2453,7 +2619,7 @@ static qboolean FPA_Ready (void)
 float FPA_MoveScale (void)
 {
 	if (!FPA_Ready ())
-		return FPA_DigFraction () >= 0.f ? 0.3f : 1.f;	// a digger only shifts his feet
+		return FPA_DigFraction () >= 0.f ? 0.3f : svs.clients[0].edict ? FPA_WadeScale (svs.clients[0].edict) : 1.f;	// a digger only shifts his feet
 	return fpa_held ? 0.f : fpa_speed / 100.f;
 }
 
