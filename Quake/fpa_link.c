@@ -1483,7 +1483,7 @@ static void FPA_Set_f (void)
 	if (Cmd_Argc () < 2 || fpa_sock == INVALID_SOCKET)
 	{
 		int i;
-		Con_Printf ("fpa_set <name> <value|free>, fpa_set free; later <hours>, and:\n");
+		Con_Printf ("fpa_set <name> <value|free>, fpa_set free; later <hours>, days <days>, and:\n");
 		for (i = 0; i < FPA_ROWS; i++)
 			Con_Printf ("  %s", fpa_rows[i].name);
 		Con_Printf ("\n");
@@ -1529,18 +1529,25 @@ qboolean FPA_PanelKey (int key)
 		Cbuf_AddText (va ("fpa_set later %d\n", dir));
 		return true;
 	}
+	if (fpa_panelrow < FPA_ROW_HOUR)
+	{
+		// the date goes on into the next season or year, and back (user, 2026-12-25)
+		int days = fpa_panelrow == 2 ? 1 : fpa_panelrow == 1 ? fpa_seasondays : 4 * fpa_seasondays;
+		Cbuf_AddText (va ("fpa_set days %d\n", dir * days));
+		return true;
+	}
 	if (fpa_panelrow == FPA_ROW_PACE)
 	{
 		for (i = 0; i < (int) countof (paces) - 1 && paces[i] < v; i++)
 			;
-		v = paces[CLAMP (0, i + dir, (int) countof (paces) - 1)];
+		v = paces[(i + dir + countof (paces)) % countof (paces)];
 	}
 	else
 	{
-		// on to the next whole step; a direction goes round, the rest stop at their ends
+		// on to the next whole step; a direction and the kinds of weather go round, how much of a thing stops at its ends
 		int lo = fpa_rows[fpa_panelrow].lo, hi = fpa_rows[fpa_panelrow].hi, step = fpa_rows[fpa_panelrow].step;
 		v = (int) (dir > 0 ? floor ((double) v / step) + 1 : ceil ((double) v / step) - 1) * step;
-		v = hi == 345 ? (v + 360) % 360 : CLAMP (lo, v, hi);
+		v = hi == 345 ? (v + 360) % 360 : !strcmp (fpa_rows[fpa_panelrow].name, "kind") ? (v + hi + 1) % (hi + 1) : CLAMP (lo, v, hi);
 	}
 	fpa_almanac[fpa_panelrow] = v;	// so that quick presses add up before the answer comes
 	Cbuf_AddText (va ("fpa_set %s %d\n", fpa_rows[fpa_panelrow].name, v));

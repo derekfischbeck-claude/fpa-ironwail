@@ -3967,6 +3967,16 @@ static float	fpa_mapwas[8][FPA_MAP_SIZE], fpa_mapnext[8][FPA_MAP_SIZE], fpa_mapn
 static double	fpa_mapuntil, fpa_mapstep;
 static qboolean	fpa_mapon;
 static GLuint	fpa_cloudmap;
+// The cumulus and stratocumulus ride the low wind, and what they are thinned by must ride
+// it with them: a map standing still or going another way (the air's own does either) wears
+// clouds away and grows them all along the edges of their groups as they pass through it.
+// So each cell of this one goes with the clouds, following the air's map slowly as it goes;
+// only how much there is in all follows at once, or a morning's clouds would come late
+#define FPA_LOW_FOLLOW	360.f		// seconds of play it takes to follow the air's map
+#define FPA_MOST_FOLLOW	600.f		// and the most there is of each kind, which all of them grow and shrink by
+static float	fpa_lowmap[2][FPA_MAP_SIZE], fpa_lowmost[2];
+static double	fpa_lowbase[2];		// the cells it has gone, whole ones
+static float	fpa_lowquick = 10.f;	// seconds left of following at once: a map set by hand, or the first
 
 void FPA_SkyMapLine (const char *s)
 {
@@ -3981,6 +3991,8 @@ void FPA_SkyMapLine (const char *s)
 		for (i = 0; i < FPA_MAP_SIZE; i++)
 		{
 			float	v = (s[at + fpa_mapkinds[k] * FPA_MAP_SIZE + i] - '0') / 63.f;
+			if (!k && !i && !(fpa_mapon && until - step == (int) fpa_mapuntil))
+				fpa_lowquick = 10.f;
 			fpa_mapwas[k][i] = fpa_mapon && until - step == (int) fpa_mapuntil ? fpa_mapnext[k][i] : v;
 			fpa_mapnext[k][i] = v;
 		}
@@ -4009,11 +4021,66 @@ static float FPA_SheetsLet (const vec3_t d)
 	return (1.f - 0.9f * FPA_MapAt (1, d[0] * lo, d[1] * lo)) * (1.f - 0.95f * FPA_MapAt (2, d[0] * lo, d[1] * lo)) * (1.f - 0.8f * FPA_MapAt (4, d[0] * hi, d[1] * hi));
 }
 
+// the low clouds' own map (fpa_lowmap) at x, y cells, or the air's now
+static float FPA_LowCell (int k, int i, int j, float x, float y)
+{
+	return FPA_MapAt (k, (i + 0.5f - FPA_MAP_SIDE / 2 + x) * FPA_MAP_CELL, (j + 0.5f - FPA_MAP_SIDE / 2 + y) * FPA_MAP_CELL);
+}
+
+// carries it on with the clouds; secs of play since the last time
+static void FPA_CarryLowClouds (float secs, qboolean jumped)
+{
+	static float	old[FPA_MAP_SIZE];
+	double			at[2] = {fpa_cloudpos[0] / (28.0 * FPA_MAP_CELL), fpa_cloudpos[1] / (28.0 * FPA_MAP_CELL)};
+	int				dx = (int) CLAMP (-FPA_MAP_SIDE, floor (at[0]) - fpa_lowbase[0], FPA_MAP_SIDE);
+	int				dy = (int) CLAMP (-FPA_MAP_SIDE, floor (at[1]) - fpa_lowbase[1], FPA_MAP_SIDE);
+	float			x, y, quick = q_min (1.f, secs / 3.f), most, sum, wants;
+	int				i, j, k;
+
+	fpa_lowbase[0] = floor (at[0]);
+	fpa_lowbase[1] = floor (at[1]);
+	x = (float) (at[0] - fpa_lowbase[0]);
+	y = (float) (at[1] - fpa_lowbase[1]);
+	for (k = 0; k < 2; k++)
+	{
+		most = sum = wants = 0.f;
+		memcpy (old, fpa_lowmap[k], sizeof (old));
+		for (j = 0; j < FPA_MAP_SIDE; j++)
+			for (i = 0; i < FPA_MAP_SIDE; i++)
+			{
+				float		*m = &fpa_lowmap[k][j * FPA_MAP_SIDE + i], want = FPA_LowCell (k, i, j, x, y);
+				int			a = i - dx, b = j - dy, r = i - FPA_MAP_SIDE / 2, s = j - FPA_MAP_SIDE / 2;
+				if (jumped || a < 0 || b < 0 || a >= FPA_MAP_SIDE || b >= FPA_MAP_SIDE)
+					*m = want;		// new at the map's edge, far out of sight
+				else
+				{
+					*m = old[b * FPA_MAP_SIDE + a];
+					*m += (want - *m) * (fpa_lowquick > 0.f ? quick : 1.f - (float) exp (-secs / FPA_LOW_FOLLOW));
+				}
+				if (r * r + s * s < 11 * 11)	// as far off as they are drawn
+				{
+					sum += *m;
+					wants += want;
+				}
+			}
+		for (i = 0; i < FPA_MAP_SIZE; i++)
+		{
+			int	r = i % FPA_MAP_SIDE - FPA_MAP_SIDE / 2, s = i / FPA_MAP_SIDE - FPA_MAP_SIDE / 2;
+			if (sum > 1e-6f)
+				fpa_lowmap[k][i] = q_min (1.f, fpa_lowmap[k][i] * wants / sum);
+			if (r * r + s * s < 11 * 11)
+				most = q_max (most, fpa_lowmap[k][i]);
+		}
+		fpa_lowmost[k] += (most - fpa_lowmost[k]) * (jumped ? 1.f : fpa_lowquick > 0.f ? quick : 1.f - (float) exp (-secs / FPA_MOST_FOLLOW));
+	}
+	fpa_lowquick = q_max (0.f, fpa_lowquick - secs);
+}
+
 // the map as it is now: k the clouds over the town, each kind 0-1 (the server's ten)
 static void FPA_PlaceClouds (const float *k, double dt, qboolean jumped)
 {
 	static double	then;
-	static byte		out[2][FPA_MAP_SIZE][4];
+	static byte		out[3][FPA_MAP_SIZE][4];
 	float			f = (float) CLAMP (0.0, 1.0 - (fpa_mapuntil - fpa_turnnow) / q_max (fpa_mapstep, 1.0), 1.0), ease;
 	qboolean		by = fpa_mapon && !fpa_cloudtest.string[0] && fpa_clouds.string[0];
 	int				i, j;
@@ -4024,7 +4091,8 @@ static void FPA_PlaceClouds (const float *k, double dt, qboolean jumped)
 		return;
 	// a change by hand is eased in over a few seconds, as the town's clouds are
 	ease = jumped || !fpa_cloudmap ? 1.f : q_min (1.f, (float) then / 3.f);
-	then = 0.0;
+	if (!by)
+		fpa_lowquick = 10.f;
 	for (j = 0; j < 8; j++)
 		for (i = 0; i < FPA_MAP_SIZE; i++)
 		{
@@ -4032,11 +4100,16 @@ static void FPA_PlaceClouds (const float *k, double dt, qboolean jumped)
 			fpa_mapnow[j][i] += (want - fpa_mapnow[j][i]) * ease;
 			out[j >> 2][i][j & 3] = (byte) (fpa_mapnow[j][i] * 255.f + 0.5f);
 		}
+	FPA_CarryLowClouds ((float) then, jumped || !fpa_cloudmap);
+	then = 0.0;
+	for (j = 0; j < 2; j++)
+		for (i = 0; i < FPA_MAP_SIZE; i++)
+			out[2][i][j] = (byte) (fpa_lowmap[j][i] * 255.f + 0.5f);
 	if (!fpa_cloudmap)
 		glGenTextures (1, &fpa_cloudmap);
 	GL_BindNative (GL_TEXTURE21, GL_TEXTURE_2D_ARRAY, fpa_cloudmap);
 	GL_ObjectLabelFunc (GL_TEXTURE, fpa_cloudmap, -1, "fpa cloud map");
-	GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, FPA_MAP_SIDE, FPA_MAP_SIDE, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, out);
+	GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, FPA_MAP_SIDE, FPA_MAP_SIDE, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, out);
 	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
 	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -4045,20 +4118,17 @@ static void FPA_PlaceClouds (const float *k, double dt, qboolean jumped)
 }
 
 // the most of each kind anywhere on the map (what isn't there costs nothing); of the
-// cumulus and stratocumulus, as far off as they are drawn
+// cumulus and stratocumulus, FPA_CarryLowClouds' own
 static void FPA_MostClouds (float *most)
 {
-	int		i, j, x, y;
-	for (j = 0; j < 8; j++)
+	int		i, j;
+	most[0] = fpa_lowmost[0];
+	most[1] = fpa_lowmost[1];
+	for (j = 2; j < 8; j++)
 	{
 		most[j] = 0.f;
 		for (i = 0; i < FPA_MAP_SIZE; i++)
-		{
-			x = i % FPA_MAP_SIDE - FPA_MAP_SIDE / 2;
-			y = i / FPA_MAP_SIDE - FPA_MAP_SIDE / 2;
-			if (j > 1 || x * x + y * y < 11 * 11)
-				most[j] = q_max (most[j], fpa_mapnow[j][i]);
-		}
+			most[j] = q_max (most[j], fpa_mapnow[j][i]);
 	}
 }
 
@@ -4280,6 +4350,9 @@ void FPA_SetupSky (void)
 	FPA_Mix (hor, duskhor, dusk * 0.8f, hor);
 	VectorCopy (zen, r_framedata.fpaclearzenith);
 	VectorCopy (hor, r_framedata.fpaclearhorizon);
+	// how far the low clouds' map stands from its cells, meters
+	r_framedata.fpaclearzenith[3] = (float) (fpa_cloudpos[0] / 28.0 - fpa_lowbase[0] * FPA_MAP_CELL);
+	r_framedata.fpaclearhorizon[3] = (float) (fpa_cloudpos[1] / 28.0 - fpa_lowbase[1] * FPA_MAP_CELL);
 	for (i = 0; i < 2; i++)
 	{
 		float *col = i ? hor : zen;

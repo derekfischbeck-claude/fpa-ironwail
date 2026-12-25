@@ -1285,28 +1285,39 @@ NOISE_FUNCTIONS
 "	}\n"\
 "\n"\
 "	// the moon, lit by its phase on the side toward the sun; its dark side\n"\
-"	// shows only at night, faintly (earthshine), never against the day sky\n"\
+"	// shows only at night, faintly (earthshine), never against the day sky, whose\n"\
+"	// blue is all in front of it: by day the moon only adds its light to that\n"\
+"	const float R = 0.0175;	// 2 degrees across (user, 2026-12-25: smaller, was the sun's 4.6); the real one's half a degree is two of our sky's pixels\n"\
 "	float cm = dot(dt, mt);\n"\
-"	if (cm > 0.9992 && h > -0.03)\n"\
+"	if (cm > 0.9998 && h > -0.03)\n"\
 "	{\n"\
 "		vec3 tosun = st - mt * dot(st, mt);\n"\
 "		vec3 right = dot(tosun, tosun) > 1e-6 ? normalize(tosun) : normalize(cross(mt, vec3(0., 0., 1.)));\n"\
 "		vec3 up = cross(right, mt);\n"\
-"		vec2 q = vec2(dot(dt, right), dot(dt, up)) / 0.04;\n"\
+"		vec2 q = vec2(dot(dt, right), dot(dt, up)) / R;\n"\
 "		float rim = sqrt(max(0., 1. - q.y * q.y)), edge = cos(6.2831853 * FPAMoon.w) * rim;\n"\
 "		// a crescent thinner than a sky pixel is drawn one wide and as much fainter,\n"\
 "		// an unbroken curve, not the odd pixel it happens to cross\n"\
-"		float px = max(1.4 * max(length(FPA_PixR), length(FPA_PixU)) / 0.04, 1e-4);\n"\
-"		bool lit = q.x > min(edge, rim - px);\n"\
+"		float px = max(1.4 * max(length(FPA_PixR), length(FPA_PixU)) / R, 1e-4);\n"\
+"		float lit = clamp((q.x - min(edge, rim - px)) * 1.4 / px + 0.5, 0., 1.);	// by how much of a pixel is, so its edge never jumps\n"\
+"		// its light falls off toward the shadow side, as on any rough ball lit from\n"\
+"		// one side, and is even to the edge when full (Lommel and Seeliger's law); a\n"\
+"		// crescent of a few pixels keeps its whole light\n"\
+"		float turn = 6.2831853 * FPAMoon.w, z = sqrt(max(0., 1. - dot(q, q))), sunny = max(0., q.x * abs(sin(turn)) - z * cos(turn));\n"\
+"		float shade = mix(1., min(1., 5. * sunny / max(sunny + z, 1e-3)), smoothstep(1., 3., (rim - edge) / px));\n"\
+"		float round_ = clamp((1. - length(q)) * 1.4 / px + 0.5, 0., 1.);	// its edge by how much of a pixel it fills\n"\
 "		// lost in the sun's light when near it: never seen within 7 degrees even after\n"\
 "		// sunset (Danjon's limit), and by day not before it stands well clear\n"\
 "		float day = smoothstep(-0.12, 0.05, FPASun.z);\n"\
 "		float seen = clamp((rim - edge) / px, 0., 1.) * smoothstep(mix(7., 20., day), mix(14., 45., day), degrees(acos(clamp(dot(st, mt), -1., 1.))));\n"\
 "		vec2 g = floor(q * 6.) / 6.;\n"\
 "		float night = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
-"		col += vec3(0.015, 0.02, 0.03) * night;\n"\
-"		if (lit)\n"\
-"			col = mix(col, vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)), seen);\n"\
+"		col += vec3(0.015, 0.02, 0.03) * night * round_;\n"\
+"		if (lit > 0.)\n"\
+"		{\n"\
+"			vec3 face = vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.));\n"\
+"			col = mix(col, mix(mix(col, face, shade), col + (1. - col) * face * shade * 0.52, day), seen * lit * round_);\n"\
+"		}\n"\
 "	}\n"\
 "\n"\
 "	// the sun (DESIGN.md \"The sun's disc\"): a disc 4.6 degrees across, the\n"\
@@ -3611,9 +3622,11 @@ FPA_STORM_COMMON
 "			vec3 h = vec3(k, salt);\n"
 "			float life = Hash(h + 3.1), phase = fract(Storm[0].z / (16. + 14. * life) + Hash(h + 5.7));\n"
 "			float grown = smoothstep(0., 0.3, phase) * (1. - smoothstep(0.7, 1., phase));\n"
-"			if (Hash(h) > cover || grown < 0.05)\n"
+"			// from nothing to nothing, by its time and by how much there is of them\n"
+"			grown *= smoothstep(-0.04, 0.04, cover - Hash(h));\n"
+"			if (grown < 0.02)\n"
 "				continue;\n"
-"			float s = size * (0.55 + 0.75 * Hash(h + 9.3)) * (0.3 + 0.7 * grown), tall = (0.35 + 1.5 * cover) * (0.5 + 0.9 * Hash(h + 11.9)) * (0.4 + 0.6 * grown);\n"
+"			float s = size * (0.55 + 0.75 * Hash(h + 9.3)) * (0.3 + 0.7 * grown) * smoothstep(0., 0.12, grown), tall = (0.35 + 1.5 * cover) * (0.5 + 0.9 * Hash(h + 11.9)) * (0.4 + 0.6 * grown);\n"
 "			vec2 o = (c + 0.5 + (vec2(Hash(h + 1.3), Hash(h + 2.9)) - 0.5) * 0.7) * w;\n"
 "			if (length(p.xy - o) > s * 2.6 + FPA_FIELDFAR)\n"
 "				continue;\n"
@@ -3830,7 +3843,8 @@ FPA_STORM_COMMON
 "float FPA_FieldGray = 0., FPA_ScHere = 0.;\n"
 "void FPA_WearAt(vec2 m)\n"
 "{\n"
-"	vec2 c = FPA_PlaceA(m).xy;\n"
+"	// their own map, going along with them (gl_rlight.c FPA_CarryLowClouds)\n"
+"	vec2 c = textureLod(FPACloudMap, vec3(FPA_PlaceOf(m - vec2(FPAClearZenith.w, FPAClearHorizon.w)), 2.), 0.).xy;\n"
 "	FPA_ScHere = c.y;\n"
 "	FPA_Worn = vec2(750., 515.) * max(FPACloudsA.xy - c, 0.) + 900. * (1. - smoothstep(vec2(0.), vec2(0.1, 0.15), c));\n"
 "}\n"
