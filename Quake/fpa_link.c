@@ -168,6 +168,7 @@ static double		fpa_usetime;
 static void			FPA_LightLine (const char *line);
 static qboolean		FPA_Ask (const char *request);
 static void			FPA_DrawRadar (void);
+static qboolean		FPA_RadarKey (int key);
 static void			FPA_DrawLights (void);
 
 /*
@@ -1497,8 +1498,8 @@ qboolean FPA_PanelKey (int key)
 	static const int paces[] = {1, 5, 10, 30, 100};
 	int i, v = fpa_almanac[fpa_panelrow], dir = key == K_RIGHTARROW ? 1 : -1;
 
-	if (!fpa_panel)
-		return false;
+	if (!fpa_panel || keydown[K_SHIFT])
+		return FPA_RadarKey (key);
 	switch (key)
 	{
 	case K_UPARROW:
@@ -1608,7 +1609,9 @@ void FPA_DrawPanel (void)
 The radar and the meteorologist (fpa_radar, F7; strictly for testing), as
 build/scripts/weather-model/radar.py draws them: what the server's air is doing now,
 from the file it writes of it (RADAR, fpa-air.c fpa_air_write). Every number in the
-words comes from that state.
+words comes from that state. They tell of where the player stands; the arrows (with
+Shift while the panel is open too) look at any other place on the map, Escape comes
+back (user, 2026-12-25).
 =============
 */
 #define RADAR_X		128		// the wide air: squares of 100 km
@@ -1636,7 +1639,9 @@ static byte			fpa_nearpic[512][512][4], fpa_widepic[RADAR_FY - 2 * RADAR_CUT][RA
 static gltexture_t	*fpa_neartex, *fpa_widetex;
 static struct { char c; float x, y; } fpa_highs[64];
 static int			fpa_numhighs;
-static char			fpa_said[40][52];
+static char			fpa_said[40][52], fpa_radartitle[52];
+static qboolean		fpa_looking;	// at another place than the player's
+static double		fpa_spot[2];	// the place told of, km east and north of the town
 static int			fpa_numsaid;
 
 // a map drawn finer, smoothly
@@ -1763,7 +1768,8 @@ static void FPA_RadarPictures (void)
 			i = (255 - y / 2) * 256 + x / 2;
 			for (k = 0; k < 3; k++)
 				o[k] = (byte) CLAMP (0.f, (land[k] + hill[i] / 1500.f * high[k]) * (1.f - 0.8f * lake[i]) + water[k] * 0.8f * lake[i], 255.f);
-			for (k = 0; k < (int) countof (radar_rain) && rain[i] >= radar_rain[k].least; k++)
+			// snow from less than rain, as the server has it
+			for (k = 0; k < (int) countof (radar_rain) && rain[i] >= (k || fpa_air.near_[RN_T][(255 - y / 2) / 4][x / 8] >= 0.8 ? radar_rain[k].least : 0.06f); k++)
 				memcpy (o, radar_rain[k].c, 3);
 			o[3] = 255;
 		}
@@ -1800,9 +1806,10 @@ static void FPA_RadarPictures (void)
 		else if (c[2] < 0.3)
 			FPA_Ring (a, b, 5.f, 0.7f, radar_ink);
 	}
-	for (y = -3; y <= 3; y++)
-		for (x = -3; x <= 3; x++)
-			memcpy (fpa_nearpic[256 + y][256 + x], radar_ink, 3);
+	for (y = -6; y <= 6; y++)	// the town
+		for (x = -6; x <= 6; x++)
+			if (q_max (abs (x), abs (y)) > 4)
+				memcpy (fpa_nearpic[256 + y][256 + x], radar_ink, 3);
 
 	FPA_Finer (&fpa_air.wide[RW_T][0][0], RADAR_X, RADAR_Y, 4, t);
 	FPA_Finer (&fpa_air.wide[RW_PRESS][0][0], RADAR_X, RADAR_Y, 4, p);
@@ -1894,15 +1901,18 @@ static void FPA_Meteorologist (void)
 		"another storm's gust front", "breezes running together", "the sun alone"};
 	static const struct { int map; const char *name; } skies[] = {{RN_LOW, "a low gray sheet"}, {RN_AS, "a gray veil high up (altostratus)"},
 		{RN_AC, "altocumulus, a mackerel sky"}, {RN_CU, "cumulus"}, {RN_HIGH, "cirrus"}};
-	#define HERE(m)		fpa_air.near_[m][RADAR_N / 2][RADAR_N / 2]
+	const int	ci = CLAMP (0, (int) floor (fpa_spot[0] / 4) + RADAR_N / 2, RADAR_N - 1), cj = CLAMP (0, (int) floor (fpa_spot[1] / 4) + RADAR_N / 2, RADAR_N - 1);
+	#define HERE(m)		fpa_air.near_[m][cj][ci]
 	#define MILES(m)	((m) / 1609.0)
 	char	s[400];
-	double	t = HERE (RN_T), dew = log (q_max (HERE (RN_Q), 0.05) / 3.8), li = HERE (RN_LI), cap = HERE (RN_CAP), here, best = 1e9, sp;
+	const char	*falls;
+	double	sx = fpa_spot[0] * 1000, sy = fpa_spot[1] * 1000, ex, ey;
+	double	t = fpa_looking ? HERE (RN_T) : fpa_temp.value /* the game's, by hand or not */, dew = log (q_max (HERE (RN_Q), 0.05) / 3.8), li = HERE (RN_LI), cap = HERE (RN_CAP), here, best = 1e9, sp;
 	double	bestx = 0, besty = 0, *near_ = NULL;
 	int		i, x, y, cold = 0, live = 0, grow = 0, showers = 0, count[6] = {0}, why = 0;
-	qboolean	hits = false;
+	qboolean	hits = false, cool = t < 0.8, wet;
 
-	fpa_numsaid = 0;
+	fpa_numsaid = 1;	// the place itself comes first, told last
 	dew = 237.3 * dew / (17.27 - dew);
 	q_snprintf (s, sizeof (s), "%.0f F (%.0f C), dew point %.0f F. Wind from the %s, %.0f mph. Small clouds would form at %.0f feet.",
 		t * 1.8 + 32, t, q_min (t, dew) * 1.8 + 32, FPA_Way (-HERE (RN_U), -HERE (RN_V)),
@@ -1913,7 +1923,7 @@ static void FPA_Meteorologist (void)
 		for (x = 0; x < RADAR_FX; x++)
 			if (fpa_front[y][x])
 			{
-				double a = ((x + 0.5) / 4 - 64.5) * 25, b = ((y + 0.5) / 4 - 29) * 25, d = sqrt (a * a + b * b);
+				double a = ((x + 0.5) / 4 - 64.5) * 25 - fpa_spot[0], b = ((y + 0.5) / 4 - 29) * 25 - fpa_spot[1], d = sqrt (a * a + b * b);
 				if (d < best)
 				{
 					best = d; bestx = a; besty = b;
@@ -1968,7 +1978,7 @@ static void FPA_Meteorologist (void)
 	sp = q_max (sqrt (fpa_air.su * fpa_air.su + fpa_air.sv * fpa_air.sv), 0.01);
 	for (best = 1e9, i = 0; i < fpa_numstorms; i++)
 	{
-		double *c = fpa_storms[i], when = -(c[0] * fpa_air.su + c[1] * fpa_air.sv) / (sp * sp), miss = fabs (c[0] * fpa_air.sv - c[1] * fpa_air.su) / sp / 1000;
+		double *c = fpa_storms[i], a = c[0] - sx, b = c[1] - sy, when = -(a * fpa_air.su + b * fpa_air.sv) / (sp * sp), miss = fabs (a * fpa_air.sv - b * fpa_air.su) / sp / 1000;
 		double order = miss <= 6 ? when / 180 : 1e6 + miss;
 		if (!c[7] || when <= 0 || order >= best)
 			continue;
@@ -1976,20 +1986,57 @@ static void FPA_Meteorologist (void)
 		hits = miss <= 6;
 		near_ = c;
 	}
-	if (here > 0.3)
-		q_snprintf (s, sizeof (s), here >= 1 ? "Raining, %.2f inches an hour." : "Light rain.", here / 25.4);
+	// what falls there, from as little as the server counts (fpa-weather.c); on the
+	// player, what the game itself has falling, whatever the air says
+	wet = here > (cool ? 0.06 : 0.2);
+	falls = !wet ? NULL : cool ? here < 0.5 ? "light snow" : here < 2 ? "snow" : "heavy snow" : here < 1 ? "light rain" : here < 8 ? "rain" : "heavy rain";
+	if (!fpa_looking)
+	{
+		int kind = (int) fpa_weather.value;		// 2 rain, 3 storm, 4 snow
+		if (kind < 2 || kind > 4)
+			falls = NULL;
+		else if (kind == 3)
+			falls = "thunderstorm";
+		else if (!wet || cool != (kind == 4))
+			falls = kind == 4 ? "snow" : "rain";
+	}
+	ex = near_ ? near_[0] - sx : 0;
+	ey = near_ ? near_[1] - sy : 0;
+	if (falls)
+	{
+		q_strlcpy (s, falls, sizeof (s));
+		s[0] = (char) toupper (s[0]);
+		q_strlcat (s, wet ? here < 0.25 ? "." : va (", %.2f inches of water an hour.", here / 25.4) : ", though the air itself is dry here.", sizeof (s));
+	}
+	else if (wet)
+		q_snprintf (s, sizeof (s), "Dry, though the air itself has %s here.", cool ? "snow" : "rain");
 	else if (near_ && hits)
-		q_snprintf (s, sizeof (s), "Dry. The storm %.0f miles to the %s is headed this way, %.0f minutes off, %s", MILES (sqrt (near_[0] * near_[0] + near_[1] * near_[1])),
-			FPA_Way (near_[0], near_[1]), best, (1 - near_[2]) * 15 < best ? "but will die before it gets here." : "and should reach the town.");
+		q_snprintf (s, sizeof (s), "Dry. The storm %.0f miles to the %s is headed this way, %.0f minutes off, %s", MILES (sqrt (ex * ex + ey * ey)),
+			FPA_Way (ex, ey), best, (1 - near_[2]) * 15 < best ? "but will die before it gets here." : "and should get here.");
 	else if (near_)
 	{
-		double when = -(near_[0] * fpa_air.su + near_[1] * fpa_air.sv) / (sp * sp);
+		double when = -(ex * fpa_air.su + ey * fpa_air.sv) / (sp * sp);
 		q_snprintf (s, sizeof (s), "Dry. No storm is headed here; the closest will pass %.0f miles to the %s.", MILES ((best - 1e6) * 1000),
-			FPA_Way (near_[0] + fpa_air.su * when, near_[1] + fpa_air.sv * when));
+			FPA_Way (ex + fpa_air.su * when, ey + fpa_air.sv * when));
 	}
 	else
 		q_strlcpy (s, "Dry, and nothing on the way.", sizeof (s));
-	FPA_Say ("Here", s);
+	{	// put before the rest
+		char	rest[countof (fpa_said)][52];
+		int		n = fpa_numsaid;
+		memcpy (rest, fpa_said, sizeof (rest));
+		fpa_numsaid = 0;
+		FPA_Say (fpa_looking ? "There" : "Here", s);
+		for (i = 1; i < n && fpa_numsaid < (int) countof (fpa_said); i++)
+			memcpy (fpa_said[fpa_numsaid++], rest[i], sizeof (rest[i]));
+	}
+	if (fpa_looking)
+	{
+		double a = fpa_spot[0] - r_refdef.vieworg[0] / 28000, b = fpa_spot[1] - r_refdef.vieworg[1] / 28000;
+		q_snprintf (fpa_radartitle, sizeof (fpa_radartitle), "%.0f mi %s: %s, %.0f F", MILES (sqrt (a * a + b * b) * 1000), FPA_Way (a, b), falls ? falls : "dry", t * 1.8 + 32);
+	}
+	else
+		q_snprintf (fpa_radartitle, sizeof (fpa_radartitle), "Where you stand: %s, %.0f F", falls ? falls : "dry", t * 1.8 + 32);
 }
 
 // takes up what the server wrote last; false while there is nothing whole
@@ -2012,7 +2059,6 @@ static qboolean FPA_ReadAir (void)
 	fpa_radartime = st.st_mtime;
 	FPA_Fronts ();
 	FPA_RadarPictures ();
-	FPA_Meteorologist ();
 	Draw_Flush ();
 	if (fpa_neartex)
 	{
@@ -2037,6 +2083,41 @@ static void FPA_Radar_f (void)
 	fpa_radarasked = fpa_radarlooked = 0;
 }
 
+// the arrows look at another place, a square (4 km) at a time; Escape comes back
+static qboolean FPA_RadarKey (int key)
+{
+	int dx = (key == K_RIGHTARROW) - (key == K_LEFTARROW), dy = (key == K_UPARROW) - (key == K_DOWNARROW);
+
+	if (!fpa_radar || !fpa_neartex || (!dx && !dy && (key != K_ESCAPE || !fpa_looking)))
+		return false;
+	if (dx || dy)
+	{
+		fpa_spot[0] = CLAMP (-126.0, fpa_spot[0] + dx * 4, 126.0);
+		fpa_spot[1] = CLAMP (-126.0, fpa_spot[1] + dy * 4, 126.0);
+	}
+	fpa_looking = dx || dy;
+	fpa_radarlooked = 0;
+	return true;
+}
+
+// the same by typed command: fpa_radarlook <miles east> <miles north> of the town; alone, back
+static void FPA_RadarLook_f (void)
+{
+	int i;
+	fpa_looking = Cmd_Argc () > 2;
+	for (i = 0; fpa_looking && i < 2; i++)
+		fpa_spot[i] = CLAMP (-126.0, atof (Cmd_Argv (i + 1)) * 1.609, 126.0);
+	fpa_radarlooked = 0;
+}
+
+// a line on the screen, w wide
+static void FPA_Stroke (float x0, float y0, float x1, float y1, float w, const float *c)
+{
+	int i, n = (int) (q_max (fabs (x1 - x0), fabs (y1 - y0)) / (w * 0.5f)) + 1;
+	for (i = 0; i <= n; i++)
+		Draw_FillEx (floor (x0 + (x1 - x0) * i / n - w / 2), floor (y0 + (y1 - y0) * i / n - w / 2), w, w, c, 1.f);
+}
+
 // asks for the air once; the server then writes it whenever it has moved on
 static void FPA_RadarFrame (void)
 {
@@ -2057,7 +2138,7 @@ static void FPA_RadarFrame (void)
 
 static void FPA_DrawRadar (void)
 {
-	static const float back[3] = {0.03f, 0.025f, 0.02f};
+	static const float back[3] = {0.03f, 0.025f, 0.02f}, white[3] = {1.f, 1.f, 1.f}, dark[3] = {0.f, 0.f, 0.f};
 	float	dim = 8.f * q_max (1.f, floor (glheight / 540.f + 0.35f)), x = glwidth - dim * 53, y = dim * 1.75f, m = dim * 27, w = dim * 22, h = w * (RADAR_FY - 2 * RADAR_CUT) / RADAR_FX;
 	int		i;
 
@@ -2069,19 +2150,58 @@ static void FPA_DrawRadar (void)
 		fpa_radarlooked = realtime;
 		if (!FPA_ReadAir ())
 			return;
+		if (!fpa_looking)	// 28 units a meter
+		{
+			fpa_spot[0] = r_refdef.vieworg[0] / 28000;
+			fpa_spot[1] = r_refdef.vieworg[1] / 28000;
+		}
+		FPA_Meteorologist ();
 	}
 	if (!fpa_neartex)
 		return;
 	Draw_FillEx (x, dim, dim * 52, m + dim * (4.f + 1.25f * fpa_numsaid), back, 0.75f);
 	x += dim;
-	Draw_StringEx (x, y, dim, va ("Radar, %02d:%02d. Rain falling now", (int) fpa_air.hour % 24, (int) (fpa_air.hour * 60) % 60));
+	Draw_StringEx (x, y, dim, va ("%02d:%02d. %s", (int) fpa_air.hour % 24, (int) (fpa_air.hour * 60) % 60, fpa_radartitle));
 	y += dim * 1.5f;
 	Draw_Image (x, y, m, m, fpa_neartex);
-	Draw_StringEx (x + m / 2 + dim * 0.5f, y + m / 2 - dim * 1.2f, dim, "Town");
+	Draw_StringEx (x + m / 2 + dim * (cos (DEG2RAD (cl.viewangles[YAW])) > 0.f ? -4.5f : 0.5f), y + m / 2 - dim * 1.2f, dim, "Town");	// clear of the way looked
 	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (30 * 1.609f / 256) - dim * 1.2f, dim, "30 mi");
 	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (60 * 1.609f / 256) - dim * 1.2f, dim, "60 mi");
 	Draw_StringEx (x + m * (0.5f - 32 / 256.f) - dim * 2, y + m * (0.5f + 26 / 256.f), dim, "Lake");
 	Draw_StringEx (x + m * (0.5f + 45 / 256.f) - dim * 4.5f, y + m * (0.5f - 48 / 256.f), dim, "Mountains");
+	{	// the player, and the way they look; the place looked at
+		float	yaw = DEG2RAD (cl.viewangles[YAW]), c = cos (yaw), n = sin (yaw), u = dim / 8;
+		float	px = x + m * (0.5f + r_refdef.vieworg[0] / 28000 / 256), py = y + m * (0.5f - r_refdef.vieworg[1] / 28000 / 256);
+		FPA_Stroke (px, py, px + c * dim * 2, py - n * dim * 2, u * 3, dark);
+		FPA_Stroke (px, py, px, py, u * 6, dark);
+		FPA_Stroke (px, py, px + c * dim * 2, py - n * dim * 2, u, white);
+		FPA_Stroke (px, py, px, py, u * 4, white);
+		if (fpa_looking)
+		{
+			px = x + m * (0.5f + fpa_spot[0] / 256);
+			py = y + m * (0.5f - fpa_spot[1] / 256);
+			for (i = 0; i < 4; i++)
+			{
+				float a = (i == 0) - (i == 1), b = (i == 2) - (i == 3);
+				FPA_Stroke (px + a * dim * 0.5f, py + b * dim * 0.5f, px + a * dim * 1.25f, py + b * dim * 1.25f, u * 3, dark);
+				FPA_Stroke (px + a * dim * 0.5f, py + b * dim * 0.5f, px + a * dim * 1.25f, py + b * dim * 1.25f, u, white);
+			}
+		}
+		// the compass
+		px = x + m + dim * 3.7f;
+		py = y + m - dim * 2.7f;
+		for (i = 0; i < 48; i++)
+			FPA_Stroke (px + dim * 1.6f * cos (i * M_PI / 24), py + dim * 1.6f * sin (i * M_PI / 24), px + dim * 1.6f * cos (i * M_PI / 24), py + dim * 1.6f * sin (i * M_PI / 24), u, white);
+		FPA_Stroke (px - c * dim * 0.7f, py + n * dim * 0.7f, px + c * dim * 1.4f, py - n * dim * 1.4f, u, white);
+		FPA_Stroke (px, py, px + c * dim * 0.7f, py - n * dim * 0.7f, u * 3, white);
+		Draw_StringEx (px - dim / 2, py - dim * 2.7f, dim, "N");
+		Draw_StringEx (px - dim / 2, py + dim * 1.8f, dim, "S");
+		Draw_StringEx (px + dim * 1.8f, py - dim / 2, dim, "E");
+		Draw_StringEx (px - dim * 2.7f, py - dim / 2, dim, "W");
+		Draw_StringEx (px + dim * 3.5f, py - dim * 1.9f, dim, "Looking");
+		Draw_StringEx (px + dim * 3.5f, py - dim * 0.6f, dim, FPA_Way (c, n));
+		Draw_StringEx (px + dim * 3.5f, py + dim * 0.7f, dim, va ("%d degrees", ((int) floor (90.5f - cl.viewangles[YAW]) % 360 + 360) % 360));
+	}
 
 	Draw_Image (x + m + dim, y, w, h, fpa_widetex);
 	for (i = 0; i < fpa_numhighs; i++)
@@ -2091,7 +2211,7 @@ static void FPA_DrawRadar (void)
 		float	kx = x + m + dim, ky = y + h + dim, c[3];
 		int		k;
 		static const char *names[] = {"warm front", "cold front"};
-		for (i = 0; i < 2; i++, ky += dim * 1.5f)
+		for (i = 0; i < 2; i++, ky += dim * 1.25f)
 		{
 			for (k = 0; k < 3; k++)
 				c[k] = radar_fronts[i][k] / 255.f;
@@ -2105,13 +2225,14 @@ static void FPA_DrawRadar (void)
 			Draw_FillEx (kx + dim * i, ky, dim, dim, c, 1.f);
 		}
 		Draw_StringEx (kx + dim * 8, ky, dim, "light to heavy");
-		ky += dim * 1.5f;
+		ky += dim * 1.25f;
 		Draw_StringEx (kx, ky, dim, "arrow: a storm, and");
 		Draw_StringEx (kx, ky + dim * 1.25f, dim, "where in 5 minutes");
-		Draw_StringEx (kx, ky + dim * 2.75f, dim, "ring: one growing");
-		Draw_StringEx (kx, ky + dim * 4.25f, dim, "dot and line: wind");
-		Draw_StringEx (kx, ky + dim * 5.75f, dim, "H, L: high, low air");
-		Draw_StringEx (kx, ky + dim * 7.f, dim, "pressure");
+		Draw_StringEx (kx, ky + dim * 2.5f, dim, "ring: one growing");
+		Draw_StringEx (kx, ky + dim * 3.75f, dim, "dot and line: wind");
+		Draw_StringEx (kx, ky + dim * 5.f, dim, "H, L: high, low air");
+		Draw_StringEx (kx, ky + dim * 6.25f, dim, "pressure");
+		Draw_StringEx (kx, ky + dim * 7.5f, dim, "white dot: you");
 	}
 	for (i = 0; i < fpa_numsaid; i++)
 		Draw_StringEx (x, y + m + dim * (1.f + 1.25f * i), dim, fpa_said[i]);
@@ -2965,6 +3086,7 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_rest", FPA_Rest_f);
 	Cmd_AddCommand ("fpa_panel", FPA_Panel_f);
 	Cmd_AddCommand ("fpa_radar", FPA_Radar_f);
+	Cmd_AddCommand ("fpa_radarlook", FPA_RadarLook_f);
 	Cmd_AddCommand ("fpa_set", FPA_Set_f);
 	Cmd_AddCommand ("fpa_goto", FPA_Goto_f);
 	Cmd_AddCommand ("fpa_save", FPA_Save_f);
