@@ -1165,6 +1165,8 @@ static vec3_t	fpa_probeorigin;
 static int		fpa_probesize[3];
 static int		fpa_probeframe;
 static int		*fpa_probelist, fpa_numprobes;	// the probes in open space, by their number
+static byte		*fpa_probeair;	// by fpa_probelist's number: nothing near enough to take its light
+#define FPA_AIR_SLOWER	12		// how many times less often those are refreshed: only what flies or falls is lit by them
 
 #define FPA_PROBE_FRAMES	10		// each probe is refreshed once in so many (at most 4096 a frame)
 
@@ -1182,7 +1184,7 @@ static int	fpa_airstirred;		// the haze's, the same (FPA_KeepAir)
 
 static void FPA_BuildProbes (void)
 {
-	int		i, n;
+	int		i, n, air = 0;
 	float	*zeros;
 
 	for (i = 0; i < 3; i++)
@@ -1207,6 +1209,7 @@ static void FPA_BuildProbes (void)
 	// those in open space (a door may still stand in one: the shader looks)
 	n = fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2];
 	fpa_probelist = (int *) realloc (fpa_probelist, n * sizeof (int));
+	fpa_probeair = (byte *) realloc (fpa_probeair, n);
 	for (i = fpa_numprobes = 0; i < n; i++)
 	{
 		int k, c[3], q[3] = {i % fpa_probesize[0], i / fpa_probesize[0] % fpa_probesize[1], i / (fpa_probesize[0] * fpa_probesize[1])};
@@ -1217,8 +1220,25 @@ static void FPA_BuildProbes (void)
 				break;
 		}
 		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~(FPA_MIXED_ALPHA | FPA_LEAF_ALPHA)) == 0)
+		{
+			int		x, y, z, reach = (int) ceil (FPA_PROBE_SPACING / FPA_GRID_CELL) + 1;
+			fpa_probeair[fpa_numprobes] = fpa_numfine > 0;
+			for (z = q_max (c[2] - reach, 0); z <= q_min (c[2] + reach, fpa_gridsize[2] - 1) && fpa_probeair[fpa_numprobes]; z++)
+				for (y = q_max (c[1] - reach, 0); y <= q_min (c[1] + reach, fpa_gridsize[1] - 1) && fpa_probeair[fpa_numprobes]; y++)
+					for (x = q_max (c[0] - reach, 0); x <= q_min (c[0] + reach, fpa_gridsize[0] - 1); x++)
+					{
+						byte	a = fpa_mapcells[4 * (x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z)) + 3];
+						if (a && a != FPA_SKY_ALPHA)
+						{
+							fpa_probeair[fpa_numprobes] = false;
+							break;
+						}
+					}
+			air += fpa_probeair[fpa_numprobes];
 			fpa_probelist[fpa_numprobes++] = i;
+		}
 	}
+	Con_DPrintf ("FPA: %d probes, %d of them in the open air\n", fpa_numprobes, air);
 	fpa_stirred = (int *) realloc (fpa_stirred, n * sizeof (int));
 	for (i = 0; i < fpa_numprobes; i++)
 		fpa_stirred[i] = fpa_probeframe + FPA_STIR_FRAMES;
@@ -1355,7 +1375,7 @@ FPA_KeepAir
 The haze's share of light (DESIGN.md "Modernizing the engine: what the measurements
 say", part 2): for every cell of still air, how much of it the sun and the first two
 of the map's lights reach, kept on the card and worked out again a slice of the map a
-frame: all of it in eight frames while a door swings, in 128 at rest, for the sun.
+frame: all of it in eight frames while a door swings, in 512 at rest, for the sun: a third of a degree.
 =============
 */
 #define FPA_AIR_LIGHTS	2
@@ -1382,7 +1402,7 @@ static void FPA_KeepAir (qboolean newmap)
 		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
 		at = 0;
 	}
-	share = newmap ? n : (n + 127) / (fpa_airstirred > fpa_probeframe ? 8 : 128);
+	share = newmap ? n : (n + 511) / (fpa_airstirred > fpa_probeframe ? 8 : 512);
 	for (i = 0; i < FPA_AIR_LIGHTS; i++)
 	{
 		VectorCopy (fpa_fixed[i].origin, lights[i]);
@@ -1468,7 +1488,8 @@ void FPA_UpdateProbes (void)
 		FPA_KeepAir (newmap);
 	list = (int *) malloc (q_max (fpa_numprobes, 1) * sizeof (int));
 	for (i = job[1] = 0; i < fpa_numprobes; i++)
-		if (rest && fpa_stirred[i] <= fpa_probeframe ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER) == 0 : FPA_RefreshNow (i))
+		if (fpa_probeair[i] ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER * FPA_AIR_SLOWER) == 0
+			: rest && fpa_stirred[i] <= fpa_probeframe ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER) == 0 : FPA_RefreshNow (i))
 			list[job[1]++] = fpa_probelist[i];
 	if (!job[1])
 	{
@@ -1568,6 +1589,7 @@ static GLuint	fpa_treadtexture;
 static int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and highest x, y still to send; ever trodden
 static float	fpa_treadground, fpa_treaddepth;
 static qboolean	fpa_treadsnow;		// the first byte is snow's
+static void FPA_StrawLoad (const char *mapname);
 static byte		*fpa_grass;			// each column of the grid: grass underfoot
 static qboolean	fpa_grassgone;		// some of it was dug up
 static GLuint	fpa_grasstexture, fpa_grasslight;	// that; the light on it (FPA_DrawGrass)
@@ -3129,6 +3151,7 @@ void FPA_BuildLightGrid (void)
 	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
 	FPA_LandLoad (cl.worldmodel->name, false);
 	FPA_PlantsLoad (cl.worldmodel->name);
+	FPA_StrawLoad (cl.worldmodel->name);
 	for (i = 0; i < 3; i++)
 	{
 		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
@@ -5166,6 +5189,7 @@ column of the grid, a sixteenth of the map a frame and all of what is near you.
 =============
 */
 #define FPA_GRASS_BLADES	1400	// a square, at its fullest
+#define FPA_GRASS_BLOCK		4		// so many squares each way are asked for together (FPA_Seen)
 #define FPA_GRASS_FULL		200.f	// units: how near
 #define FPA_GRASS_REACH		2400.f
 #define FPA_GRASS_COARSE	500.f	// past here a blade is one triangle
@@ -5199,6 +5223,302 @@ static void FPA_LightGrass (void)
 	}
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
 	fpa_grassdark = false;
+}
+
+// the gusts that sway it (FPA_DrawGrass): how far they have gone, how hard it blows 0-1
+static float	fpa_blown[2], fpa_blows;
+
+static void FPA_Gusts (void)
+{
+	static double	then;
+	int				i;
+
+	// they travel with the wind; their place runs on, so a turning wind makes no jump
+	if (cl.time > then && cl.time - then < 1.0)
+		for (i = 0; i < 2; i++)
+			fpa_blown[i] += (float) (cl.time - then) * r_framedata.fpaweather[1 + i];
+	then = cl.time;
+	fpa_blows = q_min (sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]) / 260.f, 1.f);
+}
+
+/*
+=============
+FPA_Seen
+
+What is hidden isn't drawn (user, 2026-12-25: "if it's not seen at the sec, it's not rendered or
+something like that"). Each thing in view has its box tried against what is already drawn (walls,
+land, trees, grass), and the card's answer, a frame or two old, says whether to draw it now. What
+wasn't in view a moment ago is drawn till the answer comes, and the boxes are a little large, so
+what comes out from behind a wall is there in time.
+=============
+*/
+typedef struct
+{
+	vec3_t		lo, hi;
+	GLuint		query;
+	int			frame;				// last in view
+	qboolean	waiting, hidden, draw, ask;
+} fpaseen_t;
+
+static struct { fpaseen_t *at; int n; } fpa_seen[FPA_SEEN_SETS];
+static cvar_t	fpa_hide = {"fpa_hide", "1", CVAR_NONE};	// leave out what is hidden (0 for comparing)
+#define FPA_SEEN_ROOM	16.f	// units: how much larger the box is
+
+qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi)
+{
+	fpaseen_t	*s;
+	int			k;
+	qboolean	in = true;
+
+	if (!fpa_hide.value || !glprogs.fpa_box || !FPA_SpotsOn ())
+		return true;
+	if (i >= fpa_seen[set].n)
+	{
+		k = q_max (i + 1, fpa_seen[set].n * 2);
+		fpa_seen[set].at = (fpaseen_t *) realloc (fpa_seen[set].at, k * sizeof (fpaseen_t));
+		memset (fpa_seen[set].at + fpa_seen[set].n, 0, (k - fpa_seen[set].n) * sizeof (fpaseen_t));
+		fpa_seen[set].n = k;
+	}
+	s = &fpa_seen[set].at[i];
+	if (s->frame == r_framecount)
+		return s->draw;		// the same all through the frame
+	for (k = 0; k < 3; k++)
+	{
+		s->lo[k] = lo[k] - FPA_SEEN_ROOM;
+		s->hi[k] = hi[k] + FPA_SEEN_ROOM;
+		in &= r_refdef.vieworg[k] > s->lo[k] - 8.f && r_refdef.vieworg[k] < s->hi[k] + 8.f;
+	}
+	if (in || r_framecount - s->frame > 1)
+		s->hidden = false;
+	// what is seen is asked about again now and then, what is hidden each frame
+	s->ask = !in && (s->hidden || (r_framecount + i) % 4 == 0 || r_framecount - s->frame > 1);
+	s->frame = r_framecount;
+	return s->draw = !s->hidden;
+}
+
+void FPA_AskSeen (void)
+{
+	int			set, i;
+	qboolean	begun = false;
+
+	for (set = 0; set < FPA_SEEN_SETS; set++)
+		for (i = 0; i < fpa_seen[set].n; i++)
+		{
+			fpaseen_t	*s = &fpa_seen[set].at[i];
+			if (s->waiting)
+			{
+				GLuint	done = 0, any = 1;
+				GL_GetQueryObjectuivFunc (s->query, GL_QUERY_RESULT_AVAILABLE, &done);
+				if (!done)
+					continue;
+				GL_GetQueryObjectuivFunc (s->query, GL_QUERY_RESULT, &any);
+				s->waiting = false;
+				s->hidden = !any;
+			}
+			if (s->frame != r_framecount || !s->ask || R_CullBox (s->lo, s->hi))
+				continue;
+			if (!begun)
+			{
+				begun = true;
+				GL_BeginGroup ("fpa what is hidden");
+				GL_UseProgram (glprogs.fpa_box);
+				GL_SetState (GLS_BLEND_OPAQUE | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+			}
+			if (!s->query)
+				GL_GenQueriesFunc (1, &s->query);
+			GL_Uniform3fvFunc (0, 1, s->lo);
+			GL_Uniform3fvFunc (1, 1, s->hi);
+			GL_BeginQueryFunc (GL_ANY_SAMPLES_PASSED, s->query);
+			glDrawArrays (GL_TRIANGLES, 0, 36);
+			GL_EndQueryFunc (GL_ANY_SAMPLES_PASSED);
+			s->waiting = true;
+			s->ask = false;
+		}
+	if (begun)
+		GL_EndGroup ();
+}
+
+/*
+=============
+FPA_DrawStraw
+
+A roof of our own grass, dried to straw (DESIGN.md "The straw roof, as built"): the map's
+script lays squares over the thatch (game/tools/make_farmhouse.py lay_straw, maps/<name>.straw)
+and every straw is made on the card from its square and its number (gl_shaders.h
+fpa_straw_vertex_shader). Each corner of a square keeps how much straw is there still.
+=============
+*/
+#define FPA_STRAW_THICK		2.0f	// straws to a square unit
+#define FPA_STRAW_FULL		150.f	// units: how near they are all drawn
+#define FPA_STRAW_COARSE	350.f	// past here a straw is two triangles
+#define FPA_STRAW_MOST		512		// a square
+
+static struct
+{
+	int		corners, squares;
+	float	(*corner)[8];			// where, how much straw 0-1; which way it faces, how loose an edge 0-1
+	int		(*square)[4];
+	float	(*mid)[8];				// a square's middle and how far it reaches, which way it faces, how large
+	GLuint	cornerbuf, lightbuf;
+	qboolean	lit;
+} fpa_straw;
+
+static void FPA_StrawLoad (const char *mapname)
+{
+	char	name[MAX_QPATH];
+	byte	*file;
+	int		i, j, k, n[2];
+
+	free (fpa_straw.corner);
+	free (fpa_straw.square);
+	free (fpa_straw.mid);
+	if (fpa_straw.cornerbuf)
+	{
+		GL_DeleteBuffer (fpa_straw.cornerbuf);
+		GL_DeleteBuffer (fpa_straw.lightbuf);
+	}
+	memset (&fpa_straw, 0, sizeof (fpa_straw));
+	COM_StripExtension (mapname, name, sizeof (name));
+	COM_AddExtension (name, ".straw", sizeof (name));
+	file = COM_LoadMallocFile (name, NULL);
+	if (!file)
+		return;
+	memcpy (n, file + 4, 8);
+	if (memcmp (file, "FPS1", 4) || n[0] < 4 || n[1] < 1 || n[0] > 65536 || n[1] > 65536 || com_filesize < 12 + n[0] * 32 + n[1] * 16)
+	{
+		Con_Warning ("%s is no straw\n", name);
+		free (file);
+		return;
+	}
+	fpa_straw.corners = n[0];
+	fpa_straw.squares = n[1];
+	fpa_straw.corner = (float (*)[8]) malloc (n[0] * sizeof (*fpa_straw.corner));
+	fpa_straw.square = (int (*)[4]) malloc (n[1] * sizeof (*fpa_straw.square));
+	fpa_straw.mid = (float (*)[8]) malloc (n[1] * sizeof (*fpa_straw.mid));
+	memcpy (fpa_straw.corner, file + 12, n[0] * 32);
+	memcpy (fpa_straw.square, file + 12 + n[0] * 32, n[1] * 16);
+	free (file);
+	for (i = 0; i < n[1]; i++)
+	{
+		float	*m = fpa_straw.mid[i], *c[4];
+		vec3_t	a, b, x;
+		for (j = 0; j < 4; j++)
+			c[j] = fpa_straw.corner[CLAMP (0, fpa_straw.square[i][j], n[0] - 1)];
+		for (k = 0; k < 3; k++)
+		{
+			m[k] = (c[0][k] + c[1][k] + c[2][k] + c[3][k]) / 4.f;
+			m[4 + k] = c[0][4 + k] + c[1][4 + k] + c[2][4 + k] + c[3][4 + k];
+			a[k] = c[3][k] - c[0][k];
+			b[k] = c[2][k] - c[1][k];
+		}
+		VectorNormalize (&m[4]);
+		CrossProduct (a, b, x);
+		m[7] = VectorLength (x) / 2.f;
+		m[3] = q_max (VectorLength (a), VectorLength (b)) / 2.f + 12.f;
+	}
+	fpa_straw.cornerbuf = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_STATIC_DRAW, "fpa straw corners", n[0] * sizeof (*fpa_straw.corner), fpa_straw.corner);
+	fpa_straw.lightbuf = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_DYNAMIC_COPY, "fpa straw light", n[0] * 16, NULL);
+	Con_DPrintf ("FPA: straw, %d squares\n", n[1]);
+}
+
+static float FPA_StrawFull (float d)
+{	// what share of them is drawn that far off
+	d = q_max (d, 1.f);
+	return q_min (1.f, FPA_STRAW_FULL / d) * q_min (1.f, sqrtf (350.f / d));
+}
+
+void FPA_DrawStraw (void)
+{
+	static GLuint	indexes[2];
+	static int		(*sent)[4], room;
+	static float	wet;
+	int				i, j, k, n = 0, first[5];
+	float			rain = r_framedata.fpaskyhorizon[3] > 0.f, most[4] = {0.f, 0.f, 0.f, 0.f};
+	GLuint			buf;
+	GLbyte			*ofs;
+	static byte		*sort;
+
+	if (!fpa_standgrass.value || !fpa_straw.squares || !r_framedata.fpagridsize[3] || !glprogs.fpa_straw)
+		return;
+	if (room < fpa_straw.squares)
+	{
+		room = fpa_straw.squares;
+		sent = (int (*)[4]) realloc (sent, room * sizeof (*sent));
+		sort = (byte *) realloc (sort, room);
+	}
+	if (!indexes[0])
+		for (k = 0; k < 2; k++)
+		{	// four triangles a straw, or two
+			static const byte	tri[2][12] = {{0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5}, {0, 1, 4, 4, 1, 5}};
+			int				m = k ? 6 : 12;
+			unsigned short	*ix = (unsigned short *) malloc (FPA_STRAW_MOST * m * sizeof (*ix));
+			for (i = 0; i < FPA_STRAW_MOST * m; i++)
+				ix[i] = (unsigned short) (i / m * 6 + tri[k][i % m]);
+			indexes[k] = GL_CreateBuffer (GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW, "fpa straw", FPA_STRAW_MOST * m * sizeof (*ix), ix);
+			free (ix);
+		}
+
+	// those in view that face you, near, middling, far and very far together: each group has as
+	// many straws a square as the one that needs most
+	for (i = 0; i < fpa_straw.squares; i++)
+	{
+		const float	*m = fpa_straw.mid[i];
+		vec3_t		to, lo, hi;
+		float		d;
+		sort[i] = 255;
+		VectorSubtract (r_refdef.vieworg, m, to);
+		d = VectorLength (to);
+		if (DotProduct (to, &m[4]) < -0.2f * d - m[3])
+			continue;
+		for (k = 0; k < 3; k++)
+		{
+			lo[k] = m[k] - m[3];
+			hi[k] = m[k] + m[3];
+		}
+		if (R_CullBox (lo, hi))
+			continue;
+		j = d < FPA_STRAW_FULL ? 0 : d < FPA_STRAW_COARSE ? 1 : d < 800.f ? 2 : 3;
+		sort[i] = (byte) j;
+		most[j] = q_max (most[j], m[7] * FPA_StrawFull (d - m[3]));
+	}
+	for (j = 0; j < 4; j++)
+	{
+		first[j] = n;
+		for (i = 0; i < fpa_straw.squares; i++)
+			if (sort[i] == j)
+				memcpy (sent[n++], fpa_straw.square[i], sizeof (*sent));
+	}
+	first[4] = n;
+	if (!n)
+		return;
+
+	GL_BeginGroup ("fpa straw");
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, fpa_straw.cornerbuf, 0, fpa_straw.corners * sizeof (*fpa_straw.corner));
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 3, fpa_straw.lightbuf, 0, fpa_straw.corners * 16);
+	GL_UseProgram (glprogs.fpa_strawlight);
+	// all of it by a lamp's flicker after dark; by day an eighth a frame, for the sun
+	i = (fpa_straw.corners + 63) / 64;
+	k = r_framedata.fpasun[2] > 0.1f && fpa_straw.lit ? (i + 7) / 8 : i;
+	GL_Uniform1iFunc (0, k < i ? (r_framecount % 8) * k * 64 : 0);
+	GL_DispatchComputeFunc (k, 1, 1);
+	fpa_straw.lit = fpa_straw.lit || k == i;
+	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
+
+	FPA_WindShelter ();
+	wet += CLAMP (-1.f, rain - wet, 1.f) * q_min ((float) host_frametime * (rain ? 0.2f : 0.02f), 1.f);
+	GL_UseProgram (glprogs.fpa_straw);
+	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, sent, n * sizeof (*sent), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 5, buf, (GLintptr) ofs, n * sizeof (*sent));
+	GL_Uniform4fFunc (1, FPA_STRAW_THICK, FPA_STRAW_FULL, 2.f / (r_refdef.vrect.height / r_refdef.scale * fabs (r_matproj[2*4 + 1])), wet);
+	for (j = 0; j < 4; j++)
+		if (first[j + 1] > first[j])
+		{
+			GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, indexes[j > 1]);
+			GL_Uniform4fFunc (0, fpa_blown[0], fpa_blown[1], fpa_blows, (float) first[j]);
+			GL_DrawElementsInstancedFunc (GL_TRIANGLES, CLAMP (1, (int) ceil (most[j] * FPA_STRAW_THICK * 1.6f), FPA_STRAW_MOST) * (j > 1 ? 6 : 12), GL_UNSIGNED_SHORT, NULL, first[j + 1] - first[j]);
+		}
+	GL_EndGroup ();
 }
 
 #define FPA_FLOWER_PLANTS	4		// a square, at most (as in the shader)
@@ -5264,7 +5584,7 @@ static qboolean FPA_LoadFlowers (void)
 
 // after the grass, whose light, snow, tread and gusts they share. Sorted by kind, near and far, and
 // one for each plant that is there, so the graphics card works on no empty places
-static void FPA_DrawFlowers (const float *blown, float blows, float px)
+static void FPA_DrawFlowers (float px)
 {
 	static fpaflowered_t	*sent;
 	static byte		*sort;
@@ -5334,10 +5654,15 @@ static void FPA_DrawFlowers (const float *blown, float blows, float px)
 	for (i = 0; i < 2 * FPA_FLOWERS; i++)
 		if (first[i + 1] > first[i])
 		{
-			GL_Uniform4fFunc (0, blown[0], blown[1], blows, (float) first[i]);
+			GL_Uniform4fFunc (0, fpa_blown[0], fpa_blown[1], fpa_blows, (float) first[i]);
 			GL_DrawElementsInstancedFunc (GL_TRIANGLES, fpa_flowerpieces[i / FPA_FLOWERS][i % FPA_FLOWERS] * 6, GL_UNSIGNED_SHORT, NULL, first[i + 1] - first[i]);
 		}
 	GL_EndGroup ();
+}
+
+static int FPA_GrassBlock (const float *at, int wide)
+{
+	return (int) ((at[1] - fpa_gridorigin[1]) / (FPA_GRASS_PATCH * FPA_GRASS_BLOCK)) * wide + (int) ((at[0] - fpa_gridorigin[0]) / (FPA_GRASS_PATCH * FPA_GRASS_BLOCK));
 }
 
 void FPA_DrawGrass (void)
@@ -5346,10 +5671,9 @@ void FPA_DrawGrass (void)
 	static fpa_grasssquare_t	*sq;
 	static float	(*sent)[2];
 	static int		room;
-	static float	blown[2];
-	static double	then;
-	int			i, k, n = 0, first;
-	float		speed, px;
+	static float	(*block)[2];
+	int			i, k, n = 0, first, bw, bh;
+	float		px;
 	GLuint		buf;
 	GLbyte		*ofs;
 
@@ -5361,6 +5685,28 @@ void FPA_DrawGrass (void)
 		sq = (fpa_grasssquare_t *) realloc (sq, room * sizeof (*sq));
 		sent = (float (*)[2]) realloc (sent, room * sizeof (*sent));
 	}
+	// blocks of squares behind a wall, a hill or a roof are left out
+	bw = (int) (fpa_gridsize[0] * FPA_GRID_CELL / (FPA_GRASS_PATCH * FPA_GRASS_BLOCK)) + 1;
+	bh = (int) (fpa_gridsize[1] * FPA_GRID_CELL / (FPA_GRASS_PATCH * FPA_GRASS_BLOCK)) + 1;
+	block = (float (*)[2]) realloc (block, bw * bh * sizeof (*block));
+	for (i = 0; i < bw * bh; i++)
+	{
+		block[i][0] = 1e6f;
+		block[i][1] = -1e6f;
+	}
+	for (i = 0; i < fpa_numgrasspatches; i++)
+	{
+		float	*b = block[FPA_GrassBlock (fpa_grasspatch[i], bw)];
+		b[0] = q_min (b[0], fpa_grasspatch[i][2] - 8.f);
+		b[1] = q_max (b[1], fpa_grasspatch[i][3] + 60.f);
+	}
+	for (i = 0; i < bw * bh; i++)
+	{
+		vec3_t	lo = {fpa_gridorigin[0] + (i % bw) * FPA_GRASS_PATCH * FPA_GRASS_BLOCK - 20.f, fpa_gridorigin[1] + (i / bw) * FPA_GRASS_PATCH * FPA_GRASS_BLOCK - 20.f, block[i][0]};
+		vec3_t	hi = {lo[0] + FPA_GRASS_PATCH * FPA_GRASS_BLOCK + 40.f, lo[1] + FPA_GRASS_PATCH * FPA_GRASS_BLOCK + 40.f, block[i][1]};
+		if (hi[2] < lo[2] || R_CullBox (lo, hi) || !FPA_Seen (FPA_SEEN_GRASS, i, lo, hi))
+			block[i][1] = -1e6f;
+	}
 	for (i = 0; i < fpa_numgrasspatches; i++)
 	{
 		float	*p = fpa_grasspatch[i], dx, dy, d;
@@ -5368,7 +5714,7 @@ void FPA_DrawGrass (void)
 		dx = q_max (q_max (p[0] - r_refdef.vieworg[0], r_refdef.vieworg[0] - p[0] - FPA_GRASS_PATCH), 0.f);
 		dy = q_max (q_max (p[1] - r_refdef.vieworg[1], r_refdef.vieworg[1] - p[1] - FPA_GRASS_PATCH), 0.f);
 		d = sqrt (dx * dx + dy * dy);
-		if (d > FPA_GRASS_REACH)
+		if (d > FPA_GRASS_REACH || block[FPA_GrassBlock (p, bw)][1] == -1e6f)
 			continue;
 		lo[0] = p[0] - 20.f; lo[1] = p[1] - 20.f; lo[2] = p[2] - 8.f;
 		hi[0] = p[0] + FPA_GRASS_PATCH + 20.f; hi[1] = p[1] + FPA_GRASS_PATCH + 20.f; hi[2] = p[3] + 60.f;
@@ -5404,12 +5750,7 @@ void FPA_DrawGrass (void)
 	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_grasslight);
 	FPA_WindShelter ();
 
-	// gusts travel with the wind; their place runs on, so a turning wind makes no jump
-	speed = sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]);
-	if (cl.time > then && cl.time - then < 1.0)
-		for (i = 0; i < 2; i++)
-			blown[i] += (float) (cl.time - then) * r_framedata.fpaweather[1 + i];
-	then = cl.time;
+	FPA_Gusts ();
 	px = 2.f / (r_refdef.vrect.height / r_refdef.scale * fabs (r_matproj[2*4 + 1]));
 
 	GL_UseProgram (glprogs.fpa_grass);
@@ -5427,11 +5768,11 @@ void FPA_DrawGrass (void)
 			;
 		blades = q_min ((int) ceil (full * 1.3f * FPA_GRASS_BLADES), FPA_GRASS_BLADES);
 		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, indexes[far_]);
-		GL_Uniform4fFunc (0, blown[0], blown[1], q_min (speed / 260.f, 1.f), (float) first);
+		GL_Uniform4fFunc (0, fpa_blown[0], fpa_blown[1], fpa_blows, (float) first);
 		GL_DrawElementsInstancedFunc (GL_TRIANGLES, blades * (far_ ? 3 : 15), GL_UNSIGNED_SHORT, NULL, i - first);
 	}
 	GL_EndGroup ();
-	FPA_DrawFlowers (blown, q_min (speed / 260.f, 1.f), px);
+	FPA_DrawFlowers (px);
 }
 
 /*
@@ -6387,6 +6728,7 @@ void FPA_SkyInit (void)
 {
 	Cvar_RegisterVariable (&fpa_sky);
 	Cvar_RegisterVariable (&fpa_standgrass);
+	Cvar_RegisterVariable (&fpa_hide);
 	Cvar_RegisterVariable (&fpa_garden);
 	Cvar_RegisterVariable (&fpa_turn);
 	Cvar_RegisterVariable (&fpa_timespeed);

@@ -16,8 +16,12 @@ void		FPA_WaterFrame (float rain, float table);	// runs it on to now: how hard i
 void		FPA_DrawWater (void);
 float		FPA_WaterZ (float x, float y);		// its surface there, FPA_NO_LAND where it is dry
 qboolean	FPA_InWater (const vec3_t p);
-qboolean	FPA_Float (edict_t *ent, float *rise);	// sv_user.c: how fast a swimmer is borne up or let down, units a second; false: no water of ours
+qboolean	FPA_Float (edict_t *ent, int way, float *rise);	// sv_user.c: how fast a swimmer is borne up or let down, units a second; false: no water of ours
 float		FPA_WadeScale (edict_t *ent);	// how much of his pace a wader keeps
+void		FPA_WaterRuns (edict_t *ent, float *run);	// sv_user.c: how the water round a body runs, east and north, units a second
+void		FPA_WaterPush (edict_t *ent, float *vel);	// sv_user.c: and how it pushes one who stands in it
+qboolean	FPA_WaterHit (float *p, float hard);	// r_part.c: whether something falling is under water now: a ring goes out from there
+void		FPA_WaterLit (const float *p, float *light);	// r_part.c: how much light falls there, roughly
 extern unsigned	fpa_watertexture;	// its surface, depth and speed at every corner
 
 #endif

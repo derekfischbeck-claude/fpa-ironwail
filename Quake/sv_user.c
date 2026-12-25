@@ -225,7 +225,21 @@ SV_WaterMove
 
 ===================
 */
+static void SV_StillWaterMove (void);
+
 void SV_WaterMove (void)
+{	// fpa: a stream carries a swimmer along
+	float	run[2];
+
+	FPA_WaterRuns (sv_player, run);
+	velocity[0] -= run[0];
+	velocity[1] -= run[1];
+	SV_StillWaterMove ();
+	velocity[0] += run[0];
+	velocity[1] += run[1];
+}
+
+static void SV_StillWaterMove (void)
 {
 	int		i;
 	vec3_t	wishvel;
@@ -243,9 +257,10 @@ void SV_WaterMove (void)
 		wishvel[2] -= 60;		// drift towards bottom
 	else
 		wishvel[2] += cmd.upmove;
-	{	// fpa: in our ponds one floats
+	{	// fpa: in our ponds one floats; up with Space, down with Ctrl (user, 2026-12-25)
 		float	rise;
-		if (!(cmd.forwardmove > 0.f && sv_player->v.v_angle[0] > 30.f) && FPA_Float (sv_player, &rise))
+		int		way = (sv_player->v.button2 || cmd.upmove > 0.f) - (cmd.upmove < 0.f);
+		if ((way || !(cmd.forwardmove > 0.f && sv_player->v.v_angle[0] > 30.f)) && FPA_Float (sv_player, way, &rise))
 			wishvel[2] = rise / 0.7f;
 	}
 
@@ -338,6 +353,8 @@ void SV_AirMove (void)
 	float		fmove, smove;
 
 	AngleVectors (sv_player->v.angles, forward, right, up);
+	if ((int)sv_player->v.movetype == MOVETYPE_WALK)
+		FPA_WaterPush (sv_player, velocity); // fpa: a stream pushes a wader
 
 	fmove = cmd.forwardmove * FPA_MoveScale (); // fpa: Angband's speed, none while held
 	smove = cmd.sidemove * FPA_MoveScale ();

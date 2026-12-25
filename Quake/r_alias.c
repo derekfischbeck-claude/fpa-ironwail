@@ -762,19 +762,66 @@ void R_DrawAliasModels (entity_t **ents, int count)
 /*
 =================
 FPA_DrawStill
+
+The nearest kind first and of each kind the nearest first, so that what hides most is there
+before what it hides
 =================
 */
+typedef struct { entity_t *ent; float dist, kind; } fpastill_t;
+
+static int FPA_StillOrder (const void *a, const void *b)
+{
+	const fpastill_t	*x = (const fpastill_t *) a, *y = (const fpastill_t *) b;
+	if (x->kind != y->kind)
+		return x->kind < y->kind ? -1 : 1;
+	if (x->ent->model != y->ent->model)
+		return x->ent->model < y->ent->model ? -1 : 1;
+	if (x->ent->skinnum != y->ent->skinnum)
+		return x->ent->skinnum < y->ent->skinnum ? -1 : 1;
+	return (x->dist > y->dist) - (x->dist < y->dist);
+}
+
 void FPA_DrawStill (int pass)
 {
-	int			i, count;
-	entity_t	**ents = R_GetVisEntities (mod_alias, false, &count);
+	static fpastill_t	still[MAX_VISEDICTS];
+	static int			num;
+	int					i, j, count;
+	entity_t			**ents = R_GetVisEntities (mod_alias, false, &count);
+
+	if (!pass)
+	{	// what is in view and not hidden
+		for (i = num = 0; i < count; i++)
+			if (FPA_IsProp (ents[i]))
+			{
+				vec3_t	lo, hi, to;
+				R_GetEntityBounds (ents[i], lo, hi);
+				if (R_CullBox (lo, hi) || !FPA_Seen (FPA_SEEN_PROPS, FPA_PropNumber (ents[i]), lo, hi))
+					continue;
+				for (j = 0; j < 3; j++)
+					to[j] = CLAMP (lo[j], r_refdef.vieworg[j], hi[j]) - r_refdef.vieworg[j];
+				still[num].ent = ents[i];
+				still[num].dist = still[num].kind = VectorLength (to);
+				for (j = num - 1; j >= 0; j--)
+					if (still[j].ent->model == ents[i]->model)
+					{	// (all of a kind before it agree)
+						if (still[j].kind <= still[num].kind)
+							still[num].kind = still[j].kind;
+						else
+							for (; j >= 0; j--)
+								if (still[j].ent->model == ents[i]->model)
+									still[j].kind = still[num].kind;
+						break;
+					}
+				num++;
+			}
+		qsort (still, num, sizeof (still[0]), FPA_StillOrder);
+	}
 
 	fpa_proppass = pass;
 	if (pass)
 		glDepthFunc (GL_EQUAL);
-	for (i = 0; i < count; i++)
-		if (FPA_IsProp (ents[i]))
-			R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
+	for (i = 0; i < num; i++)
+		R_DrawAliasModel_Real (still[i].ent, ALIAS_STANDARD);
 	R_FlushAliasInstances (false);
 	if (pass)
 		glDepthFunc (gl_clipcontrol_able ? GL_GEQUAL : GL_LEQUAL);

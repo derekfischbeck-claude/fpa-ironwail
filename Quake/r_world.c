@@ -696,7 +696,9 @@ void R_DrawBrushModels (entity_t **ents, int count)
 			{	// before the ground's light is worked out: what it hides needs none
 				glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 				FPA_DrawGrass ();
+				FPA_DrawStraw ();
 				glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+				FPA_AskSeen ();
 			}
 			if (FPA_SpotsOn ())
 			{

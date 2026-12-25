@@ -136,6 +136,10 @@ qboolean FPA_IsProp (const entity_t *e)
 {
 	return (const byte *) e >= (const byte *) fpa_props && (const byte *) e < (const byte *) (fpa_props + FPA_MAX_PROPS);
 }
+int FPA_PropNumber (const entity_t *e)
+{
+	return (int) (((const byte *) e - (const byte *) fpa_props) / sizeof (fpaprop_t));
+}
 static int			fpa_numprops;
 static float		fpa_posts[FPA_MAX_POSTS][4];	// what stands in the snow: x, y, radius, height
 static int			fpa_numposts = -1;			// -1 until worked out for these props

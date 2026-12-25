@@ -411,6 +411,10 @@ void GL_CreateShaders (void)
 	glprogs.fpa_snow = GL_CreateProgram (fpa_snow_vertex_shader, fpa_snow_fragment_shader, "fpa snow"); // fpa
 	glprogs.fpa_grass = GL_CreateProgram (fpa_grass_vertex_shader, fpa_grass_fragment_shader, "fpa grass"); // fpa
 	glprogs.fpa_flowers = GL_CreateProgram (fpa_flower_vertex_shader, fpa_flower_fragment_shader, "fpa flowers"); // fpa
+	glprogs.fpa_box = GL_CreateProgram (fpa_box_vertex_shader, fpa_box_fragment_shader, "fpa box"); // fpa
+	glprogs.fpa_straw = GL_CreateProgram (fpa_straw_vertex_shader, fpa_grass_fragment_shader, "fpa straw"); // fpa
+	glprogs.fpa_waterlight = GL_CreateComputeProgram (fpa_waterlight_compute_shader, "fpa water light"); // fpa
+	glprogs.fpa_strawlight = GL_CreateComputeProgram (fpa_strawlight_compute_shader, "fpa straw light"); // fpa
 	glprogs.fpa_grasslight = GL_CreateComputeProgram (fpa_grasslight_compute_shader, "fpa grass light"); // fpa
 	glprogs.fpa_stormbake[0] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa storm shapes|FPA_PASS 0"); // fpa
 	glprogs.fpa_stormbake[1] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa storm light|FPA_PASS 1"); // fpa

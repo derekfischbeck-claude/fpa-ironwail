@@ -271,16 +271,21 @@ void FPA_LandWalk (edict_t *ent, qboolean wasonground)
 =============
 Digging
 
-A stroke of the shovel takes 8 liters of ground, a piece about 29 cm square and 10 cm deep, and
-throws it beside the hole: never less nor more than was taken. In real time by what the ground
-is (fpa_digspeed quickens it, for testing). A cut bank stands steeply, thrown earth lies at the
-slope loose earth does; past that it slides. Shoveled from a heap, earth goes back into a hole
-in reach before anywhere else, so a ditch is filled or dammed with the same key.
+A stroke of the shovel takes 24 liters of ground, a piece about 50 cm across and 15 cm deep, in
+real time by what the ground is (fpa_digspeed quickens it, for testing). The earth stays on the
+blade, to be carried about, till the player clicks again: then it is tossed where they look
+(user, 2026-12-25: "after dig player should choose where to drop dirt with another click"),
+never less nor more than was taken. A cut bank stands steeply, thrown earth lies at the slope
+loose earth does; past that it slides.
 =============
 */
 #define DIG_LITERS		175.6f		// 8 liters in cubic units
-#define DIG_CUT			0.34f		// where in a stroke the ground is cut and the earth let go (shovel_blend.py)
-#define DIG_THROW		0.72f
+#define DIG_STROKE		3.f			// times that a stroke
+#define DIG_CUT			0.34f		// where in a stroke the ground is cut, where it is carried, and the earth let go (shovel_blend.py)
+#define DIG_CARRY		(21.f / 32.f)
+#define DIG_THROW		0.82f
+#define DIG_TOSS		0.9f		// seconds from the click to the shovel's rest
+#define DIG_FAR			140.f		// from the eye: how far the earth can be tossed, 5 m
 #define DIG_REACH		72.f		// from the eye: 2.6 m, looking down before one's feet
 #define DIG_BANK		17.f		// the most a corner stands above the next: cut ground, 65 degrees
 #define DIG_LOOSE		7.f			// thrown earth, 41
@@ -296,6 +301,8 @@ static float	fpa_digheld;				// seconds the key has been down, by the game's clo
 static struct
 {
 	qboolean	on, cut, thrown, inhand;
+	qboolean	loaded, spent;		// earth on the blade, waiting; this press of the button has done its work
+	float		flies;				// seconds till the thrown earth lands
 	float		t, takes, much;		// through the stroke 0-1; seconds; liters over 8
 	float		at[2], dist, got;	// where; how far from the eye; cubic units on the blade
 	byte		mat[4];				// of what
@@ -311,7 +318,7 @@ static void FPA_DigDown_f (void)
 
 static void FPA_DigUp_f (void)
 {
-	if (fpa_digkey && fpa_digheld < DIG_TAP)
+	if (fpa_digkey && fpa_digheld < DIG_TAP && !fpa_dig.spent && !fpa_dig.loaded)
 		fpa_shovel = !fpa_shovel;
 	fpa_digkey = false;
 }
@@ -332,7 +339,7 @@ void FPA_DigInit (void)
 
 float FPA_DigFraction (void)
 {
-	return fpa_dig.on ? fpa_dig.t : -1.f;
+	return fpa_dig.on && !fpa_dig.loaded ? fpa_dig.t : -1.f;
 }
 
 // frames 0-32 of its model are a stroke, 32-48 a swing (shovel_blend.py)
@@ -468,65 +475,88 @@ static qboolean FPA_DigAim (edict_t *ent)
 	if (v[0] > v[3] + 1.f)
 		secs = q_min (secs, 2.5f);
 	fpa_dig.takes = secs / q_max (fpa_digspeed.value, 0.01f);
-	fpa_dig.much = CLAMP (1.f, 0.5f / fpa_dig.takes, 12.f);		// faster than half a second: more at a time
+	fpa_dig.much = CLAMP (DIG_STROKE, 0.5f * DIG_STROKE / fpa_dig.takes, 12.f);		// faster than half a second: more at a time
 	fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
 	return true;
 }
 
-// a place for the earth: beside the hole, at the right first; from a heap, back into a hole
-static void FPA_DigThrow (edict_t *ent)
+// where the earth on the blade is to go: the ground looked at, or as near before it as can be
+static qboolean FPA_DropAim (edict_t *ent)
 {
-	static const float	turns[8] = {-90, -65, -115, 90, 65, 115, -30, 180};
-	float	best = 1e6f, at[2] = {fpa_dig.at[0], fpa_dig.at[1]}, yaw = ent->v.v_angle[1];
-	int		i, k;
-	vec3_t	eye;
-	float	*src = NULL;
-	qboolean heap;
+	vec3_t	eye, end, fwd, right, up, p, q;
+	trace_t	trace;
+	float	d, yaw = DEG2RAD (ent->v.v_angle[1]), z;
 
-	i = (int) ((fpa_dig.at[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f);
-	k = (int) ((fpa_dig.at[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
-	src = fpa_land.v[k * (fpa_land.w + 1) + i];
-	heap = src[0] + fpa_dig.much * 1.5f > src[3] + 0.5f;
 	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
-	for (i = 0; i < 8; i++)
-		for (k = 0; k < 3; k++)
-		{
-			float	a = DEG2RAD (yaw + turns[i]), d = 30.f + 6.f * cbrtf (fpa_dig.much) + k * 13.f, cost, *v;
-			vec3_t	p = {fpa_dig.at[0] + cos (a) * d, fpa_dig.at[1] + sin (a) * d, 0.f};
-			trace_t	trace;
-			int		cx = (int) ((p[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f), cy = (int) ((p[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
-			if (cx < 2 || cy < 2 || cx > fpa_land.w - 2 || cy > fpa_land.h - 2)
-				continue;
-			v = fpa_land.v[cy * (fpa_land.w + 1) + cx];
-			p[2] = v[0] + 3.f;
-			trace = SV_Move (eye, vec3_origin, vec3_origin, p, MOVE_NOMONSTERS, ent);
-			if (FPA_LandBed (p[0], p[1], p[2]) || (trace.fraction < 1.f && trace.endpos[2] > FPA_LandZ (trace.endpos[0], trace.endpos[1]) + 2.f))
-				continue;		// behind a wall
-			cost = i * 2.f + k * 3.f + 1.5f * (v[0] - v[3]);
-			if (v[0] < v[3] - 1.5f)
-				cost = heap ? cost - 60.f : 200.f + cost;
-			if (fabs (p[0] - ent->v.origin[0]) < 26.f && fabs (p[1] - ent->v.origin[1]) < 26.f)
-				cost += 30.f;	// not on one's own feet
-			if (cost < best)
-			{
-				best = cost;
-				at[0] = p[0];
-				at[1] = p[1];
-			}
-		}
-	FPA_LandHeap (at[0], at[1], 15.f * cbrtf (fpa_dig.much), fpa_dig.got, fpa_dig.mat);
+	AngleVectors (ent->v.v_angle, fwd, right, up);
+	VectorMA (eye, DIG_FAR, fwd, end);
+	trace = SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent);
+	d = sqrt ((trace.endpos[0] - eye[0]) * (trace.endpos[0] - eye[0]) + (trace.endpos[1] - eye[1]) * (trace.endpos[1] - eye[1]));
+	// not on one's own feet; from the eye there, then down: nothing in between
+	for (d = q_max (d, 36.f); d >= 36.f; d -= 8.f)
+	{
+		p[0] = eye[0] + cos (yaw) * d;
+		p[1] = eye[1] + sin (yaw) * d;
+		p[2] = q_max (eye[2] + (trace.endpos[2] - eye[2]) * 0.5f, FPA_LandZ (p[0], p[1]) + 6.f);
+		if (SV_Move (eye, vec3_origin, vec3_origin, p, MOVE_NOMONSTERS, ent).fraction < 1.f)
+			continue;
+		VectorCopy (p, q);
+		q[2] -= 400.f;
+		z = FPA_LandZ (p[0], p[1]);
+		if (z == FPA_NO_LAND || fabs (SV_Move (p, vec3_origin, vec3_origin, q, MOVE_NOMONSTERS, ent).endpos[2] - z) > 1.5f)
+			continue;
+		fpa_dig.at[0] = p[0];
+		fpa_dig.at[1] = p[1];
+		return true;
+	}
+	return false;
+}
+
+static void FPA_DigToss (edict_t *ent)
+{
+	vec3_t	from, vel, fwd, right, up;
+	int		i;
+
+	AngleVectors (ent->v.v_angle, fwd, right, up);
+	for (i = 0; i < 3; i++)
+		from[i] = ent->v.origin[i] + ent->v.view_ofs[i] + fwd[i] * 34.f + right[i] * 2.f - up[i] * 4.f;
+	vel[0] = fpa_dig.at[0] - from[0];
+	vel[1] = fpa_dig.at[1] - from[1];
+	fpa_dig.flies = CLAMP (0.2f, sqrt (vel[0] * vel[0] + vel[1] * vel[1]) / 170.f, 0.6f);
+	vel[0] /= fpa_dig.flies;
+	vel[1] /= fpa_dig.flies;
+	vel[2] = (FPA_LandZ (fpa_dig.at[0], fpa_dig.at[1]) - from[2]) / fpa_dig.flies + 137.5f * fpa_dig.flies;
+	R_FPAParticles (from, vel, 16.f, 160, pt_clod);
+}
+
+static void FPA_DigLay (void)
+{
+	FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 15.f * cbrtf (fpa_dig.much), fpa_dig.got, fpa_dig.mat);
+	fpa_dig.got = 0.f;
 }
 
 void FPA_DigFrame (edict_t *ent)
 {
+	qboolean	press;
+
 	if (!fpa_land.on)
 	{
-		fpa_dig.on = fpa_dig.inhand = fpa_shovel = false;
+		memset (&fpa_dig, 0, sizeof (fpa_dig));
+		fpa_shovel = false;
 		fpa_shovelswing = -1.f;
 		return;
 	}
 	if (fpa_digkey)
 		fpa_digheld += host_frametime;
+	if (ent->v.health <= 0.f && fpa_dig.got > 0.f)
+	{	// a dead hand lets it fall
+		FPA_DigLay ();
+		fpa_dig.on = fpa_dig.loaded = false;
+	}
+	// one press, one deed: dig, or let the earth go
+	press = ((fpa_shovel || fpa_dig.loaded) && ent->v.button0) || (fpa_digkey && (fpa_dig.loaded || fpa_digheld >= DIG_TAP));
+	if (!press && !fpa_digkey)
+		fpa_dig.spent = false;
 	if (!fpa_dig.on)
 	{
 		if ((!fpa_digkey && !fpa_shovel) || ent->v.health <= 0.f)
@@ -554,26 +584,48 @@ void FPA_DigFrame (edict_t *ent)
 			fpa_shovelswing = 0.f;		// nothing on a map of our own to hit yet
 			return;
 		}
-		if (!(fpa_shovel && ent->v.button0) && !(fpa_digkey && fpa_digheld >= DIG_TAP))
+		if (!press || fpa_dig.spent)
 			return;
 		if (!FPA_DigAim (ent))
 			return;
-		fpa_dig.on = true;
+		fpa_dig.on = fpa_dig.spent = true;
 		fpa_dig.cut = fpa_dig.thrown = false;
-		fpa_dig.t = 0.f;
+		fpa_dig.got = fpa_dig.t = 0.f;
 	}
-	fpa_dig.t += host_frametime / fpa_dig.takes;
-	if (!fpa_dig.cut && fpa_dig.t >= DIG_CUT)
+	if (fpa_dig.loaded)
 	{
-		fpa_dig.cut = true;
-		fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 11.5f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+		if (!press || fpa_dig.spent)
+			return;
+		fpa_dig.spent = true;
+		if (!FPA_DropAim (ent))
+			return;
+		fpa_dig.loaded = false;
 	}
+	if (fpa_dig.t < DIG_CARRY)
+	{
+		fpa_dig.t += host_frametime / fpa_dig.takes;
+		if (!fpa_dig.cut && fpa_dig.t >= DIG_CUT)
+		{
+			fpa_dig.cut = true;
+			fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 11.5f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+		}
+		if (fpa_dig.t >= DIG_CARRY)
+		{
+			fpa_dig.t = DIG_CARRY;
+			fpa_dig.loaded = fpa_dig.got > 0.f;		// nothing came: the shovel goes back
+		}
+		return;
+	}
+	fpa_dig.t = q_min (fpa_dig.t + host_frametime * (1.f - DIG_CARRY) / DIG_TOSS, 1.f);
 	if (!fpa_dig.thrown && fpa_dig.t >= DIG_THROW)
 	{
 		fpa_dig.thrown = true;
-		FPA_DigThrow (ent);
+		if (fpa_dig.got > 0.f)
+			FPA_DigToss (ent);
 	}
-	if (fpa_dig.t >= 1.f)
+	else if (fpa_dig.thrown && fpa_dig.got > 0.f && (fpa_dig.flies -= host_frametime) <= 0.f)
+		FPA_DigLay ();
+	if (fpa_dig.t >= 1.f && fpa_dig.got <= 0.f)
 		fpa_dig.on = false;
 }
 

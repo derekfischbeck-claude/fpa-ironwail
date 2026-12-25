@@ -22,6 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "fpa.h"
+#include "fpa_land.h"
+#include "fpa_water.h"
 
 #define MAX_PARTICLES			16384	// default max # of particles at one
 										//  time
@@ -42,6 +45,7 @@ cvar_t	r_particles = {"r_particles","2", CVAR_ARCHIVE}; //johnfitz
 
 typedef struct particlevert_t {
 	vec3_t		pos;
+	float		size;	// fpa: 1 as they were
 	GLubyte		color[4];
 } particlevert_t;
 
@@ -378,7 +382,7 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 ===============
 R_FPAParticles
 
-fpa: sparks (pt_spark: cooling along the palette's fire), chips of wood (pt_chip)
+fpa: sparks (pt_spark: cooling along the palette's fire), chips of wood (pt_chip), earth (pt_clod), water (pt_drop)
 or smoke (pt_smoke), leaving org at vel give or take spread, units a second
 ===============
 */
@@ -391,12 +395,12 @@ void R_FPAParticles (const vec3_t org, const vec3_t vel, float spread, int count
 	while (count-- > 0 && (p = R_AllocParticle ()) != NULL)
 	{
 		p->type = kind;
-		p->die = cl.time + (kind == pt_spark ? 0.3f + 0.8f * RAND1 * RAND1 : kind == pt_chip ? 0.8f + 0.5f * RAND1 : 1.2f + 1.4f * RAND1);
+		p->die = cl.time + (kind == pt_spark ? 0.3f + 0.8f * RAND1 * RAND1 : kind == pt_chip ? 0.8f + 0.5f * RAND1 : kind == pt_clod ? 0.6f : kind == pt_drop ? 1.6f : 1.2f + 1.4f * RAND1);
 		p->ramp = p->die - cl.time;		// its whole life
-		p->color = kind == pt_spark ? 234 : kind == pt_chip ? 51 + (rand () & 5) : 20;
+		p->color = kind == pt_spark ? 234 : kind == pt_chip ? 51 + (rand () & 5) : kind == pt_clod ? 17 + (rand () & 3) : kind == pt_drop ? (rand () & rand ()) & 7 : 20;
 		for (i = 0; i < 3; i++)
 		{
-			p->org[i] = org[i] + (RAND1 - 0.5f) * (kind == pt_smoke ? 5.f : 2.5f);
+			p->org[i] = org[i] + (RAND1 - 0.5f) * (kind == pt_smoke ? 5.f : kind == pt_clod ? 7.f : kind == pt_drop ? 1.f : 2.5f);
 			p->vel[i] = vel[i] + (RAND1 + RAND1 - 1.f) * spread;
 		}
 	}
@@ -667,6 +671,13 @@ void CL_RunParticles (void)
 			p->vel[2] -= 275.f * frametime;
 			break;
 
+		case pt_clod:
+		case pt_drop:
+			p->vel[2] -= 275.f * frametime;
+			if (p->vel[2] < 0.f && (FPA_WaterHit (p->org, p->type == pt_drop ? 0.25f : 0.5f) || p->org[2] < FPA_LandZ (p->org[0], p->org[1])))
+				p->die = -1;
+			break;
+
 		case pt_smoke:		// slowed by the air
 			for (i = 0; i < 3; i++)
 				p->vel[i] -= (p->vel[i] - (i == 2 ? 22.f : 0.f)) * q_min (1.f, 2.5f * frametime);
@@ -701,7 +712,7 @@ static void R_FlushParticleBatch (void)
 
 	GL_Upload (GL_ARRAY_BUFFER, partverts, sizeof(partverts[0]) * numpartverts, &buf, &ofs);
 	GL_BindBuffer (GL_ARRAY_BUFFER, buf);
-	GL_VertexAttribPointerFunc (0, 3, GL_FLOAT, GL_FALSE, sizeof(partverts[0]), ofs + offsetof(particlevert_t, pos));
+	GL_VertexAttribPointerFunc (0, 4, GL_FLOAT, GL_FALSE, sizeof(partverts[0]), ofs + offsetof(particlevert_t, pos));
 	GL_VertexAttribPointerFunc (1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(partverts[0]), ofs + offsetof(particlevert_t, color));
 
 	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 4, numpartverts);
@@ -764,6 +775,8 @@ static void R_DrawParticles_Real (qboolean alpha, qboolean showtris)
 		v = &partverts[numpartverts++];
 		VectorCopy (p->org, v->pos);
 
+		v->size = p->type == pt_drop ? 0.22f + 0.4f * (p->color & 7) / 7.f : 1.f;	// fpa
+
 		//johnfitz -- particle transparency and fade out
 		c = showtris ? color : (GLubyte *) &d_8to24table[(int)p->color];
 		*(uint32_t*)&v->color = *(uint32_t*)c;
@@ -774,6 +787,14 @@ static void R_DrawParticles_Real (qboolean alpha, qboolean showtris)
 		v->color[3] = c[3]; //(int)(alpha * 255);
 		if (p->type == pt_smoke)	// fpa: the life left in it
 			v->color[3] = (GLubyte) CLAMP (0.0, 254.0 * (p->die - cl.time) / p->ramp, 254.0);
+		if (p->type == pt_clod || p->type == pt_drop)
+		{	// fpa: these give no light of their own
+			float	light[3];
+			int		k;
+			FPA_WaterLit (p->org, light);
+			for (k = 0; k < 3; k++)
+				v->color[k] = (GLubyte) (light[k] * (p->type == pt_drop ? (k == 0 ? 120.f : 130.f) + 3.f * p->color : q_min (255.f, 1.6f * c[k])));
+		}
 		//johnfitz
 	}
 

@@ -47,7 +47,7 @@ texture_t *R_TextureAnimation (texture_t *base, int frame);
 
 typedef enum {
 	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2,
-	pt_spark, pt_chip, pt_smoke		// fpa: a smashed torch, a fire put out (R_FPAParticles)
+	pt_spark, pt_chip, pt_clod, pt_drop, pt_smoke		// fpa: a smashed torch, thrown earth, splashed water, a fire put out (R_FPAParticles)
 } ptype_t;
 
 // !!! if this is changed, it must be changed in d_ifacea.h too !!!
@@ -505,6 +505,10 @@ void FPA_DrawWeather (void);
 qboolean FPA_UnderRoof (const vec3_t p);
 void FPA_DrawSnow (void);
 void FPA_DrawGrass (void);
+void FPA_DrawStraw (void);
+enum {FPA_SEEN_GRASS, FPA_SEEN_PROPS, FPA_SEEN_WATER, FPA_SEEN_SETS};
+qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi);	// whether to draw number i of a set, that stands in that box
+void FPA_AskSeen (void);		// after what hides things is drawn
 void FPA_GroundLine (const char *line);	// the server's "ground" and "quarter" lines
 void FPA_DrawSkyPicture (void);
 qboolean FPA_SpotsOn (void);
@@ -512,6 +516,7 @@ void FPA_FindSpots (void);
 void FPA_BindSpots (void);
 void FPA_DrawStill (int pass);	// r_alias.c: what stands still (FPA_IsProp): 0 its depth, 1 its spots of light found
 qboolean FPA_IsProp (const struct entity_s *e);	// fpa_link.c
+int FPA_PropNumber (const entity_t *e);	// which of them it is
 void FPA_LightSpots (void);
 
 extern gpulightbuffer_t r_lightbuffer;
@@ -521,6 +526,7 @@ void R_AnimateLight (void);
 void R_MarkSurfaces (void);
 qboolean R_CullBox (vec3_t emins, vec3_t emaxs);
 qboolean R_CullModelForEntity (entity_t *e);
+void R_GetEntityBounds (const entity_t *e, vec3_t mins, vec3_t maxs);
 void R_EntityMatrix (float matrix[16], vec3_t origin, vec3_t angles, unsigned char scale);
 
 void R_InitParticles (void);
@@ -648,7 +654,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_weather;
 	GLuint		fpa_hail;
 	GLuint		fpa_snow;
-	GLuint		fpa_grass, fpa_grasslight, fpa_flowers;
+	GLuint		fpa_grass, fpa_grasslight, fpa_flowers, fpa_straw, fpa_strawlight, fpa_waterlight, fpa_box;
 	GLuint		fpa_stormbake[4];
 	GLuint		fpa_sky;
 	GLuint		fpa_skysun;
