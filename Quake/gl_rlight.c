@@ -2723,7 +2723,7 @@ static void FPA_BuildSnowField (const byte *cells)
 			if (cells[z] && cells[z] != FPA_SKY_ALPHA && fpa_land.on)
 				continue;	// no sky over it: outside the map, where there is nothing to shade the ground
 			fpa_groundover[i] = kind[i] == 2 ? FPA_G_ROOF : kind[i] >= 3 ? FPA_G_SOLID : FPA_G_OPEN;
-			for (z = zref + 1; z < nz; z++)
+			for (z = q_max (zref + 1, 0); z < nz; z++)	// on a steep side the ground can lie under the grid
 				if (cells[((z * ny + y) * nx + x) * 4 + 3] && cells[((z * ny + y) * nx + x) * 4 + 3] != FPA_SKY_ALPHA)
 				{
 					if (!fpa_groundunder[i])
