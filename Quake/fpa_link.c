@@ -1556,25 +1556,28 @@ void FPA_DrawPanel (void)
 	float	dim = 8.f * q_max (1.f, floor (glheight / 540.f + 0.35f));
 	char	line[96], val[64];
 	int		i, v;
+	double	days = 365. / (4 * fpa_seasondays);	// of the real year's, in a game day (user, 2026-12-25)
 
 	FPA_DrawRadar ();
 	if (!fpa_panel || !fpa_heldrows[0])
 		return;
 	GL_SetCanvas (CANVAS_DEFAULT);
-	Draw_FillEx (dim, dim, dim * 43, dim * 1.25f * (FPA_ROWS + 2), back, 0.75f);
+	Draw_FillEx (dim, dim, dim * 46, dim * 1.25f * (FPA_ROWS + 2), back, 0.75f);
 	for (i = 0; i <= FPA_ROWS; i++)
 	{
 		v = fpa_almanac[i];
 		if (i == FPA_ROWS)
-			q_snprintf (val, sizeof (val), "%s", moons[((v + 62) / 125) % 8]);
+			q_snprintf (val, sizeof (val), "%s (%.0f days)", moons[((v + 62) / 125) % 8], days * fpa_moondays);
+		else if (i == 0)
+			q_snprintf (val, sizeof (val), "%d (365 days)", v);
 		else if (!strcmp (fpa_rows[i].name, "season"))
-			q_strlcpy (val, seasons[CLAMP (0, v, 3)], sizeof (val));
+			q_snprintf (val, sizeof (val), "%s (%.0f days)", seasons[CLAMP (0, v, 3)], days * fpa_seasondays);
 		else if (!strcmp (fpa_rows[i].name, "day"))
-			q_snprintf (val, sizeof (val), "%d of %d", v, fpa_seasondays);
+			q_snprintf (val, sizeof (val), "%d of %d (%.0f days)", v, fpa_seasondays, days);
 		else if (i == FPA_ROW_HOUR)
-			q_snprintf (val, sizeof (val), "%02d:%02d", v / 60, v % 60);
+			q_snprintf (val, sizeof (val), "%02d:%02d (%.1f days/hour)", v / 60, v % 60, days / 24);
 		else if (i == FPA_ROW_PACE)
-			q_snprintf (val, sizeof (val), "%d times", v);
+			q_snprintf (val, sizeof (val), "%d times (%.1f days/min)", v, v * days * 1000 / fpa_dayturns);	// 1000 turns a real minute
 		else if (!strcmp (fpa_rows[i].name, "kind"))
 			q_strlcpy (val, kinds[CLAMP (0, v, 5)], sizeof (val));
 		else if (!strcmp (fpa_rows[i].name, "temp"))
@@ -1593,7 +1596,7 @@ void FPA_DrawPanel (void)
 			q_snprintf (val, sizeof (val), "%+.1f, %s%s", v / 10.0, abs (v) < 5 ? "neither" : abs (v) < 10 ? "weak " :
 				abs (v) < 15 ? "moderate " : "strong ", abs (v) < 5 ? "" : v > 0 ? "El Nino" : "La Nina");
 		else
-			q_snprintf (val, sizeof (val), i == 0 ? "%d" : "%d%%", v);
+			q_snprintf (val, sizeof (val), "%d%%", v);
 		q_snprintf (line, sizeof (line), "%c%c%-15s %s", i == fpa_panelrow ? '>' : ' ',
 			i < FPA_ROWS && fpa_heldrows[i] == '1' ? '*' : ' ', i < FPA_ROWS ? fpa_rows[i].label : "Moon", val);
 		Draw_StringEx (dim * 2, dim * (1.75f + 1.25f * i), dim, line);
