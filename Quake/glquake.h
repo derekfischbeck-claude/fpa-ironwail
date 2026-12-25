@@ -462,6 +462,8 @@ typedef struct gpuframedata_s {
 	float	fpaclearzenith[4];	// fpa: the open sky's own colors, with no cloud in it: overhead (rgb); how far east the low clouds' map stands from its cells, m
 	float	fpaclearhorizon[4];	// fpa: and at the horizon (rgb); and north
 	float	fpaskyview[4];		// fpa: the view's corner in its framebuffer (x, y), in town the height the sky starts at (0: no short cuts), the sky picture's pixel in screen pixels (w)
+	float	fpanight[4];		// fpa: toward the stars' zero hour (the equinox point, xyz); how bright the sky overhead is without the moon, nanolamberts (w)
+	float	fpanightb[4];		// fpa: the moon's light in the air (Krisciunas and Schaefer), the faintest star seen overhead (magnitude), a star's pixel in screen pixels, the moon's light 0-1
 	float	fpaground[4];		// fpa: x: no lying snow above this is trodden
 	int		fpakeep[4];			// fpa: kept light (gl_rlight.c FPA_KeepFrame): a chunk's texels a side (0 off), tiles across the atlas, the carried light's first tile, its reach in squares (-1 not kept)
 	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)

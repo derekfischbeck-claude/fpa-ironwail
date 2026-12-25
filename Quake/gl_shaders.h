@@ -313,6 +313,8 @@ NOISE_FUNCTIONS
 "	vec4	FPAClearZenith;\n"\
 "	vec4	FPAClearHorizon;\n"\
 "	vec4	FPASkyView;\n"\
+"	vec4	FPANight;\n"\
+"	vec4	FPANightB;\n"\
 "	vec4	FPAGround;\n"\
 "	ivec4	FPAKeep;\n"\
 "	ivec4	FPAKeepAt;\n"\
@@ -808,6 +810,24 @@ NOISE_FUNCTIONS
 // fpa: our sky by time of day and weather (gl_rlight.c FPA_SetupSky), drawn in
 // the shader: a placeholder until the painted sky layers exist (DESIGN.md "Day
 // and night, with skies to match")
+#define FPA_UNREFRACT_FUNCS \
+"// where a direction seen through the air truly points: the bending undone\n"\
+"// (Bennett's formula, from the seen height), as gl_rlight.c FPA_Refract lifts\n"\
+"// the sun and moon; so the stars, the moon and a low sun's disc are drawn where\n"\
+"// the bent light puts them, the sun squashed on the horizon\n"\
+"vec3 FPA_Unrefract(vec3 a)\n"\
+"{\n"\
+"	float e = degrees(asin(clamp(a.z, -1., 1.))), t;\n"\
+"	if (e > -0.353)\n"\
+"		t = e - 1. / (60. * tan(radians(e + 7.31 / (e + 4.4))));\n"\
+"	else\n"\
+"		t = min(e, (e - 0.9705) / 1.3235);	// the lift easing off, gone 3 degrees down\n"\
+"	float c = length(a.xy);\n"\
+"	vec2 xy = c > 1e-6 ? a.xy / c : vec2(1., 0.);\n"\
+"	return vec3(xy * cos(radians(t)), sin(radians(t)));\n"\
+"}\n"\
+"\n"\
+
 #define FPA_SKY_FUNCS \
 "float FPA_Hash(vec3 p)\n"\
 "{\n"\
@@ -1041,7 +1061,7 @@ NOISE_FUNCTIONS
 "// cloud on the way is (its optical depth: 1 lets a third of the straight light\n"\
 "// through, 3 a twentieth), and how blurred the sun is by it (altostratus shows\n"\
 "// it as through ground glass, says the WMO)\n"\
-"float FPA_Thick = 0.;\n"\
+"float FPA_Thick = 0., FPA_Behind = 1.;\n"\
 "float FPA_SunAngle = 180.;	// how far the sun is from here, degrees\n"\
 "vec3 FPA_GlowColor = vec3(0.);\n"\
 "// a cloud's color with the sun's light coming through it from behind (tau its\n"\
@@ -1217,22 +1237,7 @@ NOISE_FUNCTIONS
 "\n"\
 "	return FPA_BehindRain(col);\n"\
 "}\n"\
-"// where a direction seen through the air truly points: the bending undone\n"\
-"// (Bennett's formula, from the seen height), as gl_rlight.c FPA_Refract lifts\n"\
-"// the sun and moon; so the stars, the moon and a low sun's disc are drawn where\n"\
-"// the bent light puts them, the sun squashed on the horizon\n"\
-"vec3 FPA_Unrefract(vec3 a)\n"\
-"{\n"\
-"	float e = degrees(asin(clamp(a.z, -1., 1.))), t;\n"\
-"	if (e > -0.353)\n"\
-"		t = e - 1. / (60. * tan(radians(e + 7.31 / (e + 4.4))));\n"\
-"	else\n"\
-"		t = min(e, (e - 0.9705) / 1.3235);	// the lift easing off, gone 3 degrees down\n"\
-"	float c = length(a.xy);\n"\
-"	vec2 xy = c > 1e-6 ? a.xy / c : vec2(1., 0.);\n"\
-"	return vec3(xy * cos(radians(t)), sin(radians(t)));\n"\
-"}\n"\
-"\n"\
+FPA_UNREFRACT_FUNCS \
 "#if !FPA_SUNPASS\n"\
 "layout(std430, binding=6) restrict readonly buffer FPASunBuffer { float FPASunThrough; };\n"\
 "vec3 FPA_SkyColor(vec3 dir)\n"\
@@ -1244,52 +1249,41 @@ NOISE_FUNCTIONS
 "	vec3 col = FPA_Haze(d);\n"\
 "	col = h < 0. ? col * (1. + h) : mix(col, FPAClearZenith.rgb, sqrt(clamp(h, 0., 1.)));\n"\
 "\n"\
-"	// stars, more where the night is clear, turning with the night round the pole\n"\
-"	// (fixed to the sun's place round it, turned on by FPACloudsC.z: slowly through\n"\
-"	// the night, the rest by day; the same stars each night of the year);\n"\
-"	// by twilight (FPASun.z, the sine of the sun's height): the faintest out\n"\
-"	// from 18 degrees below, the brightest the last at dawn, gone by 3 below\n"\
-"	const vec3 P = vec3(0., 0.6884, 0.7254);	// the pole, 46.5 degrees up in the north\n"\
-"	vec3 u = st - P * dot(st, P);\n"\
-"	u = dot(u, u) > 1e-6 ? normalize(u) : vec3(1., 0., 0.);\n"\
-"	u = cos(FPACloudsC.z) * u - sin(FPACloudsC.z) * cross(P, u);\n"\
-"	vec3 v = cross(P, u);\n"\
-"	// each star a point in its cell, lighting the one sky pixel it falls in,\n"\
-"	// so it stays one steady pixel as it turns, never blinking in and out as\n"\
-"	// its cell crosses a pixel's middle\n"\
-"	if (h > 0. && FPASun.z < -0.05)\n"\
+"	// the Milky Way: the stars too faint to see one by one (the rest are drawn over\n"\
+"	// this picture: the sky layers shader), a band round the sky, widest and brightest\n"\
+"	// toward the Archer (Sagittarius) and in the Swan (Cygnus), split by dark dust from\n"\
+"	// the Swan down; gone in moonlight or twilight, as in life\n"\
+"	float milky = smoothstep(5.2, 6.3, FPANightB.y);\n"\
+"	if (h > 0. && milky > 0.)\n"\
 "	{\n"\
-"		vec3 x = vec3(dot(dt, u), dot(dt, v), dot(dt, P)) * 420., fx = floor(x);\n"\
-"		// the pixel's steps where the stars truly are, the bending undone as for\n"\
-"		// them: near the horizon a seen pixel spans more true sky, and measured\n"\
-"		// as seen it left gaps a star could fall through and blink out\n"\
-"		vec3 pr = FPA_Unrefract(normalize(d + FPA_PixR)) - dt, pu = FPA_Unrefract(normalize(d + FPA_PixU)) - dt;\n"\
-"		float rr = 1. / max(dot(pr, pr), 1e-12), ru = 1. / max(dot(pu, pu), 1e-12);\n"\
-"		for (int k = 0; k < 27; k++)\n"\
-"		{\n"\
-"			vec3 c = fx + vec3(k % 3 - 1, (k / 3) % 3 - 1, k / 9 - 1);\n"\
-"			float star = FPA_Hash(c);\n"\
-"			if (star <= 0.9972)\n"\
-"				continue;\n"\
-"			vec3 q = normalize(c + 0.1 + 0.8 * vec3(fract(star * 131.), fract(star * 353.), fract(star * 571.))) * 420.;\n"\
-"			if (floor(q) != c)\n"\
-"				continue;	// the sphere doesn't pass through it here: no star\n"\
-"			vec3 o = (q.x * u + q.y * v + q.z * P) / 420. - dt;\n"\
-"			vec2 a = vec2(dot(o, pr) * rr, dot(o, pu) * ru);\n"\
-"			if (all(greaterThanEqual(a, vec2(-0.5))) && all(lessThan(a, vec2(0.5))))\n"\
-"			{\n"\
-"				float b = fract(star * 977.), gone = mix(-0.24, -0.05, b);\n"\
-"				col += vec3(0.85, 0.87, 1.) * (0.35 + 0.65 * b) * (1. - smoothstep(gone - 0.08, gone, FPASun.z));\n"\
-"			}\n"\
-"		}\n"\
+"		const vec3 P = vec3(0., 0.6884, 0.7254);	// the pole, 46.5 degrees up in the north\n"\
+"		vec3 e = vec3(dot(dt, FPANight.xyz), dot(dt, cross(P, FPANight.xyz)), dot(dt, P));\n"\
+"		// along the band and off it, degrees (the IAU's galactic pole and center)\n"\
+"		vec3 g = vec3(dot(e, vec3(-0.054876, -0.873437, -0.483835)), dot(e, vec3(0.494109, -0.444830, 0.746982)), dot(e, vec3(-0.867666, -0.198076, 0.455984)));\n"\
+"		float l = degrees(atan(g.y, g.x)), b = degrees(asin(clamp(g.z, -1., 1.)));\n"\
+"		float heart = exp(-l * l / 900.), swan = exp(-(l - 78.) * (l - 78.) / 120.);\n"\
+"		vec3 q = g * 9.;\n"\
+"		float n = FPA_Fbm(q.xy + q.z * 1.7, 0.02), m = FPA_Fbm(q.yz * 2.3 + q.x * 1.3 + 5., 0.05);\n"\
+"		float wide = 6. + 6. * heart + 5. * (n - 0.5);\n"\
+"		float band = exp(-b * b / (wide * wide)) * (0.4 + 0.6 * heart + 0.35 * swan) * (0.55 + 0.9 * m);\n"\
+"		// the dust: from the Swan, along the middle, to the Archer\n"\
+"		float off = b - 1. - 5. * (n - 0.5) - 3. * smoothstep(40., 10., l);\n"\
+"		band *= 1. - 0.7 * exp(-off * off / 7.) * smoothstep(-25., 0., l) * (1. - smoothstep(70., 95., l));\n"\
+"		float air = 1. / max(h + 0.15 * pow(max(degrees(asin(h)) + 3.885, 0.1), -1.253), 0.02);	// how much air it shines through\n"\
+"		col += vec3(0.085, 0.086, 0.095) * band * milky * pow(10., -0.1 * (air - 1.));\n"\
 "	}\n"\
-"\n"\
 "	// the moon, lit by its phase on the side toward the sun; its dark side\n"\
 "	// shows only at night, faintly (earthshine), never against the day sky, whose\n"\
 "	// blue is all in front of it: by day the moon only adds its light to that\n"\
-"	const float R = 0.0175;	// 2 degrees across (user, 2026-12-25: smaller, was the sun's 4.6); the real one's half a degree is two of our sky's pixels\n"\
-"	float cm = dot(dt, mt);\n"\
-"	if (cm > 0.9998 && h > -0.03)\n"\
+"	const float R = 0.0262;	// 3 degrees across (user, 2026-12-25: 4.6, the sun's, too big, 2 too small); the real one's half a degree is two of our sky's pixels\n"\
+"	float cm = dot(dt, mt), dark = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
+"	// its light in the air round it by night: tight against it, then wide and faint\n"\
+"	if (cm > 0.8 && FPANightB.w * dark > 0.)\n"\
+"	{\n"\
+"		float am = degrees(acos(min(cm, 1.)));\n"\
+"		col += vec3(0.86, 0.9, 1.) * (0.3 * exp(-max(am - 1.5, 0.) / 0.8) + 0.1 * exp(-am / 5.)) * sqrt(FPANightB.w) * dark;\n"\
+"	}\n"\
+"	if (cm > 0.9995 && h > -0.03)\n"\
 "	{\n"\
 "		vec3 tosun = st - mt * dot(st, mt);\n"\
 "		vec3 right = dot(tosun, tosun) > 1e-6 ? normalize(tosun) : normalize(cross(mt, vec3(0., 0., 1.)));\n"\
@@ -1311,11 +1305,23 @@ NOISE_FUNCTIONS
 "		float day = smoothstep(-0.12, 0.05, FPASun.z);\n"\
 "		float seen = clamp((rim - edge) / px, 0., 1.) * smoothstep(mix(7., 20., day), mix(14., 45., day), degrees(acos(clamp(dot(st, mt), -1., 1.))));\n"\
 "		vec2 g = floor(q * 6.) / 6.;\n"\
-"		float night = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
-"		col += vec3(0.015, 0.02, 0.03) * night * round_;\n"\
+"		FPA_Behind = 1. - round_;	// no star shows through it\n"\
+"		col = mix(col, max(col, vec3(0.03, 0.036, 0.05)), dark * round_);\n"\
 "		if (lit > 0.)\n"\
 "		{\n"\
-"			vec3 face = vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.));\n"\
+"			// by night the brightest thing in the sky, its seas a little darker, orange low down\n"\
+"			vec3 face = mix(vec3(1.02, 1., 0.93) * mix(vec3(1.), vec3(0.95, 0.66, 0.4), exp(-max(h, 0.) * 14.)), vec3(0.84, 0.83, 0.76), day);\n"\
+"			// its seas where they are, north up toward the pole: on the left the Ocean\n"\
+"			// of Storms, the Sea of Rains above, Clouds and Moisture below; on the right\n"\
+"			// Serenity, Tranquility, Fertility, and Crises by itself near the edge\n"\
+"			vec3 west = normalize(cross(mt, vec3(0., 0.6884, 0.7254)));\n"\
+"			vec2 m = vec2(dot(dt, west), dot(dt, cross(west, mt))) / R;\n"\
+"			const vec4 SEAS[9] = vec4[9](vec4(-0.23, 0.54, 0.3, 0.26), vec4(-0.76, 0.3, 0.2, 0.34), vec4(-0.62, -0.02, 0.24, 0.24), vec4(-0.27, -0.36, 0.23, 0.19), vec4(-0.57, -0.41, 0.12, 0.12),\n"\
+"				vec4(0.26, 0.47, 0.17, 0.17), vec4(0.5, 0.14, 0.23, 0.19), vec4(0.74, -0.12, 0.13, 0.2), vec4(0.82, 0.29, 0.09, 0.12));\n"\
+"			float sea = 0.;\n"\
+"			for (int i = 0; i < 9; i++)\n"\
+"				sea = max(sea, smoothstep(1.35, 0.75, length((m - SEAS[i].xy) / SEAS[i].zw)));\n"\
+"			face *= (1. - 0.24 * sea) * (0.94 + 0.08 * FPA_Noise(g * 2.5 + 7.));\n"\
 "			col = mix(col, mix(mix(col, face, shade), col + (1. - col) * face * shade * 0.52, day), seen * lit * round_);\n"\
 "		}\n"\
 "	}\n"\
@@ -2377,6 +2383,7 @@ static const char sky_layers_fragment_shader[] =
 "\n"
 FRAMEDATA_BUFFER
 NOISE_FUNCTIONS
+FPA_UNREFRACT_FUNCS
 "\n"
 "layout(location=0) in vec3 in_dir;\n"
 "#if BINDLESS\n"
@@ -2385,7 +2392,56 @@ NOISE_FUNCTIONS
 "\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
 "layout(binding=9) uniform sampler2D FPASkyPicture;	// fpa: the sky, drawn coarse (gl_rlight.c FPA_DrawSkyPicture)\n"
+"layout(binding=23) uniform sampler2D FPAStarTex;	// gl_rlight.c FPA_MakeStars\n"
 "\n"
+"// the real stars (DESIGN.md, Real stars), over the sky's color c, by how much of\n"
+"// their light the clouds let through. Each is a point: it lights the one screen\n"
+"// pixel it falls in, by its own light, and only a bright one's glare spreads to the\n"
+"// pixels round it. It is lost where its light, dimmed by the air it comes through,\n"
+"// is less than the eye can tell from the sky there, by twilight and moonlight\n"
+"vec3 FPA_ToLight(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))); }\n"
+"vec3 FPA_FromLight(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308))); }\n"
+"vec3 FPA_Stars(vec3 c, float let)\n"
+"{\n"
+"	vec3 d = normalize(vec3(in_dir.xy, in_dir.z / 3.));	// the vertex shader flattens the sphere\n"
+"	vec3 dt = FPA_Unrefract(d), pr = dFdx(dt), pu = dFdy(dt);\n"
+"	if (d.z < 0.002 || let < 0.01 || FPANightB.y < -2.)\n"
+"		return c;\n"
+"	const vec3 P = vec3(0., 0.6884, 0.7254);	// the pole\n"
+"	vec3 X = FPANight.xyz, Y = cross(P, X), e = vec3(dot(dt, X), dot(dt, Y), dot(dt, P)), a = abs(e);\n"
+"	int axis = a.x > a.y ? (a.x > a.z ? 0 : 2) : (a.y > a.z ? 1 : 2);\n"
+"	ivec2 q = clamp(ivec2((vec2(e[(axis + 1) % 3], e[(axis + 2) % 3]) / a[axis] * 0.5 + 0.5) * 64.), ivec2(0), ivec2(63));\n"
+"	int at = ((axis * 2 + int(e[axis] < 0.)) * 64 + q.y) * 64 + q.x;\n"
+"	vec2 list = texelFetch(FPAStarTex, ivec2(at & 255, at >> 8), 0).xy;\n"
+"	if (list.y == 0.)\n"
+"		return c;\n"
+"	float up = degrees(asin(d.z)), air = 1. / (d.z + 0.50572 * pow(up + 6.07995, -1.6364));	// Kasten and Young\n"
+"	// the moonlit sky this way, and the faintest star seen in it (gl_rlight.c FPA_SetNight)\n"
+"	float cm = clamp(dot(d, FPAMoon.xyz), -1., 1.);\n"
+"	float sky = FPANight.w + FPANightB.x * (229087. * (1.06 + cm * cm) + pow(10., 6.15 - degrees(acos(cm)) / 40.));\n"
+"	float v = 20.7233 - log(sky / 34.08) / 0.92104, faintest = v > 18. ? 0.426 * v - 2.875 : 4.793 - 0.6 * (18. - v);\n"
+"	float rr = dot(pr, pr), uu = dot(pu, pu), ru = dot(pr, pu), det = 1. / max(rr * uu - ru * ru, 1e-20);\n"
+"	vec3 sum = vec3(0.);\n"
+"	for (int i = 0; i < int(list.y); i++)\n"
+"	{\n"
+"		int j = int(list.x) + i;\n"
+"		vec4 s = texelFetch(FPAStarTex, ivec2(j & 255, j >> 8), 0);\n"
+"		vec3 o = s.x * X + s.y * Y + s.z * P - dt;\n"
+"		vec2 k = vec2(dot(o, pr), dot(o, pu));\n"
+"		k = floor(vec2(uu * k.x - ru * k.y, rr * k.y - ru * k.x) * det + 0.5) / FPANightB.z;	// pixels from the one it falls in\n"
+"		float r = dot(k, k);\n"
+"		if (r > 12.)\n"
+"			continue;\n"
+"		float mag = floor(s.w / 512.) / 100. - 2., bv = mod(s.w, 512.) / 100. - 1.;\n"
+"		float m = mag + 0.25 * (air - 1.);\n"
+"		float light = pow(10., -0.4 * (m - 2.1)) * pow(1. + 2.3 * r, -1.75) * smoothstep(-0.3, 0.7, faintest - m);\n"
+"		// its color: blue-white to orange, told by the eye only in the brighter ones\n"
+"		vec3 tint = bv < 0.4 ? mix(vec3(0.62, 0.74, 1.), vec3(1., 0.98, 0.96), clamp((bv + 0.3) / 0.7, 0., 1.)) : mix(vec3(1., 0.98, 0.96), vec3(1., 0.62, 0.32), clamp((bv - 0.4) / 1.4, 0., 1.));\n"
+"		tint = mix(tint, vec3(0.94, 0.96, 1.), smoothstep(1.5, 4.5, mag)) * mix(vec3(1.), vec3(1., 0.8, 0.6), clamp((air - 2.) / 12., 0., 1.));\n"
+"		sum += tint * light;\n"
+"	}\n"
+"	return FPA_FromLight(min(FPA_ToLight(c) + sum * let, 1.));\n"
+"}\n"
 "void main()\n"
 "{\n"
 "#if BINDLESS\n"
@@ -2395,7 +2451,8 @@ NOISE_FUNCTIONS
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		ivec2 q = ivec2(floor((gl_FragCoord.xy - FPASkyView.xy) / FPASkyView.w));\n"
-"		out_fragcolor = vec4(texelFetch(FPASkyPicture, clamp(q, ivec2(0), textureSize(FPASkyPicture, 0) - 1), 0).rgb, 1.);\n"
+"		vec4 sky = texelFetch(FPASkyPicture, clamp(q, ivec2(0), textureSize(FPASkyPicture, 0) - 1), 0);\n"
+"		out_fragcolor = vec4(FPA_Stars(sky.rgb, sky.a), 1.);\n"
 "		return;\n"
 "	}\n"
 "	vec2 uv = normalize(in_dir).xy * (189.0 / 64.0);\n"
@@ -4197,7 +4254,7 @@ FPA_STORM_COMMON
 "	FPA_PixR = normalize(FPAViewDir[0].xyz + (s.x + ds.x) * FPAViewDir[1].xyz + s.y * FPAViewDir[2].xyz) - dir;\n"
 "	FPA_PixU = normalize(FPAViewDir[0].xyz + s.x * FPAViewDir[1].xyz + (s.y + ds.y) * FPAViewDir[2].xyz) - dir;\n"
 "	vec3 c = FPA_SkyColor(vec3(dir.xy, dir.z * 3.));\n"
-"	imageStore(FPAPicture, px, vec4(FPA_SkyCut(c, px), 1.));\n"
+"	imageStore(FPAPicture, px, vec4(FPA_SkyCut(c, px), exp(-FPA_Thick) * FPA_Behind));\n"
 "}\n"
 "#endif\n";
 

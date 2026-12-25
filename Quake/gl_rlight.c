@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "fpa.h"
 #include "fpa_ground.h"
+#include "fpa_stars.h"
 
 extern cvar_t r_flatlightstyles; //johnfitz
 extern cvar_t r_lerplightstyles;
@@ -3832,6 +3833,41 @@ static float FPA_Smoothstep (float lo, float hi, float x)
 	return t * t * (3.f - 2.f * t);
 }
 
+/*
+=============
+FPA_SetNight
+
+How bright the night sky is, and so which stars can be seen in it (DESIGN.md "Real
+stars"), in nanolamberts, all measured on real skies:
+- no moon, far from any city: 21.9 magnitudes a square arcsecond
+- twilight by the sun's depth (Patat, Ugolnikov and Postylyakov 2006, table 1, V)
+- the moon by its phase and height (Krisciunas and Schaefer 1991)
+The faintest star seen in it is Crumey's (2014), for an ordinary eye. Past what he
+tried, a sky brighter than 18, it runs straight on to Venus seen by day (ours).
+=============
+*/
+#define FPA_NANOLAMBERTS(v)	(34.08 * exp (20.7233 - 0.92104 * (v)))
+#define FPA_EXTINCTION		0.25	// magnitudes lost straight up through clear air near the sea
+
+static void FPA_SetNight (const vec3_t sun, const vec3_t moon, float phase)
+{
+	double down = RAD2DEG (asin (CLAMP (-1.0, (double) -sun[2], 1.0))), x = CLAMP (-6.0, down - 5.0, 13.0);
+	double turned = fabs (0.5 - phase) * 360.0, light, airmass, sky, v, vh = r_refdef.vrect.height;
+
+	sky = FPA_NANOLAMBERTS (21.9) + (down < 18.0 ? FPA_NANOLAMBERTS (11.84 + 1.518 * x - 0.057 * x * x) - FPA_NANOLAMBERTS (21.941) : 0.0);
+	r_framedata.fpanight[3] = (float) sky;
+	light = pow (10.0, -0.4 * (0.026 * turned + 4e-9 * turned * turned * turned * turned));	// of a full moon's
+	airmass = 1.0 / sqrt (1.0 - 0.96 * (1.0 - (double) moon[2] * moon[2]));
+	light *= pow (10.0, -0.4 * FPA_EXTINCTION * airmass) * FPA_Smoothstep (-0.03f, 0.05f, moon[2]);
+	r_framedata.fpanightb[0] = (float) (light * pow (10.0, -0.4 * 3.84) * (1.0 - pow (10.0, -0.4 * FPA_EXTINCTION)));
+	v = 1.0 - (double) moon[2] * moon[2];	// overhead: as far from the moon as it is from there
+	sky += r_framedata.fpanightb[0] * (pow (10.0, 5.36) * (2.06 - v) + pow (10.0, 6.15 - RAD2DEG (acos (CLAMP (0.0, (double) moon[2], 1.0))) / 40.0));
+	v = 20.7233 - log (sky / 34.08) / 0.92104;
+	r_framedata.fpanightb[1] = (float) (v > 18.0 ? 0.426 * v - 2.875 : 4.793 - 0.6 * (18.0 - v));
+	r_framedata.fpanightb[2] = q_max (1.f, (float) floor (vh / 1440.0 + 0.5));
+	r_framedata.fpanightb[3] = (float) light;
+}
+
 static void FPA_Mix (const float *a, const float *b, float t, float *out)
 {
 	int i;
@@ -4153,6 +4189,7 @@ void FPA_SetupSky (void)
 	qboolean jumped;
 
 	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 15);	// fpasun .. fpaclearhorizon
+	memset (r_framedata.fpanight, 0, sizeof (float) * 4 * 2);
 	if (!fpa_sky.value || !cl.worldmodel)
 		return;
 
@@ -4194,9 +4231,9 @@ void FPA_SetupSky (void)
 	// 15 minutes, the other 90 shared so an hour of real day counts twice an
 	// hour of night (the server's fpa_sun_time). The stars turn slowly
 	// through dawn, dusk and the night (6 times real) and make up the rest by
-	// day, when they can't be seen: the night sky turns that much from the
-	// sun's place round the pole (the sky shader); the moon keeps its true
-	// place, rising and setting on time.
+	// day, when they can't be seen; at the middle of the night they stand just
+	// where they do on that night of the real year, so each constellation has
+	// its season. The moon keeps its true place, rising and setting on time.
 	{
 		double year = 4.0 * fpa_seasondays * fpa_dayturns;
 		double dec = DEG2RAD (FPA_TILT) * sin (2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX));
@@ -4204,18 +4241,26 @@ void FPA_SetupSky (void)
 		double light = acos (CLAMP (-1.0, (sin (DEG2RAD (-0.833)) - sin (lat) * sin (dec)) / (cos (lat) * cos (dec)), 1.0)) * 48.0 / (2.0 * M_PI);
 		double dd = q_max (0.0, light - 1.5) / 24.0, nn = q_max (0.0, 22.5 - light) / 24.0;
 		double dp = 0.75 * 2.0 * dd / (2.0 * dd + nn), np = 0.75 - dp;
-		double s, g, hour, mdec;
+		double s, g, hour, mdec, mid, along, ra;
 		clock = fmod (fpa_turnnow, fpa_dayturns) / fpa_dayturns;
 		s = FPA_SkyWarp (clock, dp, 0.5, dd / q_max (dp, 1e-6), nn / q_max (np, 1e-6));
 		g = FPA_SkyWarp (clock, dp, 0.5, (1.0 - 0.5 * (0.25 + np)) / q_max (dp, 1e-6), 0.5);
-		r_framedata.fpacloudsc[2] = (float) (2.0 * M_PI * (g - s));
+		mid = (1.125 + dp) * 0.5;	// midnight, halfway from sunset to sunrise
+		mid = FPA_SkyWarp (mid, dp, 0.5, (1.0 - 0.5 * (0.25 + np)) / q_max (dp, 1e-6), 0.5)
+			- FPA_SkyWarp (mid, dp, 0.5, dd / q_max (dp, 1e-6), nn / q_max (np, 1e-6));
 		hour = 0.5 - light / 48.0 + s;
 		phase = (float) (fmod (fpa_turnnow, fpa_moondays * fpa_dayturns) / (fpa_moondays * fpa_dayturns));
 		mdec = DEG2RAD (FPA_TILT) * sin (2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX + phase));
 		FPA_SkyBody (dec, hour, sun);
 		FPA_SkyBody (mdec, hour - phase, moon);
+		// the stars' zero hour from the sun's: the sun has gone this far round
+		// them since the equinox (its right ascension)
+		along = 2.0 * M_PI * (fpa_turnnow / year - FPA_EQUINOX);
+		ra = atan2 (cos (DEG2RAD (FPA_TILT)) * sin (along), cos (along));
+		FPA_SkyBody (0.0, hour + ra / (2.0 * M_PI) + g - s - mid, r_framedata.fpanight);
 		FPA_Refract (sun);
 		FPA_Refract (moon);
+		FPA_SetNight (sun, moon, phase);
 	}
 
 	// the weather changes over FPA_WEATHER_CHANGE game turns
@@ -4348,6 +4393,16 @@ void FPA_SetupSky (void)
 	FPA_Mix (nighthor, dayhor, t, hor);
 	FPA_Mix (zen, duskzen, dusk * 0.6f, zen);
 	FPA_Mix (hor, duskhor, dusk * 0.8f, hor);
+	// the moon lights the air blue as the sun does, much fainter (by how the eye sees it)
+	{
+		static const float moonzen[3] = {0.045f, 0.07f, 0.135f}, moonhor[3] = {0.06f, 0.08f, 0.135f};
+		float lit = powf (r_framedata.fpanightb[3], 0.45f) * (1.f - t);
+		for (i = 0; i < 3; i++)
+		{
+			zen[i] += moonzen[i] * lit;
+			hor[i] += moonhor[i] * lit;
+		}
+	}
 	VectorCopy (zen, r_framedata.fpaclearzenith);
 	VectorCopy (hor, r_framedata.fpaclearhorizon);
 	// how far the low clouds' map stands from its cells, meters
@@ -4846,16 +4901,17 @@ void FPA_DrawGrass (void)
 =============
 The sky picture (DESIGN.md "3D cumulus, in the pixel look")
 
-The whole sky (its colors, the sun, the moon, the stars, the flat cloud layers
+The whole sky but the stars (its colors, the sun, the moon, the flat cloud layers
 and the cumulus as volumes) drawn by a compute shader into a picture a quarter
 of the view each way, cut to an even grid of colors in OKLab, dithered,
 with no smoothing; the sky's surfaces show it square
-pixel by pixel. The cumulus read two tiling noise textures made here.
+pixel by pixel, and the stars over it at the screen's own (its alpha: how much of
+their light the clouds let through). The cumulus read two tiling noise textures made here.
 =============
 */
 extern float	r_fovx, r_fovy;	// gl_rmain.c
 
-static GLuint	fpa_cloudshape, fpa_clouddetail, fpa_skypicture, fpa_sunbuffer;
+static GLuint	fpa_cloudshape, fpa_clouddetail, fpa_skypicture, fpa_sunbuffer, fpa_startexture;
 static int		fpa_skypicw, fpa_skypich;
 static unsigned	fpa_noiseseed;
 
@@ -5410,6 +5466,86 @@ static void FPA_SetStorms (void)
 
 /*
 =============
+FPA_MakeStars
+
+The real stars (fpa_stars.h) in one texture for the sky's shader: the sky as six
+faces of a cube cut in squares, each the place and number of the stars in it, or so
+near that their light reaches in; then the stars, which way each is and
+its magnitude and color
+=============
+*/
+#define FPA_STARSIDE	64		// squares along a face
+#define FPA_STARWIDE	256		// the texture's width
+
+static int FPA_StarSquare (const double *d)
+{
+	int		axis = fabs (d[0]) > fabs (d[1]) ? (fabs (d[0]) > fabs (d[2]) ? 0 : 2) : fabs (d[1]) > fabs (d[2]) ? 1 : 2;
+	double	a = fabs (d[axis]);
+	int		u = CLAMP (0, (int) ((d[(axis + 1) % 3] / a * 0.5 + 0.5) * FPA_STARSIDE), FPA_STARSIDE - 1);
+	int		v = CLAMP (0, (int) ((d[(axis + 2) % 3] / a * 0.5 + 0.5) * FPA_STARSIDE), FPA_STARSIDE - 1);
+	return ((axis * 2 + (d[axis] < 0.0)) * FPA_STARSIDE + v) * FPA_STARSIDE + u;
+}
+
+static void FPA_MakeStars (void)
+{
+	const int	squares = 6 * FPA_STARSIDE * FPA_STARSIDE;
+	int			total = 0, pass, i, j, k, n, h;
+	float		*tex = (float *) calloc (squares, 4 * sizeof (float));
+
+	for (pass = 0; pass < 2; pass++)
+	{
+		if (pass)	// counted: now each square's place
+		{
+			for (i = 0, n = squares; i < squares; i++)
+			{
+				tex[i * 4] = (float) n;
+				n += (int) tex[i * 4 + 1];
+				tex[i * 4 + 1] = 0.f;
+			}
+			total = n;
+			h = (total + FPA_STARWIDE - 1) / FPA_STARWIDE;
+			tex = (float *) realloc (tex, h * FPA_STARWIDE * 4 * sizeof (float));
+		}
+		for (i = 0; i < FPA_NUMSTARS; i++)
+		{
+			double	a = fpa_stars[i][0] * 2.0 * M_PI / 65536.0, b = fpa_stars[i][1] * 0.5 * M_PI / 32767.0;
+			double	d[3] = {cos (a) * cos (b), sin (a) * cos (b), sin (b)}, e[3];
+			int		in[9];
+			for (j = 0; j < 9; j++)	// 0.3 degrees round it
+			{
+				double x = (j % 3 - 1) * 0.0053, y = (j / 3 - 1) * 0.0053;
+				e[0] = d[0] - sin (a) * x - cos (a) * sin (b) * y;
+				e[1] = d[1] + cos (a) * x - sin (a) * sin (b) * y;
+				e[2] = d[2] + cos (b) * y;
+				in[j] = FPA_StarSquare (e);
+				for (k = 0; k < j && in[k] != in[j]; k++)
+					;
+				if (k < j)
+					continue;
+				if (pass)
+				{
+					float *o = tex + 4 * ((int) tex[in[j] * 4] + (int) tex[in[j] * 4 + 1]);
+					o[0] = (float) d[0];
+					o[1] = (float) d[1];
+					o[2] = (float) d[2];
+					o[3] = (float) ((fpa_stars[i][2] + 200) * 512 + CLAMP (0, fpa_stars[i][3] + 100, 511));
+				}
+				tex[in[j] * 4 + 1] += 1.f;
+			}
+		}
+	}
+	glGenTextures (1, &fpa_startexture);
+	GL_BindNative (GL_TEXTURE23, GL_TEXTURE_2D, fpa_startexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_startexture, -1, "fpa stars");
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA32F, FPA_STARWIDE, (total + FPA_STARWIDE - 1) / FPA_STARWIDE, 0, GL_RGBA, GL_FLOAT, tex);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	free (tex);
+}
+
+/*
+=============
 FPA_DrawSkyPicture
 =============
 */
@@ -5422,6 +5558,8 @@ void FPA_DrawSkyPicture (void)
 		return;
 	if (!fpa_cloudshape)
 		FPA_MakeCloudNoise ();
+	if (!fpa_startexture)
+		FPA_MakeStars ();
 	FPA_SkyViewport (&x, &y, &w, &h);
 	pw = (w + FPA_SKY_PIXEL - 1) / FPA_SKY_PIXEL;
 	ph = (h + FPA_SKY_PIXEL - 1) / FPA_SKY_PIXEL;
@@ -5464,6 +5602,7 @@ void FPA_DrawSkyPicture (void)
 	GL_DispatchComputeFunc ((pw + 7) / 8, (ph + 7) / 8, 1);
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_skypicture);
+	GL_BindNative (GL_TEXTURE23, GL_TEXTURE_2D, fpa_startexture);
 	GL_EndGroup ();
 }
 
