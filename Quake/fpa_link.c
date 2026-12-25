@@ -49,7 +49,7 @@ of the License, or (at your option) any later version.
 #define FPA_OBJECT_SIZE		32
 
 extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
-extern cvar_t fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice, fpa_driftfrom, fpa_driftstrength;	// gl_rlight.c
+extern cvar_t fpa_hail, fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice, fpa_driftfrom, fpa_driftstrength;	// gl_rlight.c
 extern cvar_t fpa_clouds, fpa_upwindfrom, fpa_upwindspeed;	// gl_rlight.c
 extern double fpa_dayturns;			// gl_rlight.c: the server's calendar
 extern int fpa_seasondays, fpa_moondays;
@@ -709,6 +709,7 @@ Replies
 // fpa_snowdepth and the rest), not the server's
 static cvar_t fpa_holdsky = {"fpa_holdsky", "0", CVAR_NONE};
 
+static int fpa_roofsent = -1;	// what the server was last told: the player is under a roof
 static qboolean fpa_setclock;	// a new game or a load: take the server's time as it is
 
 static void FPA_Sky (const char *s)
@@ -1440,7 +1441,7 @@ static const struct
 	{"pace", "Speed of time", 1, 100, 0}, {"kind", "Weather", 0, 5, 1}, {"strength", "Strength", 1, 100, 10},
 	{"temp", "Temperature", -400, 400, 10}, {"wind", "Wind", 0, 100, 5}, {"from", "Wind from", 0, 345, 15},
 	{"highwind", "High wind", 0, 100, 5}, {"highfrom", "High wind from", 0, 345, 15},
-	{"snow", "Lying snow", 0, 300, 5}, {"ice", "Lake ice", 0, 100, 5}, {"nino", "El Nino", -25, 25, 5},
+	{"snow", "Lying snow", 0, 300, 5}, {"ice", "Lake ice", 0, 100, 5}, {"nino", "El Nino", -25, 25, 5}, {"hail", "Hail", 0, 50, 5},
 	{"cu", "Cumulus", 0, 100, 10}, {"sc", "Stratocumulus", 0, 100, 10}, {"st", "Stratus", 0, 100, 10},
 	{"ns", "Nimbostratus", 0, 100, 10}, {"cb", "Cumulonimbus", 0, 100, 10}, {"ac", "Altocumulus", 0, 100, 10},
 	{"as", "Altostratus", 0, 100, 10}, {"ci", "Cirrus", 0, 100, 10}, {"cs", "Cirrostratus", 0, 100, 10},
@@ -1586,6 +1587,8 @@ void FPA_DrawPanel (void)
 			q_snprintf (val, sizeof (val), "%s, %d degrees", winds[((v + 22) / 45) % 8], v);
 		else if (!strcmp (fpa_rows[i].name, "snow") || !strcmp (fpa_rows[i].name, "ice"))
 			q_snprintf (val, sizeof (val), "%.0f in, %d cm", v / 2.54, v);
+		else if (!strcmp (fpa_rows[i].name, "hail"))
+			q_snprintf (val, sizeof (val), v ? "stones to %.1f in, %d mm" : "none", v / 25.4, v);
 		else if (!strcmp (fpa_rows[i].name, "nino"))
 			q_snprintf (val, sizeof (val), "%+.1f, %s%s", v / 10.0, abs (v) < 5 ? "neither" : abs (v) < 10 ? "weak " :
 				abs (v) < 15 ? "moderate " : "strong ", abs (v) < 5 ? "" : v > 0 ? "El Nino" : "La Nina");
@@ -2202,6 +2205,11 @@ static qboolean FPA_Apply (const char *reply)
 			Cvar_SetValueQuick (&fpa_timespeed, CLAMP (1, atoi (line + 5), 100));	// resting passes time faster
 		else if (!strncmp (line, "sky ", 4))
 			FPA_Sky (line);
+		else if (!strncmp (line, "hail ", 5))
+		{
+			if (!fpa_holdsky.value)
+				Cvar_SetValueQuick (&fpa_hail, atoi (line + 5) / 10.f);
+		}
 		else if (!strncmp (line, "clouds-new ", 11))
 		{
 			fpa_setclock = true;
@@ -2650,6 +2658,14 @@ void FPA_ServerFrame (void)
 
 	FPA_RadarFrame ();
 
+	// big hailstones sting only in the open; the server doesn't know the houses
+	if (fpa_hail.value > 0.f && FPA_UnderRoof (ent->v.origin) != fpa_roofsent)
+	{
+		fpa_roofsent = FPA_UnderRoof (ent->v.origin);
+		if (!FPA_Ask (va ("ROOF %d", fpa_roofsent)) || !FPA_Ready ())
+			return;
+	}
+
 	FPA_PlayerSquare (ent, &x, &y);
 	fx = (int) floor (ent->v.origin[0]);
 	fy = fpa_level.h * FPA_SQUARE - 1 - (int) floor (ent->v.origin[1]);
@@ -2684,6 +2700,7 @@ static void FPA_Connect_f (void)
 	}
 	Cvar_SetValueQuick (&fpa_timespeed, 1);
 	fpa_dead = false;
+	fpa_roofsent = -1;
 	FPA_Ask ("NEWGAME");
 }
 

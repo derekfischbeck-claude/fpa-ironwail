@@ -1372,6 +1372,8 @@ blow in, round walls and shut doors, not through them.
 static GLuint	fpa_snowtexture;
 static GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
 static float	*fpa_roofs;			// the same
+static GLuint	fpa_toptexture;		// how high what stands on each column reaches (hail lands on it)
+static float	fpa_usualground;	// over this height
 static GLuint	fpa_calmtexture;	// how much of the wind is blocked (FPA_WindShelter)
 static qboolean	fpa_calmdirty;		// what stands there has changed
 #define FPA_SNOW_REACH	160.f	// units: the farthest a drift looks for what it lies behind
@@ -2440,6 +2442,15 @@ static void FPA_BuildSnowField (const byte *cells)
 				}
 		}
 	FPA_GroundShelter (kind, fpa_gridorigin[2] + zref * cell);
+	fpa_usualground = fpa_gridorigin[2] + zref * cell;
+	if (!fpa_toptexture)
+		glGenTextures (1, &fpa_toptexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_toptexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_toptexture, -1, "fpa tops");
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_R32F, nx, ny, 0, GL_RED, GL_FLOAT, fpa_groundtop);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	free (fpa_roofs);
 	fpa_roofs = (float *) calloc (nx * ny * 3, sizeof (float));
 	for (x = 0; x < nx * ny; x++)
@@ -3556,6 +3567,10 @@ cvar_t	fpa_strength = {"fpa_strength", "50", CVAR_NONE};
 cvar_t	fpa_windfrom = {"fpa_windfrom", "247", CVAR_NONE};
 cvar_t	fpa_windspeed = {"fpa_windspeed", "-1", CVAR_NONE};
 cvar_t	fpa_temp = {"fpa_temp", "10", CVAR_NONE};
+// hail (DESIGN.md "Hail"): the largest stones falling, mm across, 0 none; and by
+// hand, how thick they lie (0-1; -1: as they have fallen)
+cvar_t	fpa_hail = {"fpa_hail", "0", CVAR_NONE};
+cvar_t	fpa_haillying = {"fpa_haillying", "-1", CVAR_NONE};
 cvar_t	fpa_snowdepth = {"fpa_snowdepth", "0", CVAR_NONE};
 cvar_t	fpa_ice = {"fpa_ice", "0", CVAR_NONE};
 // from where the wind that drifted the lying snow came (degrees) and how
@@ -3646,6 +3661,99 @@ static void FPA_PlayThunder (void)
 		}
 		fpa_thunders[i].when = 0.0;
 	}
+}
+
+/*
+=============
+FPA_Hail
+
+How the hail goes: as thick as the storm makes it, lying where it fell and melting
+by the warmth, by the game's clock; and its noise, the ground all round and any
+roof over the player or near (game/tools/make_hail.py)
+=============
+*/
+static float	fpa_hailnow, fpa_haillie, fpa_hailbig;	// mm; how thick it lies, 0-1; its largest, mm
+
+// a roof (or a thick crown of leaves) keeps the sky's stones off this point
+qboolean FPA_UnderRoof (const vec3_t p)
+{
+	int		x = (int) floor ((p[0] - fpa_gridorigin[0]) / FPA_GRID_CELL), y = (int) floor ((p[1] - fpa_gridorigin[1]) / FPA_GRID_CELL);
+	float	*r;
+	if (!fpa_roofs || x < 0 || y < 0 || x >= fpa_gridsize[0] || y >= fpa_gridsize[1])
+		return false;
+	r = fpa_roofs + (y * fpa_gridsize[0] + x) * 3;
+	return r[0] > p[2] || (r[1] > 1.5f && r[2] > p[2]);
+}
+
+static void FPA_HailSound (float loud)
+{
+	static double	next;
+	static int		turn;
+	qboolean		under = FPA_UnderRoof (r_refdef.vieworg);
+	vec3_t			at, best;
+	float			nearest = 700.f;
+	int				i, far_;
+
+	if (next > cl.time + 2.0)	// the clock went back: another game
+		next = 0.0;
+	if (loud <= 0.f || cl.time < next)
+		return;
+	next = cl.time + 2.0;		// each runs 2.4 seconds and swells in and out over 0.4
+	turn++;
+	S_StartSound (-1, 0, S_PrecacheSound (va ("weather/hail_ground_%c.wav", 'a' + turn % 2)), r_refdef.vieworg, loud * (under ? 0.25f : 0.7f), 0.f);
+	if (under)
+		S_StartSound (-1, 0, S_PrecacheSound (va ("weather/hail_roof_%c.wav", 'a' + turn % 2)), r_refdef.vieworg, loud, 0.f);
+	else
+	{	// the nearest roof's, from there
+		for (far_ = 60; far_ < 700 && nearest == 700.f; far_ += 60)
+			for (i = 0; i < 16; i++)
+			{
+				int	x, y;
+				VectorCopy (r_refdef.vieworg, at);
+				at[0] += far_ * (float) cos (i * M_PI / 8);
+				at[1] += far_ * (float) sin (i * M_PI / 8);
+				x = (int) floor ((at[0] - fpa_gridorigin[0]) / FPA_GRID_CELL);
+				y = (int) floor ((at[1] - fpa_gridorigin[1]) / FPA_GRID_CELL);
+				if (!fpa_groundover || x < 0 || y < 0 || x >= fpa_gridsize[0] || y >= fpa_gridsize[1]
+					|| fpa_groundover[y * fpa_gridsize[0] + x] != FPA_G_ROOF)
+					continue;
+				at[2] = fpa_usualground + fpa_groundtop[y * fpa_gridsize[0] + x];
+				VectorCopy (at, best);
+				nearest = far_;
+				break;
+			}
+		if (nearest < 700.f)
+			S_StartSound (-1, 0, S_PrecacheSound (va ("weather/hail_roof_%c.wav", 'a' + turn % 2)), best, loud * (1.f - nearest / 800.f), 0.3f);
+	}
+}
+
+static void FPA_Hail (double turns, qboolean jumped)
+{
+	float	secs = (float) CLAMP (0.0, turns * 0.06, 60.0), want = CLAMP (0.f, fpa_hail.value, 50.f), much;
+
+	fpa_hailnow = jumped ? want : fpa_hailnow + (want - fpa_hailnow) * (1.f - (float) exp (-secs / 3.f));
+	if (fpa_hailnow < 0.3f)
+		fpa_hailnow = 0.f;
+	much = q_min (fpa_hailnow / 6.f, 1.f);
+	if (jumped)
+		fpa_haillie = 0.f;
+	if (much > 0.f)
+	{
+		float	full = 0.35f + 0.55f * q_min (fpa_hailnow / 20.f, 1.f);		// how thick it can come to lie
+		if (fpa_haillie <= 0.f)
+			fpa_hailbig = 0.f;
+		fpa_hailbig = q_max (fpa_hailbig, fpa_hailnow);
+		if (fpa_haillie < full)
+			fpa_haillie = q_min (full, fpa_haillie + secs * much / 60.f);
+	}
+	else	// gone in some four minutes on a warm day, slowly near freezing
+		fpa_haillie = q_max (0.f, fpa_haillie - secs * q_max (0.f, fpa_temp.value + 2.f) / 22.f / 240.f);
+	if (fpa_haillying.value >= 0.f)
+	{
+		fpa_haillie = q_min (fpa_haillying.value, 1.f);
+		fpa_hailbig = q_max (fpa_hailnow, 12.f);
+	}
+	FPA_HailSound (r_framedata.fpasun[3] ? much * (0.45f + 0.55f * q_min (fpa_hailnow / 25.f, 1.f)) : 0.f);
 }
 
 // per weather kind at full strength (clear, overcast, rain, storm, snow, fog);
@@ -4067,6 +4175,7 @@ void FPA_SetupSky (void)
 	storm = fpa_weathermix[3];
 	snow = fpa_weathermix[4] * (0.1f + 0.9f * st);
 	fog = fpa_weathermix[5] * st;
+	FPA_Hail (turns, jumped);
 
 	// the clouds to see: how much sky each kind covers (the shader's
 	// FPA_Clouds). Until the server sends its weather situation (DESIGN.md
@@ -4272,6 +4381,42 @@ void FPA_SetupSky (void)
 
 /*
 =============
+FPA_DrawHail
+
+Hailstones falling round the eye, bouncing off the ground and the roofs, and those that
+lie (the shader places every one; gl_shaders.h fpa_weather_vertex_shader, FPA_HAIL)
+=============
+*/
+#define FPA_HAIL_FALLING	6000
+#define FPA_HAIL_SQUARES	110		// lying stones' places to a side, in each of two rings
+
+static void FPA_DrawHail (void)
+{
+	float	w = r_refdef.vrect.width / r_refdef.scale, h = r_refdef.vrect.height / r_refdef.scale;
+	float	light = 0.02f + r_framedata.fpasuncolor[3];
+	int		falling = (int) (q_min (fpa_hailnow / 6.f, 1.f) * FPA_HAIL_FALLING);
+	int		lying = fpa_haillie > 0.f ? 2 * FPA_HAIL_SQUARES * FPA_HAIL_SQUARES : 0;
+
+	if (!r_framedata.fpasun[3] || falling + lying <= 0 || !glprogs.fpa_hail || !r_framedata.fpagridsize[3] || !fpa_snowtexture || !fpa_toptexture)
+		return;
+	GL_BeginGroup ("fpa hail");
+	GL_UseProgram (glprogs.fpa_hail);
+	if (fpa_probetexture)
+		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
+	FPA_CrownsNow ();
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_rooftexture);
+	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_snowtexture);
+	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_toptexture);
+	GL_SetState (GLS_BLEND_ALPHA | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Uniform4fFunc (0, 2.f / w, 2.f / h, (float) falling, fpa_haillie);
+	GL_Uniform4fFunc (1, light, light, light, fabs (r_matproj[2*4 + 1]) * h * 0.5f);
+	GL_Uniform4fFunc (2, fpa_hailnow, fpa_hailbig, fpa_usualground, (float) FPA_HAIL_SQUARES);
+	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 4, falling + lying);
+	GL_EndGroup ();
+}
+
+/*
+=============
 FPA_DrawWeather
 
 Rain and snow round the eye (the shader places every drop), only where the
@@ -4284,6 +4429,7 @@ void FPA_DrawWeather (void)
 	float	w = r_refdef.vrect.width / r_refdef.scale, h = r_refdef.vrect.height / r_refdef.scale;
 	int		drops = (int) (rain * 9000.f), flakes = (int) (snow * 16000.f);
 
+	FPA_DrawHail ();
 	if (!r_framedata.fpasun[3] || drops + flakes <= 0 || !glprogs.fpa_weather || !r_framedata.fpagridsize[3])
 		return;
 	// the least light a drop shows (the eye catches drops even in the dark) and
@@ -5371,6 +5517,8 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_windspeed);
 	Cvar_RegisterVariable (&fpa_temp);
 	Cvar_RegisterVariable (&fpa_crust);
+	Cvar_RegisterVariable (&fpa_hail);
+	Cvar_RegisterVariable (&fpa_haillying);
 	Cvar_RegisterVariable (&fpa_snowdepth);
 	Cvar_RegisterVariable (&fpa_ice);
 	Cvar_RegisterVariable (&fpa_driftfrom);

@@ -497,6 +497,7 @@ void FPA_SkyMapLine (const char *s);
 void FPA_CloudsAt (const char *s);
 void FPA_CloudsText (char *out, int size);
 void FPA_DrawWeather (void);
+qboolean FPA_UnderRoof (const vec3_t p);
 void FPA_DrawSnow (void);
 void FPA_DrawGrass (void);
 void FPA_GroundLine (const char *line);	// the server's "ground" and "quarter" lines
@@ -634,6 +635,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_keep;
 	GLuint		fpa_keepbounce;
 	GLuint		fpa_weather;
+	GLuint		fpa_hail;
 	GLuint		fpa_snow;
 	GLuint		fpa_grass, fpa_grasslight, fpa_flowers;
 	GLuint		fpa_stormbake[4];
