@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "fpa.h"
 #include "fpa_ground.h"
+#include "fpa_land.h"
 #include "fpa_stars.h"
 
 extern cvar_t r_flatlightstyles; //johnfitz
@@ -165,6 +166,9 @@ static byte		*fpa_cells;			// what is on the card: the map plus the brush entiti
 static unsigned	fpa_entsig;			// which brush entities are shown, and where
 static unsigned	*fpa_words;			// the partly filled cells, a unit at a time (FPA_BuildFine)
 static int		fpa_numwords, fpa_maxwords, fpa_numfine;
+static int		fpa_finerows;		// the card's room for them, rows of 4096 words
+static int		*fpa_sparewords, fpa_numspare, fpa_roomspare;	// places of cells that are partly filled no longer (FPA_LandRelight)
+static short	(*fpa_landcells)[2];	// each column's lowest and highest cell that the land's surface is in
 static byte		*fpa_filled;		// how full each of them is, 0-255
 static GLuint	fpa_finetexture, fpa_leadtexture, fpa_seentexture;
 static qboolean	fpa_seenold;		// a new map: FPA_FindSeen is to run
@@ -709,11 +713,91 @@ static void FPA_AddWindow (byte *cells, const dmodel_t *m)
 			}
 }
 
+static void FPA_FreeWords (int cell)
+{
+	if (fpa_numspare == fpa_roomspare)
+		fpa_sparewords = (int *) realloc (fpa_sparewords, (fpa_roomspare = fpa_roomspare * 2 + 256) * sizeof (int));
+	fpa_sparewords[fpa_numspare++] = fpa_words[cell];
+	fpa_words[cell] = 0;
+	fpa_numfine--;
+}
+
+// the land's share of a cell: sets the bits of its units under the surface, none that stands out of it
+static void FPA_FillLand (unsigned *bits, const vec3_t corner)
+{
+	int		i, j, k, n;
+
+	for (j = 0; j < 8; j++)
+		for (i = 0; i < 8; i++)
+		{
+			n = (int) floor (FPA_LandZ (corner[0] + i + 0.5f, corner[1] + j + 0.5f) - corner[2] + 0.01f);
+			for (k = 0; k < q_min (n, 8); k++)
+				bits[(i + 8 * j + 64 * k) >> 5] |= 1u << (i & 31 | (j & 3) << 3);
+		}
+}
+
+// what a cell of 8 units holds, the map and the land in it: whole, empty or a unit at a time.
+// before: the cell was made already, and its place among the words may be used again
+static void FPA_MakeFine (byte *cells, int i, int x, int y, int z, qboolean before)
+{
+	int			k, count = 0, holds;
+	unsigned	at, *w;
+	vec3_t		corner, lo, hi;
+	short		*land = fpa_landcells ? fpa_landcells[y * fpa_gridsize[0] + x] : NULL;
+	qboolean	mixed = land && z >= land[0] && z <= land[1], under = land && z < land[0];
+
+	VectorSet (corner, fpa_gridorigin[0] + x * 8, fpa_gridorigin[1] + y * 8, fpa_gridorigin[2] + z * 8);
+	for (k = 0; k < 3; k++)
+	{
+		lo[k] = corner[k] + 0.01f;
+		hi[k] = corner[k] + 7.99f;
+	}
+	holds = under ? 1 : FPA_BoxHolds (cl.worldmodel->nodes, lo, hi);
+	if (before)
+	{
+		cells[i * 4] = cells[i * 4 + 1] = cells[i * 4 + 2] = holds == 1 ? FPA_PLAIN_COLOR : 0;
+		cells[i * 4 + 3] = holds == 1 ? 255 : 0;
+	}
+	if (holds != 3 && (!mixed || holds == 1))
+	{
+		if (before && fpa_words[i])
+			FPA_FreeWords (i);
+		return;
+	}
+	at = fpa_words[i];
+	if (!at && fpa_numspare)
+		at = fpa_sparewords[--fpa_numspare];
+	else if (!at)
+	{
+		at = fpa_numwords;
+		FPA_AddWords (17);
+	}
+	if (!fpa_words[i])
+		fpa_numfine++;
+	w = fpa_words + at;
+	memset (w, 0, 17 * sizeof (*w));
+	if (holds == 3)
+		FPA_FillFine (w, corner, 0, 0, 0, 8);
+	if (mixed)
+		FPA_FillLand (w, corner);
+	for (k = 0; k < 512; k++)
+		count += w[k >> 5] >> (k & 31) & 1;
+	fpa_words[i] = at;
+	if (count == 0 || count == 512)
+	{
+		FPA_FreeWords (i);		// it only seemed mixed
+		if (cells[i * 4 + 3] != FPA_SKY_ALPHA)
+			memset (cells + i * 4, count ? 255 : 0, 4);
+		return;
+	}
+	fpa_filled[i] = count * 255 / 512;
+	cells[i * 4] = cells[i * 4 + 1] = cells[i * 4 + 2] = FPA_PLAIN_COLOR;
+	cells[i * 4 + 3] = FPA_MIXED_ALPHA;
+}
+
 static void FPA_BuildFine (byte *cells)
 {
-	int			x, y, z, i, k, n, count, rows;
-	unsigned	at;
-	vec3_t		corner, lo, hi;
+	int			x, y, z, i, k, n, rows;
 	const char	*data;
 	char		key[128], value[128], cls[64], model[16];
 	vec3_t		hung;
@@ -721,7 +805,7 @@ static void FPA_BuildFine (byte *cells)
 	n = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2];
 	free (fpa_filled);
 	fpa_filled = (byte *) calloc (n, 1);
-	fpa_numwords = fpa_numfine = fpa_numboxes = 0;
+	fpa_numwords = fpa_numfine = fpa_numboxes = fpa_numspare = 0;
 	fpa_seenold = true;
 	if (fpa_leadtexture)
 		GL_DeleteNativeTexture (fpa_leadtexture);
@@ -732,31 +816,7 @@ static void FPA_BuildFine (byte *cells)
 	for (z = 0, i = 0; z < fpa_gridsize[2]; z++)
 		for (y = 0; y < fpa_gridsize[1]; y++)
 			for (x = 0; x < fpa_gridsize[0]; x++, i++)
-			{
-				VectorSet (corner, fpa_gridorigin[0] + x * 8, fpa_gridorigin[1] + y * 8, fpa_gridorigin[2] + z * 8);
-				for (k = 0; k < 3; k++)
-				{
-					lo[k] = corner[k] + 0.01f;
-					hi[k] = corner[k] + 7.99f;
-				}
-				if (FPA_BoxHolds (cl.worldmodel->nodes, lo, hi) != 3)
-					continue;
-				at = fpa_numwords;
-				FPA_AddWords (17);
-				count = FPA_FillFine (fpa_words + at, corner, 0, 0, 0, 8);
-				if (count == 0 || count == 512)
-				{
-					fpa_numwords = at;		// it only seemed mixed
-					if (cells[i * 4 + 3] != FPA_SKY_ALPHA)
-						memset (cells + i * 4, count ? 255 : 0, 4);
-					continue;
-				}
-				fpa_words[i] = at;
-				fpa_filled[i] = count * 255 / 512;
-				cells[i * 4] = cells[i * 4 + 1] = cells[i * 4 + 2] = FPA_PLAIN_COLOR;
-				cells[i * 4 + 3] = FPA_MIXED_ALPHA;
-				fpa_numfine++;
-			}
+				FPA_MakeFine (cells, i, x, y, z, false);
 
 	data = cl.worldmodel->entities;
 	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
@@ -800,8 +860,11 @@ static void FPA_BuildFine (byte *cells)
 			Con_Warning ("fpa: more than %d doors and shutters\n", FPA_MAX_BOXES);
 	}
 
-	rows = (fpa_numwords + 4095) / 4096;
+	n = fpa_numwords;
+	rows = (n + (fpa_land.on ? 17 * 16384 : 0) + 4095) / 4096;	// room for what digging leaves partly filled
 	FPA_AddWords (rows * 4096 - fpa_numwords);
+	fpa_numwords = n;
+	fpa_finerows = rows;
 	if (!fpa_finetexture)
 		glGenTextures (1, &fpa_finetexture);
 	GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
@@ -821,6 +884,8 @@ that isn't, so a ray crosses open air in a few leaps (the shaders' FPA_Step). Tw
 sweeps, each cell one more than the least of its neighbors already done.
 =============
 */
+#define FPA_LAND_LEAP	24
+
 static void FPA_BuildLeaps (byte *cells)
 {
 	int sx = fpa_gridsize[0], sy = fpa_gridsize[1], sz = fpa_gridsize[2], way, i, x, y, z, dx, dy, dz;
@@ -846,6 +911,8 @@ static void FPA_BuildLeaps (byte *cells)
 						n = 4 * (nx + sx * (ny + sy * nz));
 						best = q_min (best, cells[n + 3] ? 1 : cells[n] + 1);
 					}
+			if (fpa_land.on)
+				best = q_min (best, FPA_LAND_LEAP);		// so earth thrown up changes few of them
 			cells[i * 4] = best;
 		}
 }
@@ -1082,7 +1149,7 @@ static void FPA_BuildProbes (void)
 		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~FPA_MIXED_ALPHA) == 0)
 			fpa_probelist[fpa_numprobes++] = i;
 	}
-	fpa_stirred = (int *) realloc (fpa_stirred, q_max (fpa_numprobes, 1) * sizeof (int));
+	fpa_stirred = (int *) realloc (fpa_stirred, n * sizeof (int));
 	for (i = 0; i < fpa_numprobes; i++)
 		fpa_stirred[i] = fpa_probeframe + FPA_STIR_FRAMES;
 }
@@ -1122,7 +1189,7 @@ static void FPA_FindSeen (void)
 	GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
 	for (z = 0; z < fpa_gridsize[2]; z++)
 	{
-		GL_Uniform1iFunc (0, z);
+		GL_Uniform3iFunc (0, 0, 0, z);
 		GL_DispatchComputeFunc ((fpa_gridsize[0] + 7) / 8, (fpa_gridsize[1] + 7) / 8, 1);
 	}
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
@@ -1373,6 +1440,7 @@ blow in, round walls and shut doors, not through them.
 static GLuint	fpa_snowtexture;
 static GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
 static float	*fpa_roofs;			// the same
+static float	*fpa_columns;		// what fpa_snowtexture holds
 static GLuint	fpa_toptexture;		// how high what stands on each column reaches (hail lands on it)
 static float	fpa_usualground;	// over this height
 static GLuint	fpa_calmtexture;	// how much of the wind is blocked (FPA_WindShelter)
@@ -1431,8 +1499,9 @@ static int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and highest x, y stil
 static float	fpa_treadground, fpa_treaddepth;
 static qboolean	fpa_treadsnow;		// the first byte is snow's
 static byte		*fpa_grass;			// each column of the grid: grass underfoot
+static qboolean	fpa_grassgone;		// some of it was dug up
 static GLuint	fpa_grasstexture, fpa_grasslight;	// that; the light on it (FPA_DrawGrass)
-static float	(*fpa_grasspatch)[2];	// the squares with any
+static float	(*fpa_grasspatch)[4];	// the squares with any: their corner, their lowest and highest ground
 static int		fpa_numgrasspatches;
 static qboolean	fpa_grassdark;			// its light not worked out yet
 static float	fpa_grassdead, fpa_grassfallen;	// 0-1
@@ -1731,6 +1800,14 @@ static void FPA_GroundFrame (void)
 	}
 	if (fpa_garden.value)
 		blended = -1;
+	if (fpa_grassgone)
+	{
+		for (i = 0; i < n; i++)
+			if (!fpa_grass[i])
+				memset (fpa_groundlook + i * 4, 0, 4), memset (fpa_groundlook + (n + i) * 4, 0, 4), memset (fpa_flowerlook + i * 4, 0, 4), memset (fpa_flowerlook + (n + i) * 4, 0, 4);
+		fpa_grassgone = false;
+		blended = -1;
+	}
 	s = (int) (CLAMP (0.0, now - q, 1.0) * FPA_GROUND_STEPS);
 	if (s == blended)
 		return;
@@ -1788,6 +1865,41 @@ static void FPA_GroundFrame (void)
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 }
 
+// where the land lets grass stand: turf, not too steep
+static qboolean FPA_LandGrows (float x, float y)
+{
+	float	s[2];
+
+	FPA_LandSlope (x, y, s);
+	return FPA_LandMat (x, y) < 0 && s[0] * s[0] + s[1] * s[1] < 0.8f;
+}
+
+static void FPA_PatchHeight (float *p)
+{
+	int		i, k;
+
+	p[2] = p[3] = fpa_treadground;
+	if (!fpa_land.on)
+		return;
+	p[2] = 1e6f;
+	p[3] = -1e6f;
+	for (i = 0; i <= FPA_GRASS_PATCH; i += FPA_LAND_CELL)
+		for (k = 0; k <= FPA_GRASS_PATCH; k += FPA_LAND_CELL)
+		{
+			float	z = FPA_LandZ (p[0] + i, p[1] + k);
+			if (z == FPA_NO_LAND)
+				continue;
+			p[2] = q_min (p[2], z);
+			p[3] = q_max (p[3], z);
+		}
+}
+
+// how far a body's feet are over the ground it walks on
+static float FPA_FeetOver (const vec3_t org)
+{
+	return org[2] - 24.f - (fpa_land.on ? FPA_LandUnder (org[0], org[1], FPA_FEET) : fpa_treadground);
+}
+
 // where the ground is grass, by its texture's name
 static void FPA_FindGrass (void)
 {
@@ -1803,7 +1915,7 @@ static void FPA_FindGrass (void)
 		msurface_t	*s = &m->surfaces[m->firstmodelsurface + i];
 		float		up = s->flags & SURF_PLANEBACK ? -s->plane->normal[2] : s->plane->normal[2];
 		if (up < 0.9f || s->texinfo->texnum < 0 || s->texinfo->texnum >= m->numtextures || !m->textures[s->texinfo->texnum]
-			|| fabs (s->mins[2] - fpa_treadground) > 24.f)
+			|| fpa_land.on || fabs (s->mins[2] - fpa_treadground) > 24.f)
 			continue;
 		for (j = 0; j < (int) countof (names) && !strstr (m->textures[s->texinfo->texnum]->name, names[j]); j++)
 			;
@@ -1838,10 +1950,27 @@ static void FPA_FindGrass (void)
 			}
 	}
 
+	if (fpa_land.on)
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0]; x++)
+			{
+				float	at[2] = {fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL, fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL}, z = FPA_LandZ (at[0], at[1]);
+				if (z == FPA_NO_LAND || !FPA_LandGrows (at[0], at[1]))
+					continue;
+				for (k = 0; k < 9; k++)
+				{	// none under what lies on it
+					vec3_t	p = {at[0] + (k % 3 - 1) * 3.f, at[1] + (k / 3 - 1) * 3.f, z + 3.4f};
+					if (Mod_PointInLeaf (p, m)->contents == CONTENTS_SOLID)
+						break;
+				}
+				if (k == 9)
+					fpa_grass[y * fpa_gridsize[0] + x] = 255;
+			}
+
 	// for the standing grass (FPA_DrawGrass)
 	i = q_max (FPA_GRASS_PATCH / FPA_GRID_CELL, 1);
 	free (fpa_grasspatch);
-	fpa_grasspatch = (float (*)[2]) malloc ((fpa_gridsize[0] / i + 1) * (fpa_gridsize[1] / i + 1) * sizeof (*fpa_grasspatch));
+	fpa_grasspatch = (float (*)[4]) malloc ((fpa_gridsize[0] / i + 1) * (fpa_gridsize[1] / i + 1) * sizeof (*fpa_grasspatch));
 	fpa_numgrasspatches = 0;
 	for (y = 0; y < fpa_gridsize[1]; y += i)
 		for (x = 0; x < fpa_gridsize[0]; x += i)
@@ -1852,7 +1981,8 @@ static void FPA_FindGrass (void)
 			if (k == i * i)
 				continue;
 			fpa_grasspatch[fpa_numgrasspatches][0] = fpa_gridorigin[0] + x * FPA_GRID_CELL;
-			fpa_grasspatch[fpa_numgrasspatches++][1] = fpa_gridorigin[1] + y * FPA_GRID_CELL;
+			fpa_grasspatch[fpa_numgrasspatches][1] = fpa_gridorigin[1] + y * FPA_GRID_CELL;
+			FPA_PatchHeight (fpa_grasspatch[fpa_numgrasspatches++]);
 		}
 	if (!fpa_numgrasspatches)
 		return;
@@ -2120,7 +2250,7 @@ static void FPA_TreadFrame (void)
 		if (fpa_treadsnow && x >= 0 && y >= 0 && x < fpa_treadw && y < fpa_treadh)
 		{
 			under = fpa_tread[(y * fpa_treadw + x) * 2] / 255.f;
-			if (fpa_snowcrust > 0.5f && !broke && cl.onground && depth * (1.f - under) > 15.f && me->origin[2] - 24.f < fpa_treadground + 1.5f
+			if (fpa_snowcrust > 0.5f && !broke && cl.onground && depth * (1.f - under) > 15.f && FPA_FeetOver (me->origin) < 1.5f
 				&& gx < fpa_gridsize[0] && gy < fpa_gridsize[1] && fpa_groundover[gy * fpa_gridsize[0] + gx] == FPA_G_OPEN)
 				want = depth * 0.28f * (1.f - under);
 		}
@@ -2131,7 +2261,7 @@ static void FPA_TreadFrame (void)
 	}
 
 	d = sqrt ((me->origin[0] - last[0]) * (me->origin[0] - last[0]) + (me->origin[1] - last[1]) * (me->origin[1] - last[1]));
-	if (cl.onground && d > 0.01f && d < 64.f && me->origin[2] - 24.f < fpa_treadground + 20.f && (gone += d) >= 20.f + 1.5f * sin (steps * 1.9f))	// 70 cm, a walking step
+	if (cl.onground && d > 0.01f && d < 64.f && FPA_FeetOver (me->origin) < 20.f && (gone += d) >= 20.f + 1.5f * sin (steps * 1.9f))	// 70 cm, a walking step
 	{
 		float	c = (me->origin[0] - last[0]) / d, s = (me->origin[1] - last[1]) / d, p[2];
 		float	side = steps++ & 1 ? 1.f : -1.f, out = side * 3.f + 0.7f * sin (steps * 2.3f);	// no two alike
@@ -2139,7 +2269,7 @@ static void FPA_TreadFrame (void)
 		gone = 0.f;
 		p[0] = me->origin[0] - s * out;
 		p[1] = me->origin[1] + c * out;
-		if ((fpa_treadsnow || fpa_groundwet > 0.f) && me->origin[2] - 24.f > fpa_treadground + 1.5f && me->origin[2] - 24.f < fpa_treadground + 6.f)
+		if ((fpa_treadsnow || fpa_groundwet > 0.f) && FPA_FeetOver (me->origin) > 1.5f && FPA_FeetOver (me->origin) < 6.f)
 		{	// wet or snowy feet on boards
 			i = numprints++ & 31;
 			prints[i].at[0] = p[0]; prints[i].at[1] = p[1];
@@ -2232,7 +2362,7 @@ static qboolean FPA_Meets (vec3_t a, vec3_t b, vec3_t at)
 
 // A thin roof or a wall of boards can slip between the columns' cells, and rain and sun would
 // reach the ground through it: beside what the cells did find, the map itself is asked
-static void FPA_GroundShelter (const byte *kind, float ground)
+static void FPA_GroundShelter (const byte *kind, const float *grounds)
 {
 	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], x, y, i, k, dx, dy;
 	float	cell = FPA_GRID_CELL;
@@ -2241,6 +2371,7 @@ static void FPA_GroundShelter (const byte *kind, float ground)
 	for (y = 1; y < ny - 1; y++)
 		for (x = 1; x < nx - 1; x++)
 		{
+			float	ground = grounds[y * nx + x];
 			vec3_t	a = {fpa_gridorigin[0] + (x + 0.5f) * cell, fpa_gridorigin[1] + (y + 0.5f) * cell, ground + 20.f}, b, at;
 			i = y * nx + x;
 			for (k = dy = -1; dy <= 1; dy++)
@@ -2277,8 +2408,8 @@ static void FPA_GroundShelter (const byte *kind, float ground)
 static void FPA_BuildSnowField (const byte *cells)
 {
 	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
-	int		x, y, z, dx, dy, r, best, zref, zc, pass, *count;
-	float	cell = FPA_GRID_CELL, *field, *blown, d, ex, ey;
+	int		x, y, z, dx, dy, r, best, zref, pass, *count, *zrefs;		// zrefs: each column's usual ground, the land's where there is land
+	float	cell = FPA_GRID_CELL, *field, *blown, *grounds, d, ex, ey;
 	byte	*kind;
 
 #define FPA_CELL(x, y, z) cells[((((z) * ny + (y)) * nx) + (x)) * 4 + 3]
@@ -2302,7 +2433,18 @@ static void FPA_BuildSnowField (const byte *cells)
 	for (z = best = 0; z <= nz; z++)
 		if (count[z] > count[best])
 			best = z;
+	if (fpa_land.on)
+		best = (int) (-fpa_gridorigin[2] / cell);	// a house's yard lies at 0
 	zref = best;
+	zrefs = (int *) malloc (nx * ny * sizeof (int));
+	grounds = (float *) malloc (nx * ny * sizeof (float));
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+		{
+			d = FPA_LandZ (fpa_gridorigin[0] + (x + 0.5f) * cell, fpa_gridorigin[1] + (y + 0.5f) * cell);
+			zrefs[y * nx + x] = d == FPA_NO_LAND ? best : (int) floor ((d - fpa_gridorigin[2]) / cell + 0.5f);
+			grounds[y * nx + x] = d == FPA_NO_LAND ? fpa_gridorigin[2] + best * cell : d;
+		}
 	// each column's ground: the floor of the open space nearest the usual
 	// ground (under a roof, the floor below it; a roof's top keeps its snow
 	// in the world shader), open to the sky or under a roof
@@ -2311,6 +2453,7 @@ static void FPA_BuildSnowField (const byte *cells)
 		{
 			int nearest = -1;
 			byte open = 0;
+			zref = zrefs[y * nx + x];
 			for (z = nz - 1; z >= 0; )
 			{
 				int top;
@@ -2331,17 +2474,16 @@ static void FPA_BuildSnowField (const byte *cells)
 			if (nearest >= 0)
 			{
 				kind[y * nx + x] = open ? 1 : 2;
-				field[(y * nx + x) * 4 + 2] = fpa_gridorigin[2] + nearest * cell;
+				field[(y * nx + x) * 4 + 2] = fpa_land.on && abs (nearest - zref) < 2 && grounds[y * nx + x] != 0.f ? grounds[y * nx + x] : fpa_gridorigin[2] + nearest * cell;
 			}
 		}
 	// what is solid a little above the usual ground stands in the snow
-	zc = CLAMP (0, zref + (int) (12.f / cell), nz - 1);
 	for (y = 0; y < ny; y++)
 		for (x = 0; x < nx; x++)
-			if (FPA_CELL (x, y, zc))
+			if (FPA_CELL (x, y, CLAMP (0, zrefs[y * nx + x] + (int) (12.f / cell), nz - 1)))
 			{
 				kind[y * nx + x] = 3;
-				field[(y * nx + x) * 4 + 2] = fpa_gridorigin[2] + zref * cell;
+				field[(y * nx + x) * 4 + 2] = grounds[y * nx + x];
 			}
 	// how far the snow has blown in under a roof to each column, from the
 	// nearest open ground, column to column
@@ -2358,7 +2500,7 @@ static void FPA_BuildSnowField (const byte *cells)
 							int q = (y + dy) * nx + x + dx;
 							d = blown[q] + sqrt (dx * dx + dy * dy) * cell;
 							if (kind[q] != 3 && d < blown[y * nx + x] - 0.01f
-								&& (cell > 8.f || !FPA_SnowStopped (x, y, dx, dy, fpa_gridorigin[2] + zref * cell + 12.f)))
+								&& (cell > 8.f || !FPA_SnowStopped (x, y, dx, dy, grounds[y * nx + x] + 12.f)))
 								blown[y * nx + x] = d;
 						}
 	// a wall with shelter behind it, or what stands in there: the snow against
@@ -2419,10 +2561,11 @@ static void FPA_BuildSnowField (const byte *cells)
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	r_framedata.fpaground[0] = fpa_gridorigin[2] + zref * cell + 24.f;
+	r_framedata.fpaground[0] = fpa_gridorigin[2] + best * cell + 24.f;
 	free (count);
 	free (blown);
-	free (field);
+	free (fpa_columns);
+	fpa_columns = field;
 	free (fpa_groundover);
 	free (fpa_groundtop);
 	free (fpa_groundunder);
@@ -2433,6 +2576,7 @@ static void FPA_BuildSnowField (const byte *cells)
 		for (x = 0; x < nx; x++)
 		{
 			int i = y * nx + x;
+			zref = zrefs[i];
 			fpa_groundover[i] = kind[i] == 2 ? FPA_G_ROOF : kind[i] >= 3 ? FPA_G_SOLID : FPA_G_OPEN;
 			for (z = zref + 1; z < nz; z++)
 				if (cells[((z * ny + y) * nx + x) * 4 + 3] && cells[((z * ny + y) * nx + x) * 4 + 3] != FPA_SKY_ALPHA)
@@ -2442,13 +2586,17 @@ static void FPA_BuildSnowField (const byte *cells)
 					fpa_groundtop[i] = (z + 1 - zref) * cell;
 				}
 		}
-	FPA_GroundShelter (kind, fpa_gridorigin[2] + zref * cell);
-	fpa_usualground = fpa_gridorigin[2] + zref * cell;
+	FPA_GroundShelter (kind, grounds);
+	fpa_usualground = fpa_gridorigin[2] + best * cell;
+	blown = (float *) malloc (nx * ny * sizeof (float));
+	for (x = 0; x < nx * ny; x++)
+		blown[x] = fpa_groundtop[x] + grounds[x] - fpa_usualground;
 	if (!fpa_toptexture)
 		glGenTextures (1, &fpa_toptexture);
 	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_toptexture);
 	GL_ObjectLabelFunc (GL_TEXTURE, fpa_toptexture, -1, "fpa tops");
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_R32F, nx, ny, 0, GL_RED, GL_FLOAT, fpa_groundtop);
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_R32F, nx, ny, 0, GL_RED, GL_FLOAT, blown);
+	free (blown);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -2459,13 +2607,13 @@ static void FPA_BuildSnowField (const byte *cells)
 		d = fpa_groundunder[x];
 		if (d > 0.f && fpa_groundover[x] != FPA_G_ROOF)
 		{	// something stands here: the roof over it, by the map itself
-			vec3_t	a = {fpa_gridorigin[0] + (x % nx + 0.5f) * cell, fpa_gridorigin[1] + (x / nx + 0.5f) * cell, fpa_gridorigin[2] + zref * cell + fpa_groundtop[x] + 1.f}, b, at;
+			vec3_t	a = {fpa_gridorigin[0] + (x % nx + 0.5f) * cell, fpa_gridorigin[1] + (x / nx + 0.5f) * cell, grounds[x] + fpa_groundtop[x] + 1.f}, b, at;
 			VectorCopy (a, b);
 			b[2] = fpa_gridorigin[2] + fpa_gridsize[2] * cell;
 			if (b[2] > a[2] && FPA_Meets (a, b, at))
-				d = at[2] - fpa_gridorigin[2] - zref * cell;
+				d = at[2] - grounds[x];
 		}
-		fpa_roofs[x * 3] = d > 0.f ? fpa_gridorigin[2] + zref * cell + d : -1e6f;
+		fpa_roofs[x * 3] = d > 0.f ? grounds[x] + d : -1e6f;
 	}
 	if (!fpa_rooftexture)
 		glGenTextures (1, &fpa_rooftexture);
@@ -2478,9 +2626,47 @@ static void FPA_BuildSnowField (const byte *cells)
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	for (x = 0; x < nx * ny && kind[x] != 1; x++)
 		;
-	FPA_TreadLevel (x < nx * ny, fpa_gridorigin[2] + zref * cell);
+	FPA_TreadLevel (x < nx * ny, fpa_usualground);
 	free (kind);
+	free (zrefs);
+	free (grounds);
 	fpa_calmdirty = true;
+}
+
+// The land's columns x0..x1, y0..y1 have moved: snow, grass and hail lie on them, and what grew
+// where the turf is gone is gone too
+static void FPA_LandLies (int x0, int y0, int x1, int y1)
+{
+	int		x, y, i, nx = fpa_gridsize[0];
+
+	x0 = q_max (x0, 0); y0 = q_max (y0, 0);
+	x1 = q_min (x1, nx - 1); y1 = q_min (y1, fpa_gridsize[1] - 1);
+	if (!fpa_columns || x1 < x0 || y1 < y0)
+		return;
+	for (y = y0; y <= y1; y++)
+		for (x = x0; x <= x1; x++)
+		{
+			float	at[2] = {fpa_gridorigin[0] + x * 8.f + 4.f, fpa_gridorigin[1] + y * 8.f + 4.f};
+			i = y * nx + x;
+			if (fpa_columns[i * 4 + 3] == 1.f)
+				fpa_columns[i * 4 + 2] = FPA_LandZ (at[0], at[1]);
+			if (fpa_grass && fpa_grass[i] && !FPA_LandGrows (at[0], at[1]))
+			{
+				fpa_grass[i] = 0;
+				fpa_grassgone = true;
+			}
+		}
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_snowtexture);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, nx);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1, GL_RGBA, GL_FLOAT, fpa_columns + (y0 * nx + x0) * 4);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+	for (i = 0; i < fpa_numgrasspatches; i++)
+	{
+		float	*p = fpa_grasspatch[i];
+		if (p[0] <= fpa_gridorigin[0] + (x1 + 1) * 8.f && p[0] + FPA_GRASS_PATCH >= fpa_gridorigin[0] + x0 * 8.f
+			&& p[1] <= fpa_gridorigin[1] + (y1 + 1) * 8.f && p[1] + FPA_GRASS_PATCH >= fpa_gridorigin[1] + y0 * 8.f)
+			FPA_PatchHeight (p);
+	}
 }
 
 // trees and other props come after the map, and may change
@@ -2608,6 +2794,248 @@ static void FPA_WindShelter (void)
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 }
 
+/*
+=============
+The land in the light grid (fpa_land.c): its cells and units filled at the start with the
+map's, and again round what was dug or filled in (FPA_LandRelight)
+=============
+*/
+static void FPA_LandColumn (int x, int y)
+{
+	float	at[2] = {fpa_gridorigin[0] + x * 8.f, fpa_gridorigin[1] + y * 8.f}, lo = 1e6f, hi = -1e6f;
+	short	*c = fpa_landcells[y * fpa_gridsize[0] + x];
+	int		k;
+
+	if (FPA_LandZ (at[0] + 4.f, at[1] + 4.f) == FPA_NO_LAND)
+	{
+		c[0] = 0;
+		c[1] = -1;
+		return;
+	}
+	for (k = 0; k < 4; k++)
+	{
+		float	z = FPA_LandZ (at[0] + (k & 1) * 8.f, at[1] + (k >> 1) * 8.f) - fpa_gridorigin[2];
+		lo = q_min (lo, z);
+		hi = q_max (hi, z);
+	}
+	c[0] = q_max ((int) floor (lo / 8.f + 0.001f), 0);
+	c[1] = q_min ((int) ceil (hi / 8.f - 0.001f) - 1, fpa_gridsize[2] - 1);		// less than the first where it is flat between two cells
+}
+
+static void FPA_LandColumns (void)
+{
+	int		x, y;
+
+	free (fpa_landcells);
+	fpa_landcells = NULL;
+	if (!fpa_land.on || fpa_gridcell != 8)
+		return;
+	fpa_landcells = (short (*)[2]) malloc (fpa_gridsize[0] * fpa_gridsize[1] * sizeof (*fpa_landcells));
+	for (y = 0; y < fpa_gridsize[1]; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+			FPA_LandColumn (x, y);
+}
+
+// the color of its ground in the cells its surface is in, and the one under them
+static void FPA_PaintLand (byte *cells, int x, int y)
+{
+	static const byte	colors[1 + FPA_MATS][3] = {{58, 57, 33}, {62, 50, 34}, {106, 89, 61}, {76, 71, 62}};	// turf; as the shader draws the others
+	short	*c = fpa_landcells[y * fpa_gridsize[0] + x];
+	int		z, i;
+
+	if (!c[0] && c[1] < 0)
+		return;
+	i = 1 + FPA_LandMat (fpa_gridorigin[0] + x * 8 + 4, fpa_gridorigin[1] + y * 8 + 4);
+	for (z = q_max (c[0] - 1, 0); z <= c[1]; z++)
+	{
+		byte	*a = cells + 4 * (x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z));
+		if (a[3])
+			memcpy (a, colors[i], 3);
+	}
+}
+
+static void FPA_SendWords (int at, int n)
+{
+	while (n > 0)
+	{
+		int		x = at & 4095, much = q_min (n, 4096 - x);
+		glTexSubImage2D (GL_TEXTURE_2D, 0, x, at >> 12, much, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, fpa_words + at);
+		at += much;
+		n -= much;
+	}
+}
+
+// corners x0..x1, y0..y1 of the land have moved
+void FPA_LandRelight (int x0, int y0, int x1, int y1)
+{
+	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2], x, y, z, i, k, dx, dy, dz, box[6], ox, oy;
+	int		*changed = NULL, numchanged = 0, room = 0, moved[4];
+	byte	*part;
+	vec3_t	mid;
+
+	if (!fpa_landcells || !fpa_mapcells || (x0 == 0 && y0 == 0 && x1 >= fpa_land.w && y1 >= fpa_land.h))
+		return;		// all of it: as the grid was made
+	ox = (int) ((fpa_land.org[0] - fpa_gridorigin[0]) / 8.f);
+	oy = (int) ((fpa_land.org[1] - fpa_gridorigin[1]) / 8.f);
+	x0 = q_max (x0 - 1 + ox, 0); y0 = q_max (y0 - 1 + oy, 0);
+	x1 = q_min (x1 + ox, nx - 1); y1 = q_min (y1 + oy, ny - 1);
+	if (x1 < x0 || y1 < y0)
+		return;
+	box[0] = moved[0] = x0; box[1] = moved[1] = y0; box[2] = nz; box[3] = moved[2] = x1; box[4] = moved[3] = y1; box[5] = 0;
+	for (y = y0; y <= y1; y++)
+		for (x = x0; x <= x1; x++)
+		{
+			short	*c = fpa_landcells[y * nx + x], was[2] = {c[0], c[1]};
+			FPA_LandColumn (x, y);
+			if (!c[0] && c[1] < 0)
+				continue;
+			for (z = q_max (q_min (was[0], c[0]) - 1, 0); z <= q_min (q_max (q_max (was[0], was[1]), q_max (c[0], c[1])), nz - 1); z++)
+			{
+				i = x + nx * (y + ny * z);
+				if (numchanged == room)
+					changed = (int *) realloc (changed, (room = room * 2 + 256) * sizeof (int));
+				changed[numchanged++] = i;
+				k = fpa_words[i] ? fpa_words[fpa_words[i] + 16] : 0;	// a window's cell stays as it is
+				if (k)
+					continue;
+				FPA_MakeFine (fpa_mapcells, i, x, y, z, true);
+				box[2] = q_min (box[2], z);
+				box[5] = q_max (box[5], z);
+			}
+			FPA_PaintLand (fpa_mapcells, x, y);
+		}
+	if (box[5] < box[2])
+	{
+		free (changed);
+		return;
+	}
+
+	// the leaps over empty cells round what is filled now
+	for (k = 0; k < numchanged; k++)
+	{
+		i = changed[k];
+		if (!fpa_mapcells[i * 4 + 3])
+			fpa_mapcells[i * 4] = 1;
+	}
+	for (z = q_max (box[2] - FPA_LAND_LEAP, 0); z <= q_min (box[5] + FPA_LAND_LEAP, nz - 1); z++)
+		for (y = q_max (box[1] - FPA_LAND_LEAP, 0); y <= q_min (box[4] + FPA_LAND_LEAP, ny - 1); y++)
+			for (x = q_max (box[0] - FPA_LAND_LEAP, 0); x <= q_min (box[3] + FPA_LAND_LEAP, nx - 1); x++)
+			{
+				byte	*c = fpa_mapcells + 4 * (x + nx * (y + ny * z));
+				if (c[3])
+					continue;
+				// as if the whole box were: never too far
+				dx = q_max (q_max (box[0] - x, x - box[3]), 0);
+				dy = q_max (q_max (box[1] - y, y - box[4]), 0);
+				dz = q_max (q_max (box[2] - z, z - box[5]), 0);
+				c[0] = q_min (c[0], q_max (q_max (q_max (dx, dy), dz), 1));
+			}
+	for (k = 0; k < 3; k++)
+	{
+		int		most = fpa_gridsize[k] - 1;
+		mid[k] = fpa_gridorigin[k] + (box[k] + box[3 + k] + 1) * 4.f;
+		dx = q_max (box[k] - FPA_LAND_LEAP, 0);
+		dy = q_min (box[3 + k] + FPA_LAND_LEAP, most);
+		if (k == 0) { x0 = dx; x1 = dy; }
+		else if (k == 1) { y0 = dx; y1 = dy; }
+		else { dz = dx; z = dy; }
+	}
+	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, nx);
+	glPixelStorei (GL_UNPACK_IMAGE_HEIGHT, ny);
+	GL_TexSubImage3DFunc (GL_TEXTURE_3D, 0, x0, y0, dz, x1 - x0 + 1, y1 - y0 + 1, z - dz + 1, GL_RGBA, GL_UNSIGNED_BYTE, fpa_mapcells + 4 * (x0 + nx * (y0 + ny * dz)));
+	glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+	glPixelStorei (GL_UNPACK_IMAGE_HEIGHT, 0);
+
+	GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+	if (fpa_numwords > fpa_finerows * 4096)
+	{
+		k = fpa_numwords;
+		fpa_finerows += 128;
+		FPA_AddWords (fpa_finerows * 4096 - fpa_numwords);
+		fpa_numwords = k;
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_R32UI, 4096, fpa_finerows, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, fpa_words);
+	}
+	else
+		for (k = 0; k < numchanged; k++)
+		{
+			FPA_SendWords (changed[k], 1);
+			if (fpa_words[changed[k]])
+				FPA_SendWords (fpa_words[changed[k]], 17);
+		}
+	free (changed);
+
+	// how shut in it is round there (FPA_BuildOpenness)
+	for (k = 0; k < 3; k++)
+	{
+		box[k] = q_max (box[k] - FPA_OCC_REACH, 0);
+		box[3 + k] = q_min (box[3 + k] + FPA_OCC_REACH, fpa_gridsize[k] - 1);
+	}
+	part = (byte *) malloc ((box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1));
+	for (z = box[2], i = 0; z <= box[5]; z++)
+		for (y = box[1]; y <= box[4]; y++)
+			for (x = box[0]; x <= box[3]; x++, i++)
+			{
+				int		sum = 0;
+				for (dz = -FPA_OCC_REACH; dz <= FPA_OCC_REACH; dz++)
+					for (dy = -FPA_OCC_REACH; dy <= FPA_OCC_REACH; dy++)
+						for (dx = -FPA_OCC_REACH; dx <= FPA_OCC_REACH; dx++)
+						{
+							int		qx = x + dx, qy = y + dy, qz = z + dz, a;
+							if (qx < 0 || qy < 0 || qz < 0 || qx >= nx || qy >= ny || qz >= nz)
+							{
+								sum += 255;
+								continue;
+							}
+							k = qx + nx * (qy + ny * qz);
+							a = fpa_mapcells[k * 4 + 3];
+							sum += a == FPA_MIXED_ALPHA ? fpa_filled[k] : a ? 255 : 0;
+						}
+				part[i] = sum / 125;
+			}
+	GL_BindNative (GL_TEXTURE5, GL_TEXTURE_3D, fpa_occtexture);
+	GL_TexSubImage3DFunc (GL_TEXTURE_3D, 0, box[0], box[1], box[2], box[3] - box[0] + 1, box[4] - box[1] + 1, box[5] - box[2] + 1, GL_RED, GL_UNSIGNED_BYTE, part);
+	free (part);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+
+	// which probes are seen from there (FPA_FindSeen)
+	if (fpa_seentexture && !fpa_seenold)
+	{
+		GL_UseProgram (glprogs.fpa_seen);
+		GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
+		for (z = q_max (box[2] - 2, 0); z <= q_min (box[5] + 2, nz - 1); z++)
+		{
+			GL_Uniform3iFunc (0, q_max (box[0] - 2, 0), q_max (box[1] - 2, 0), z);
+			GL_DispatchComputeFunc ((box[3] - box[0] + 5 + 7) / 8, (box[4] - box[1] + 5 + 7) / 8, 1);
+		}
+		GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+	}
+
+	// probes in the open now that were in the ground
+	for (k = 0; k < 3; k++)
+	{
+		box[k] = q_max ((int) ceil ((fpa_gridorigin[k] + box[k] * 8.f - fpa_probeorigin[k]) / FPA_PROBE_SPACING), 0);
+		box[3 + k] = q_min ((int) floor ((fpa_gridorigin[k] + (box[3 + k] + 1) * 8.f - fpa_probeorigin[k]) / FPA_PROBE_SPACING), fpa_probesize[k] - 1);
+	}
+	for (z = box[2]; z <= box[5]; z++)
+		for (y = box[1]; y <= box[4]; y++)
+			for (x = box[0]; x <= box[3]; x++)
+			{
+				int		c[3] = {(int) ((fpa_probeorigin[0] + x * FPA_PROBE_SPACING - fpa_gridorigin[0]) / 8.f), (int) ((fpa_probeorigin[1] + y * FPA_PROBE_SPACING - fpa_gridorigin[1]) / 8.f),
+							(int) ((fpa_probeorigin[2] + z * FPA_PROBE_SPACING - fpa_gridorigin[2]) / 8.f)};
+				if (c[0] >= nx || c[1] >= ny || c[2] >= nz || (fpa_mapcells[4 * (c[0] + nx * (c[1] + ny * c[2])) + 3] & ~FPA_MIXED_ALPHA))
+					continue;
+				k = x + fpa_probesize[0] * (y + fpa_probesize[1] * z);
+				for (i = 0; i < fpa_numprobes && fpa_probelist[i] != k; i++)
+					;
+				if (i == fpa_numprobes)
+					fpa_probelist[fpa_numprobes++] = k;
+			}
+	FPA_Stir (mid, 128.f);
+	FPA_LandLies (moved[0], moved[1], moved[2], moved[3]);
+}
+
 void FPA_BuildLightGrid (void)
 {
 	int		x, y, z, i, requested[3];
@@ -2626,6 +3054,7 @@ void FPA_BuildLightGrid (void)
 		return;
 	fpa_gridcell = FPA_IsLevel (cl.worldmodel->name) ? 32 : 8;
 	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
+	FPA_LandLoad (cl.worldmodel->name, false);
 	for (i = 0; i < 3; i++)
 	{
 		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
@@ -2643,7 +3072,12 @@ void FPA_BuildLightGrid (void)
 				p[1] = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL;
 				p[2] = fpa_gridorigin[2] + (z + 0.5f) * FPA_GRID_CELL;
 				leaf = Mod_PointInLeaf (p, cl.worldmodel);
-				if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
+				if (fpa_land.on && p[2] < fpa_land.highest && p[2] < FPA_LandZ (p[0], p[1]))
+				{
+					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
+					cells[i+3] = 255;
+				}
+				else if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
 				{
 					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
 					cells[i+3] = leaf->contents == CONTENTS_SKY ? FPA_SKY_ALPHA : 255;
@@ -2654,10 +3088,14 @@ void FPA_BuildLightGrid (void)
 	i = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4;
 	whole = (byte *) malloc (i);	// before the partly filled cells are marked
 	memcpy (whole, cells, i);
+	FPA_LandColumns ();
 	FPA_BuildFine (cells);			// finds the doors, which stop the snow
 	FPA_BuildSnowField (whole);
 	free (whole);
 	FPA_PaintSurfaceColors (cells);
+	for (y = 0; y < fpa_gridsize[1] && fpa_landcells; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+			FPA_PaintLand (cells, x, y);
 	FPA_BuildOpenness (cells);
 	if (fpa_gridcell == 8)
 		FPA_BuildLeaps (cells);
@@ -3167,6 +3605,7 @@ void FPA_SetFrameLightGrid (void)
 	int vx, vy, vw, vh;
 
 	FPA_SetupSky ();
+	FPA_LandFrame ();
 	FPA_SkyViewport (&vx, &vy, &vw, &vh);
 	r_framedata.fpaskyview[0] = (float) vx;
 	r_framedata.fpaskyview[1] = (float) vy;
@@ -4777,8 +5216,8 @@ static void FPA_DrawFlowers (const float *blown, float blows, float px)
 		sort[i] = 255;
 		if (d > FPA_FLOWER_REACH * FPA_FLOWER_REACH || (far_ && !(f->what >> 8 & 255)))
 			continue;
-		lo[0] = f->at[0] - 24.f; lo[1] = f->at[1] - 24.f; lo[2] = fpa_treadground - 8.f;
-		hi[0] = f->at[0] + 24.f; hi[1] = f->at[1] + 24.f; hi[2] = fpa_treadground + 64.f;
+		lo[0] = f->at[0] - 24.f; lo[1] = f->at[1] - 24.f; lo[2] = (fpa_land.on ? FPA_LandZ (f->at[0], f->at[1]) : fpa_treadground) - 8.f;
+		hi[0] = f->at[0] + 24.f; hi[1] = f->at[1] + 24.f; hi[2] = lo[2] + 72.f;
 		if (R_CullBox (lo, hi))
 			continue;
 		sort[i] = (byte) (kind + far_ * FPA_FLOWERS);
@@ -4848,8 +5287,8 @@ void FPA_DrawGrass (void)
 		d = sqrt (dx * dx + dy * dy);
 		if (d > FPA_GRASS_REACH)
 			continue;
-		lo[0] = p[0] - 20.f; lo[1] = p[1] - 20.f; lo[2] = fpa_treadground - 8.f;
-		hi[0] = p[0] + FPA_GRASS_PATCH + 20.f; hi[1] = p[1] + FPA_GRASS_PATCH + 20.f; hi[2] = fpa_treadground + 60.f;
+		lo[0] = p[0] - 20.f; lo[1] = p[1] - 20.f; lo[2] = p[2] - 8.f;
+		hi[0] = p[0] + FPA_GRASS_PATCH + 20.f; hi[1] = p[1] + FPA_GRASS_PATCH + 20.f; hi[2] = p[3] + 60.f;
 		if (R_CullBox (lo, hi))
 			continue;
 		sq[n].at[0] = p[0]; sq[n].at[1] = p[1];

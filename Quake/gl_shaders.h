@@ -327,6 +327,7 @@ NOISE_FUNCTIONS
 "	ivec4	FPABoxCount;\n"\
 "	vec4	FPABox[48];\n"\
 "	vec4	FPARain[4];\n"\
+"	vec4	FPALand;\n"\
 "};\n"\
 "\n"\
 "// how much of a storm's rain falls at o, meters from the middle of it: all inside,\n"\
@@ -1551,6 +1552,33 @@ DRAW_ELEMENTS_INDIRECT_COMMAND \
 //
 ////////////////////////////////////////////////////////////////
 
+// fpa: the land's heights (fpa_land.c FPA_LandFrame), a texel for every corner of its squares:
+// the height, how it slopes along x and y; FPALand.z: units a square, 0 where a map has none
+#define FPA_LAND_READ \
+"layout(binding=24) uniform sampler2D FPALandTex;\n"\
+"vec4 FPA_Land(vec2 xy)	// smoothly read\n"\
+"{\n"\
+"	return textureLod(FPALandTex, ((xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPALandTex, 0)), 0.);\n"\
+"}\n"\
+"float FPA_LandHigh(vec2 xy)	// as its triangles are drawn\n"\
+"{\n"\
+"	vec2 g = clamp((xy - FPALand.xy) / FPALand.z, vec2(0.), vec2(textureSize(FPALandTex, 0) - 1) - 0.001), f = fract(g);\n"\
+"	ivec2 c = ivec2(g);\n"\
+"	float a = texelFetch(FPALandTex, c, 0).r, b = texelFetch(FPALandTex, c + 1, 0).r;\n"\
+"	float s = texelFetch(FPALandTex, c + (f.x > f.y ? ivec2(1, 0) : ivec2(0, 1)), 0).r;\n"\
+"	return f.x > f.y ? a + f.x * (s - a) + f.y * (b - s) : a + f.y * (s - a) + f.x * (b - s);\n"\
+"}\n"\
+"// the ground at a point of a column whose ground is about that high: a floor over the land is not the land\n"\
+"float FPA_GroundHigh(vec2 xy, float column)\n"\
+"{\n"\
+"	if (FPALand.z == 0.)\n"\
+"		return column;\n"\
+"	float z = FPA_LandHigh(xy);\n"\
+"	return abs(z - column) < 12. ? z : column;\n"\
+"}\n"\
+
+////////////////////////////////////////////////////////////////
+
 static const char world_vertex_shader[] =
 BINDLESS_VERTEX_HEADER
 FRAMEDATA_BUFFER
@@ -1729,6 +1757,42 @@ WORLD_VERTEX_BUFFER
 "	FPASpot	FPASpots[FPA_SPOTS_MAX];\n"\
 "};\n"\
 
+// fpa: the land (fpa_land.c FPA_DrawLand), with the world's own fragment shader
+static const char fpa_land_vertex_shader[] =
+FRAMEDATA_BUFFER
+LIGHT_BUFFER
+FPA_LAND_READ
+"layout(std430, binding=2) restrict readonly buffer FPAPatchBuffer\n"
+"{\n"
+"	vec4 Patches[];	// each patch's first corner\n"
+"};\n"
+"layout(binding=0) uniform sampler2D Tex;\n"
+"layout(location=0) flat out uint out_flags;\n"
+"layout(location=1) flat out float out_alpha;\n"
+"layout(location=2) out vec3 out_pos;\n"
+"layout(location=3) out vec2 out_uv;\n"
+"layout(location=4) centroid out vec2 out_lmuv;\n"
+"layout(location=5) out float out_depth;\n"
+"layout(location=6) noperspective out vec2 out_coord;\n"
+"layout(location=7) flat out vec4 out_styles;\n"
+"layout(location=8) flat out float out_lmofs;\n"
+"\n"
+"invariant gl_Position;\n"
+"void main()\n"
+"{\n"
+"	ivec2 c = min(ivec2(Patches[gl_InstanceID].xy) + ivec2(gl_VertexID % 9, gl_VertexID / 9), textureSize(FPALandTex, 0) - 1);\n"
+"	out_pos = vec3(FPALand.xy + vec2(c) * FPALand.z, texelFetch(FPALandTex, c, 0).r);\n"
+"	gl_Position = ViewProj * vec4(out_pos, 1.);\n"
+"	out_uv = vec2(out_pos.x, -out_pos.y) / vec2(textureSize(Tex, 0));\n"
+"	out_lmuv = vec2(0.);\n"
+"	out_depth = gl_Position.w;\n"
+"	out_coord = (gl_Position.xy / gl_Position.w * 0.5 + 0.5) * vec2(LIGHT_TILES_X, LIGHT_TILES_Y);\n"
+"	out_flags = 0u;\n"
+"	out_alpha = 1.;\n"
+"	out_styles = vec4(0., -1., -1., -1.);	// no baked light\n"
+"	out_lmofs = 0.;\n"
+"}\n";
+
 // fpa: only how near the world is, drawn before its light is worked out
 static const char fpa_depth_fragment_shader[] =
 "void main()\n"
@@ -1736,6 +1800,13 @@ static const char fpa_depth_fragment_shader[] =
 "}\n";
 
 static const char world_fragment_shader[] =
+"#ifndef FPA_LAND\n"
+"#define FPA_LAND 0		// 1: the land (fpa_land.c)\n"
+"#endif\n"
+"#if FPA_LAND\n"
+"#undef BINDLESS\n"
+"#define BINDLESS 0\n"
+"#endif\n"
 "#if BINDLESS\n"
 "	#extension GL_ARB_bindless_texture : require\n"
 "#else\n"
@@ -1760,6 +1831,10 @@ NOISE_FUNCTIONS
 "layout(binding=10) uniform usampler2D FPAKeepIndex;\n"
 "layout(binding=6) uniform sampler2D FPATreadTex;	// how trodden the lying snow is, or the grass pressed, and how worn the grass, 0-1 (gl_rlight.c FPA_Tread)\n"
 "layout(binding=16) uniform sampler2D FPAGrassTex;	// how thick the grass stands (0 where there can be none), how tall, its kind, how brown (gl_rlight.c FPA_GroundFrame)\n"
+"#if FPA_LAND\n"
+FPA_LAND_READ
+"layout(binding=25) uniform sampler2D FPALandMat;	// earth, sand, stony ground: how much of each shows (fpa_land.h FPA_EARTH)\n"
+"#endif\n"
 "layout(binding=11) uniform sampler2D FPAKeepAtlas;\n"
 "layout(binding=12) uniform sampler2D FPAKeepBounce;\n"
 "layout(std140, binding=2) uniform FPATorchUBO\n"
@@ -1830,6 +1905,55 @@ FPA_SPOTS_BUFFER
 "#endif\n"
 "\n"
 FPA_REMEMBER_FUNCS
+"// fpa: bare earth, with small stones trodden into it\n"
+"vec3 FPA_Earth(vec2 g)\n"
+"{\n"
+"	vec3 earth = mix(vec3(0.15, 0.12, 0.08), vec3(0.35, 0.285, 0.195), FPA_SnowHash(floor(g) + 31.) * 0.4 + FPA_SnowNoise(g / 6. + 3.) * 0.3 + FPA_SnowNoise(g / 28. + 8.) * 0.3);\n"
+"	float stone = FPA_SnowHash(floor(g / 2.) + 77.);\n"
+"	return mix(earth, vec3(0.215, 0.20, 0.175) * (0.7 + 0.6 * FPA_SnowHash(floor(g) + 5.)), step(0.972, stone));\n"
+"}\n"
+"#if FPA_LAND\n"
+"// sand: pale, its grains apart, in soft ripples\n"
+"vec3 FPA_SandLook(vec2 g)\n"
+"{\n"
+"	float n = FPA_SnowHash(floor(g) + 11.) * 0.5 + FPA_SnowNoise(g / 5. + 2.) * 0.2 + FPA_SnowNoise(g / 34. + 6.) * 0.3;\n"
+"	float ripple = sin(g.y * 0.75 + g.x * 0.2 + FPA_SnowNoise(g / 26.) * 9.) * 0.05 * FPA_SnowNoise(g / 60. + 4.);\n"
+"	return mix(vec3(0.33, 0.27, 0.18), vec3(0.50, 0.425, 0.295), clamp(n + ripple, 0., 1.));\n"
+"}\n"
+"// stony ground: stones of every size close together, earth between them\n"
+"vec3 FPA_StonyLook(vec2 g)\n"
+"{\n"
+"	vec3 col = FPA_Earth(g) * 0.75;\n"
+"	for (int i = 0; i < 2; i++)\n"
+"	{\n"
+"		float s = i == 0 ? 3. : 7.;\n"
+"		vec2 q = g / s + float(i) * 17.3, c = floor(q);\n"
+"		float best = 9., who = 0.;\n"
+"		for (int k = 0; k < 9; k++)\n"
+"		{\n"
+"			vec2 o = c + vec2(k % 3, k / 3) - 1.;\n"
+"			float h = FPA_SnowHash(o + 3.);\n"
+"			float d = length((q - o - 0.2 - 0.6 * vec2(h, FPA_SnowHash(o + 9.))) * vec2(1., 1. + 0.5 * h)) / (0.35 + 0.3 * fract(h * 7.));\n"
+"			if (d < best)\n"
+"				best = d, who = fract(h * 31.);\n"
+"		}\n"
+"		if (best < 1. && (i == 0 || who > 0.45))\n"
+"			col = mix(vec3(0.20, 0.19, 0.17), vec3(0.40, 0.375, 0.33), who) * (1.1 - 0.5 * best * best) * (0.85 + 0.3 * FPA_SnowHash(floor(g) + 41.));\n"
+"	}\n"
+"	return col;\n"
+"}\n"
+"vec4 FPA_LandGround(vec2 xy)\n"
+"{\n"
+"	return textureLod(FPALandMat, ((xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPALandMat, 0)), 0.);\n"
+"}\n"
+"// how a spot of it faces: bare ground is rough\n"
+"vec3 FPA_LandFront(vec2 xy, vec2 slope)\n"
+"{\n"
+"	vec4 m = FPA_LandGround(xy);\n"
+"	vec2 rough = (vec2(FPA_SnowHash(floor(xy)), FPA_SnowHash(floor(xy) + 57.)) - 0.5) * 0.35 + (vec2(FPA_SnowNoise(xy / 3.), FPA_SnowNoise(xy / 3. + 23.)) - 0.5) * 0.5;\n"
+"	return normalize(vec3(-slope + rough * clamp(m.r + 0.45 * m.g + 1.2 * m.b, 0., 1.), 1.));\n"
+"}\n"
+"#endif\n"
 "void main()\n"
 "{\n"
 "#if " QS_STRINGIFY (SHOW_WORLD_NORMALS) "\n"
@@ -1863,6 +1987,14 @@ FPA_REMEMBER_FUNCS
 "\n"
 "	// fpa: the centre of the texture pixel this point falls in, so traced light and its\n"
 "	// falloff step along the texture's own pixels; and the side the surface faces\n"
+"#if FPA_LAND\n"
+"	vec3 fpa_pos = vec3(floor(in_pos.xy) + 0.5, in_pos.z);\n"
+"	vec4 fpa_l = FPA_Land(fpa_pos.xy);\n"
+"	fpa_pos.z += dot(fpa_l.yz, fpa_pos.xy - in_pos.xy);\n"
+"	vec3 fpa_front = normalize(vec3(-fpa_l.yz, 1.));\n"
+"	const float fpa_groundis = 1e6;	// all of it is the ground\n"
+"#else\n"
+"	float fpa_groundis = FPAGround.x;\n"
 "	vec3 fpa_pos = in_pos;\n"
 "	{\n"
 "		vec2 t = in_uv * vec2(textureSize(Tex, 0));\n"
@@ -1879,6 +2011,7 @@ FPA_REMEMBER_FUNCS
 "	vec3 fpa_front = normalize(cross(dFdx(in_pos), dFdy(in_pos)));\n"
 "	if (dot(EyePos - in_pos, fpa_front) < 0.)\n"
 "		fpa_front = -fpa_front;\n"
+"#endif\n"
 "\n"
 "#if FPA_SPOTS == 2\n"
 "	{\n"
@@ -1887,7 +2020,11 @@ FPA_REMEMBER_FUNCS
 "		uint level = uint(max(ceil(log2(max(wide, 1e-3))), 0.)), frame = uint(FPABoxCount.w);\n"
 "		ivec3 c = ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level)));\n"
 "		uvec3 k = uvec3(c + 16384), f = uvec3(ivec3(round(fpa_front * 32.)) + 32);\n"
+"#if FPA_LAND\n"
+"		uint way = 127u | level << 21;	// its slope is where it is\n"
+"#else\n"
 "		uint way = f.x | f.y << 7 | f.z << 14 | level << 21;\n"
+"#endif\n"
 "		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | uint(FPABoxCount.z) << 16) * 0x85EBCA77u ^ way * 0xC2B2AE3Du;\n"
 "		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"
 "		n ^= n >> 13;\n"
@@ -1937,6 +2074,15 @@ FPA_REMEMBER_FUNCS
 "		// the first pixel to reach it this frame puts it on the list\n"
 "		if (first)\n"
 "		{\n"
+"#if FPA_LAND\n"
+"			// where it is now: digging may have moved it\n"
+"			vec2 xy = (vec2(c.xy) + 0.5) * float(1u << level);\n"
+"			vec4 l = FPA_Land(xy);\n"
+"			vec3 o = FPA_LandFront(xy, l.yz);\n"
+"			o /= dot(abs(o), vec3(1.));\n"
+"			FPASpots[slot].pos = vec3(xy, l.x + 0.1);\n"
+"			FPASpots[slot].normal = packSnorm2x16(o.xy);\n"
+"#endif\n"
 "			uint i = atomicAdd(FPASpotCount, 1u);\n"
 "			FPASpotList[i] = slot;\n"
 "			if ((i & 63u) == 0u)\n"
@@ -1982,12 +2128,12 @@ FPA_REMEMBER_FUNCS
 "	// fpa: grass pressed by steps, darker till it springs back, and worn off a way often\n"
 "	// walked, first between the tufts, down to the earth (gl_rlight.c FPA_Tread)\n"
 "	vec2 fpa_trod = vec2(0.);\n"
-"	if (fpa_front.z > 0.9 && fpa_pos.z < FPAGround.x)\n"
+"	if (fpa_front.z > (FPA_LAND != 0 ? 0.6 : 0.9) && fpa_pos.z < fpa_groundis)\n"
 "	{\n"
 "		fpa_trod = textureLod(FPATreadTex, (fpa_pos.xy - FPAGrid.xy) / (FPAGrid.w * vec2(FPAGridSize.xy)), 0.).rg;\n"
 "		// grass dried out is straw, down to its roots; where it is thin or dead the earth shows\n"
 "		float fpa_bare = 0.;\n"
-"		vec4 grows = fpa_pos.z < FPAGround.x - 22. ? texelFetch(FPAGrassTex, ivec2(floor((fpa_pos.xy - FPAGrid.xy) / FPAGrid.w)), 0) : vec4(0.);\n"
+"		vec4 grows = fpa_pos.z < fpa_groundis - 22. ? texelFetch(FPAGrassTex, ivec2(floor((fpa_pos.xy - FPAGrid.xy) / FPAGrid.w)), 0) : vec4(0.);\n"
 "		if (grows.r > 0.)\n"
 "		{\n"
 "			vec4 lies = textureLod(FPAGrassTex, (fpa_pos.xy - FPAGrid.xy) / (FPAGrid.w * vec2(FPAGridSize.xy)), 0.);\n"
@@ -2002,26 +2148,40 @@ FPA_REMEMBER_FUNCS
 "			float by = texelFetch(FPAGrassTex, clamp(ivec2(floor((fpa_pos.xy + off * 14. - FPAGrid.xy) / FPAGrid.w)), ivec2(0), FPAGridSize.xy - 1), 0).r;\n"
 "			fpa_bare = 1. - smoothstep(0.04, 0.6, max(lies.r, by > 0. ? by : grows.r));\n"
 "		}\n"
-"		if (max(fpa_trod.g, fpa_bare) > 0. && fpa_pos.z < FPAGround.x - 22.)	// the ground itself, not boards laid on it\n"
+"		if (max(fpa_trod.g, fpa_bare) > 0. && fpa_pos.z < fpa_groundis - 22.)	// the ground itself, not boards laid on it\n"
 "		{\n"
 "			vec2 g = fpa_pos.xy;\n"
 "			float n = FPA_SnowNoise(g / 5.) * 0.45 + FPA_SnowHash(floor(g)) * 0.35 + FPA_SnowNoise(g / 17.) * 0.2;\n"
-"			vec3 earth = mix(vec3(0.15, 0.12, 0.08), vec3(0.35, 0.285, 0.195), FPA_SnowHash(floor(g) + 31.) * 0.4 + FPA_SnowNoise(g / 6. + 3.) * 0.3 + FPA_SnowNoise(g / 28. + 8.) * 0.3);\n"
-"			float stone = FPA_SnowHash(floor(g / 2.) + 77.);	// small stones trodden into it\n"
-"			earth = mix(earth, vec3(0.215, 0.20, 0.175) * (0.7 + 0.6 * FPA_SnowHash(floor(g) + 5.)), step(0.972, stone));\n"
+"			vec3 earth = FPA_Earth(g);\n"
 "			float wear = smoothstep(n * 0.8, n * 0.8 + 0.12, fpa_trod.g);\n"
 "			// where nothing grows, in soft patches that run together\n"
 "			n = FPA_SnowNoise(g / 9.) * 0.5 + FPA_SnowNoise(g / 23.) * 0.35 + FPA_SnowHash(floor(g)) * 0.15;\n"
 "			result.rgb = mix(result.rgb, earth, max(wear, 0.95 * smoothstep(n * 0.7, n * 0.7 + 0.3, fpa_bare)));\n"
 "		}\n"
-"		else if (fpa_trod.g > 0. && fpa_pos.z < FPAGround.x - 17.)	// a wet foot's print on boards, or a snowy one's (gl_rlight.c FPA_BoardPrint)\n"
+"		else if (fpa_trod.g > 0. && fpa_pos.z < fpa_groundis - 17.)	// a wet foot's print on boards, or a snowy one's (gl_rlight.c FPA_BoardPrint)\n"
 "		{\n"
 "			float k = min(fpa_trod.g * 1.3, 1.) * (0.55 + 0.45 * FPA_SnowHash(floor(fpa_pos.xy) + 13.));\n"
 "			result.rgb = FPAClouds.w < 1. ? mix(result.rgb, result.rgb * vec3(0.36, 0.31, 0.26), k) : mix(result.rgb, vec3(0.60, 0.62, 0.67), k * 0.8);\n"
 "		}\n"
-"		if (FPAClouds.w < 1. && fpa_pos.z < FPAGround.x - 22.)\n"
+"		if (FPAClouds.w < 1. && fpa_pos.z < fpa_groundis - 22.)\n"
 "			result.rgb = mix(result.rgb, (result.rgb * 0.35 + textureLod(Tex, uv, 4.).rgb * 0.65) * 0.5, min(fpa_trod.r * 1.2, 1.) * (1. - smoothstep(0.3, 0.7, fpa_trod.g)));	// laid flat: its blades no longer stand apart\n"
 "	}\n"
+"#if FPA_LAND\n"
+"	{\n"
+"		// what shows where there is no turf, the edges ragged; on a steep side the grain runs down it\n"
+"		vec2 g = fpa_front.z > 0.6 ? fpa_pos.xy : vec2(abs(fpa_front.x) > abs(fpa_front.y) ? fpa_pos.y : fpa_pos.x, fpa_pos.z);\n"
+"		vec4 m = FPA_LandGround(fpa_pos.xy);\n"
+"		m.r = max(m.r, (1. - m.g - m.b) * (1. - smoothstep(0.55, 0.72, fpa_front.z)));	// too steep for turf to hold\n"
+"		float n = FPA_SnowNoise(g / 4.) * 0.4 + FPA_SnowNoise(g / 13. + 3.) * 0.35 + FPA_SnowHash(floor(g) + 91.) * 0.25;\n"
+"		vec3 k = smoothstep(vec3(n * 0.75), vec3(n * 0.75 + 0.25), m.rgb);\n"
+"		if (k.r > 0.)\n"
+"			result.rgb = mix(result.rgb, FPA_Earth(g), k.r);\n"
+"		if (k.g > 0.)\n"
+"			result.rgb = mix(result.rgb, FPA_SandLook(g), k.g);\n"
+"		if (k.b > 0.)\n"
+"			result.rgb = mix(result.rgb, FPA_StonyLook(g), k.b);\n"
+"	}\n"
+"#endif\n"
 "	// fpa: lying snow (the server's depth in cm, FPAClouds.w) on what faces up\n"
 "	// and is open to the sky straight above: patches in a dusting, the ground\n"
 "	// hidden from about 15 cm; less on a slope, none on a wall\n"
@@ -4595,11 +4755,11 @@ FRAMEDATA_BUFFER
 FPA_GRID_FUNCS
 "layout(local_size_x=8, local_size_y=8, local_size_z=1) in;\n"
 "layout(rg8ui, binding=2) uniform restrict writeonly uimage3D Seen;\n"
-"layout(location=0) uniform int Layer;\n"
+"layout(location=0) uniform ivec3 From;	// the first cell, and the layer\n"
 "\n"
 "void main()\n"
 "{\n"
-"	ivec3 cell = ivec3(gl_GlobalInvocationID.xy, Layer);\n"
+"	ivec3 cell = From + ivec3(gl_GlobalInvocationID.xy, 0);\n"
 "	if (any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"
 "		return;\n"
 "	// from its middle, or the open unit nearest that\n"
@@ -5013,6 +5173,7 @@ FPA_KEEP_FACES
 
 static const char fpa_snow_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_LAND_READ
 LIGHT_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
@@ -5144,7 +5305,7 @@ FPA_OFF_WALL
 "	vec4 col = vec4(0.);\n"
 "	if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, FPAGridSize.xy)))\n"
 "		col = texelFetch(FPASnowTex, c, 0);\n"
-"	float h = -4., gz = col.a > 0.5 ? col.b : EyePos.z - 46.;\n"
+"	float h = -4., gz = col.a > 0.5 ? FPA_GroundHigh(xy, col.b) : EyePos.z - 46.;\n"
 "	vec3 nrm = vec3(0., 0., 1.);\n"
 "	// nothing is worked out for what is out of view or under a finer ring\n"
 "	vec4 see = ViewProj * vec4(xy, gz, 1.);\n"
@@ -5372,6 +5533,7 @@ FPA_OFF_WALL
 
 static const char fpa_grass_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_LAND_READ
 "layout(std430, binding=2) restrict readonly buffer FPAPatchBuffer\n"
 "{\n"
 "	vec2 Patches[];\n"
@@ -5405,7 +5567,7 @@ FPA_BLADE_FUNCS
 "	vec2 xy = org + fract(r0.xy + float(b + 1) * vec2(0.7548776662, 0.5698402910)) * Params.y;\n"
 "\n"
 "	// farther off fewer blades stand, and wider: each dwindles away before its turn to go\n"
-"	float dist = distance(vec3(xy, FPAGround.x - 24.), EyePos);\n"
+"	float dist = distance(vec3(xy, FPA_GroundHigh(xy, FPAGround.x - 24.)), EyePos);\n"
 "	float full = min(1., pow(Params.z / dist, 1.5));\n"
 "	float stand = clamp((full * 1.3 - (float(b) + 0.5) / Params.x) / (0.3 * full), 0., 1.);\n"
 "	stand *= 1. - smoothstep(0.75, 1., dist / Params.w);\n"
@@ -5473,7 +5635,7 @@ FPA_BLADE_FUNCS
 "	const float W[14] = float[14](0.8, 0.8, 1., 1., 0.62, 0.62, 0.,  0.45, 0.45, 0.4, 0.4, 1.25, 1.25, 0.1);\n"
 "	float t = T[kind * 7 + v], w = W[kind * 7 + v];\n"
 "	float up = mix(phi * t, 1.5, press);\n"
-"	vec3 p = vec3(xy, col.b);\n"
+"	vec3 p = vec3(xy, FPA_GroundHigh(xy, col.b));\n"
 "	p.xy += way * h * t * sin(up);\n"
 "	p.z += h * t * cos(up) + 0.5 * press;\n"
 "\n"
@@ -5543,6 +5705,7 @@ FRAMEDATA_BUFFER
 // stalks, leaves, and heads that lie, stand or hang; it stands among the blades and sways as they do
 static const char fpa_flower_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_LAND_READ
 "#define PIECES 14\n"
 "struct Square { vec2 at; uint what; float tall; };	// a plant's square, its middle; kind (6 bits) and which plant in it, open, grown, root, a byte each; the grass's height there, meters\n"
 "layout(std430, binding=2) restrict readonly buffer FPASquareBuffer { Square Squares[]; };\n"
@@ -5599,7 +5762,7 @@ FPA_BLADE_FUNCS
 "	vec2 trod = textureLod(FPATreadTex, uv, 0.).rg;\n"
 "	if (trod.g > 0.1 + 0.4 * r.w)\n"
 "		return;\n"
-"	Foot = vec3(xy, col.b);\n"
+"	Foot = vec3(xy, FPA_GroundHigh(xy, col.b));\n"
 "	float dist = distance(Foot, EyePos);\n"
 "	High = k0.x * 28. * (0.75 + 0.45 * q.x) * (0.6 + 0.4 * root);\n"
 "	High = max(High, min(s.tall * 28. * (0.85 + 0.3 * q.y), k0.x * 28. * k0.w)) * grown;	// it reaches for the light through tall grass\n"
@@ -5689,6 +5852,7 @@ FRAMEDATA_BUFFER
 
 static const char fpa_weather_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_LAND_READ
 LIGHT_BUFFER
 FPA_GRID_FUNCS
 "\n"
@@ -5742,7 +5906,7 @@ FPA_GRID_FUNCS
 "		return -1e6;\n"
 "	vec4 g = texelFetch(FPAGroundTex, c, 0);\n"
 "	roof = g.w > 1.5;\n"
-"	return g.w < 0.5 ? -1e6 : roof ? Params3.z + texelFetch(FPATopTex, c, 0).r : g.z;\n"
+"	return g.w < 0.5 ? -1e6 : roof ? Params3.z + texelFetch(FPATopTex, c, 0).r : FPA_GroundHigh(xy, g.z);\n"
 "}\n"
 "\n"
 "vec3 FPA_HailCrown(vec2 xy)\n"

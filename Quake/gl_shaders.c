@@ -352,6 +352,10 @@ void GL_CreateShaders (void)
 	for (dither = 0; dither < 3; dither++)
 		glprogs.fpa_spotworld[dither] = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world light by the spot|OIT 0; DITHER %d; MODE 0; FPA_THIN 1; FPA_SPOTS 1", dither); // fpa
 	glprogs.fpa_spotfind = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world find spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2"); // fpa
+	glprogs.fpa_landdepth = GL_CreateProgram (fpa_land_vertex_shader, fpa_depth_fragment_shader, "fpa land depth"); // fpa
+	glprogs.fpa_landfind = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land finds spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2; FPA_LAND 1"); // fpa
+	for (mode = 0; mode < 2; mode++)
+		glprogs.fpa_land[mode] = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS %d; FPA_LAND 1", mode); // fpa
 	glprogs.fpa_spots = GL_CreateComputeProgram (fpa_spots_compute_shader, "fpa light by the spot"); // fpa
 
 	for (dither = 0; dither < 2; dither++)

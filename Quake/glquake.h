@@ -175,6 +175,7 @@ extern	const char	*gl_version;
 	x(GLint,		GetUniformLocation, (GLuint program, const GLchar *name))\
 	x(void,			GetActiveUniform, (GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name))\
 	x(void,			Uniform1i, (GLint location, GLint v0))\
+	x(void,			Uniform3i, (GLint location, GLint v0, GLint v1, GLint v2))\
 	x(void,			Uniform1f, (GLint location, GLfloat v0))\
 	x(void,			Uniform2f, (GLint location, GLfloat v0, GLfloat v1))\
 	x(void,			Uniform3f, (GLint location, GLfloat v0, GLfloat v1, GLfloat v2))\
@@ -476,6 +477,7 @@ typedef struct gpuframedata_s {
 	int		fpaboxcount[4];			// fpa: how many doors and shutters stand in the light (gl_rlight.c FPA_SetBoxes), at most FPA_MAX_BOXES
 	float	fpabox[48][4];			// fpa: each its middle, cosine; half its size, sine; its color
 	float	fparain[4][4];			// fpa: the storms' rain near by, two of them (gl_rlight.c FPA_SetRain): its middle on the ground from the eye (x, y, meters), how far it reaches (m), how thick it is (0 none); its seed
+	float	fpaland[4];				// fpa: the land's first corner (x, y), units a square (0: the map has none)
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
@@ -630,6 +632,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_thinworld[2][3][3];	// world, for maps with thin walls
 	GLuint		fpa_spotworld[3];		// the same, its light worked out by the spot
 	GLuint		fpa_spotfind;
+	GLuint		fpa_landdepth, fpa_landfind, fpa_land[2];	// the land (fpa_land.c), its light by the pixel or by the spot
 	GLuint		fpa_spots;
 	GLuint		fpa_air;
 	GLuint		fpa_haze, fpa_hazeblur[2], fpa_hazedraw;

@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_phys.c
 
 #include "quakedef.h"
+#include "fpa_land.h"
 
 /*
 
@@ -978,7 +979,11 @@ void SV_Physics_Client (edict_t	*ent, int num)
 		if (!SV_CheckWater (ent) && ! ((int)ent->v.flags & FL_WATERJUMP) )
 			SV_AddGravity (ent);
 		SV_CheckStuck (ent);
-		SV_WalkMove (ent);
+		{
+			qboolean onground = (int)ent->v.flags & FL_ONGROUND; // fpa
+			SV_WalkMove (ent);
+			FPA_LandWalk (ent, onground);
+		}
 		break;
 
 	case MOVETYPE_TOSS:

@@ -1,0 +1,49 @@
+/*
+fpa_land.h: First-Person Angband: the land above ground (DESIGN.md "Digging the land above
+ground"). A height at every corner of the ground's squares, 8 units (29 cm) apart, which the
+player walks on, the light grid is filled from, the snow and grass lie on, and digging lowers.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+*/
+
+#ifndef FPA_LAND_H
+#define FPA_LAND_H
+
+#define FPA_LAND_CELL	8
+#define FPA_NO_LAND		-1e6f
+
+enum { FPA_EARTH, FPA_SAND, FPA_STONY, FPA_MATS };	// how much of each shows at a corner, 0-255; the rest is turf
+
+typedef struct
+{
+	qboolean	on;
+	char		name[MAX_QPATH];	// the map it belongs to
+	int			w, h;				// squares along x and y
+	float		org[2];				// the first corner
+	float		(*v)[4];			// each corner's height, its slopes along x and y, its height as the map was made
+	byte		(*mat)[4];
+	float		highest;			// no land above this
+	int			dirty[4];			// corners changed since the card had them: first x, y, last x, y
+} fpaland_t;
+
+extern fpaland_t	fpa_land;
+
+void		FPA_LandLoad (const char *mapname, qboolean fresh);	// "maps/x.bsp"; fresh: as it was made, whatever was dug
+#define FPA_FEET	8.f
+float		FPA_LandUnder (float x, float y, float r);	// the highest within r of it: what a body stands on (r FPA_FEET)
+float		FPA_LandZ (float x, float y);	// how high the land is there, FPA_NO_LAND where there is none
+void		FPA_LandSlope (float x, float y, float *out);	// its two slopes there
+int			FPA_LandMat (float x, float y);	// what shows there most: -1 turf, else FPA_EARTH...
+void		FPA_LandChanged (int x0, int y0, int x1, int y1);	// corners whose height or ground was changed
+void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace);	// world.c: the land in the way of a move
+void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a walking body has moved
+void		FPA_LandFrame (void);			// gl_rlight.c: what changed goes to the card and into the light
+void		FPA_DrawLand (int pass);		// r_world.c, as the brush models: 0 depth, 1 spots found, 2 drawn
+
+// gl_rlight.c
+void		FPA_LandRelight (int x0, int y0, int x1, int y1);	// the light grid's columns round squares that changed
+
+#endif

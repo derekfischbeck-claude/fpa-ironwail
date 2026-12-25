@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // world.c -- world query functions
 
 #include "quakedef.h"
+#include "fpa_land.h"
 
 /*
 
@@ -804,6 +805,8 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 // fix trace up by the offset
 	if (trace.fraction != 1)
 		VectorAdd (trace.endpos, offset, trace.endpos);
+	if (ent == qcvm->edicts)
+		FPA_LandClip (start, mins, maxs, end, &trace); // fpa
 
 // did we clip the move?
 	if (trace.fraction < 1 || trace.startsolid  )
