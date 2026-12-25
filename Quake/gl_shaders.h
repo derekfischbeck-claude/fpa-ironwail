@@ -3676,7 +3676,9 @@ FPA_STORM_COMMON
 "		st *= 1.5;\n"
 "	}\n"
 "	float sky = Inside(p + vec3(0., 0., 180.)) * 250. + Inside(p + vec3(0., 0., 600.)) * 600.;\n"
-"	imageStore(Out, c, vec4(exp(-od * 0.019) * 0.7 + exp(-od * 0.004) * 0.3, exp(-sky * 0.0009), 0., 0.));\n"
+"	vec2 light = vec2(exp(-od * 0.019) * 0.7 + exp(-od * 0.004) * 0.3, exp(-sky * 0.0009));\n"
+"	// its fourth root: the dark end in fine steps, or they showed as hard edges\n"
+"	imageStore(Out, c, vec4(sqrt(sqrt(light)), 0., 0.));\n"
 "}\n"
 "#else\n"
 "float Slot;\n"
@@ -3794,6 +3796,24 @@ FPA_STORM_COMMON
 "{\n"
 "	vec2 v = textureLod(s, FPA_FieldPlace(p, FPA_PatA), 0.).rg;\n"
 "	return FPA_PatT > 0. ? mix(v, textureLod(s, FPA_FieldPlace(p, FPA_PatB), 0.).rg, FPA_PatT) : v;\n"
+"}\n"
+"// the light in it, along smooth curves from cell to cell (a cubic B-spline, by four\n"
+"// looks): straight ramps drew the cells' squares on a dark cloud's underside\n"
+"vec2 FPA_LightCells(vec3 u)\n"
+"{\n"
+"	vec2 x = u.xy * FPA_FIELDVOX.xy - 0.5, f = fract(x), i = x - f + 0.5, e = 1. - f;\n"
+"	vec2 g0 = (e * e * e + 4. - 6. * f * f + 3. * f * f * f) / 6., g1 = 1. - g0;\n"
+"	vec2 a = (i - 1. + (4. - 6. * f * f + 3. * f * f * f) / 6. / g0) / FPA_FIELDVOX.xy, b = (i + 1. + f * f * f / 6. / g1) / FPA_FIELDVOX.xy;\n"
+"	return g0.y * (g0.x * textureLod(FPAFieldLight, vec3(a, u.z), 0.).rg + g1.x * textureLod(FPAFieldLight, vec3(b.x, a.y, u.z), 0.).rg)\n"
+"		+ g1.y * (g0.x * textureLod(FPAFieldLight, vec3(a.x, b.y, u.z), 0.).rg + g1.x * textureLod(FPAFieldLight, vec3(b, u.z), 0.).rg);\n"
+"}\n"
+"vec2 FPA_LightIn(vec3 p)\n"
+"{\n"
+"	vec2 v = FPA_LightCells(FPA_FieldPlace(p, FPA_PatA));\n"
+"	if (FPA_PatT > 0.)\n"
+"		v = mix(v, FPA_LightCells(FPA_FieldPlace(p, FPA_PatB)), FPA_PatT);\n"
+"	v *= v;	// kept as its fourth root\n"
+"	return v * v;\n"
 "}\n"
 "// How far in from its surface, meters, each kind is worn away where there is less of\n"
 "// it than the block was made with (the numbers fit how much ground cumulus of either\n"
@@ -4024,7 +4044,7 @@ FPA_STORM_COMMON
 "		{\n"
 "			float base = low ? FPA_FIELDBASE : FPA_STORMBASE, h = clamp((p.z - base) / (12500. - base), 0., 1.);\n"
 "			vec3 to = p + FPASun.xyz * (low ? 200. : 420.);\n"
-"			vec2 li = low ? FPA_Field(FPAFieldLight, to) : textureLod(FPAStormLight, FPA_StormPlace(at, to), 0.).rg;\n"
+"			vec2 li = low ? FPA_LightIn(to) : textureLod(FPAStormLight, FPA_StormPlace(at, to), 0.).rg;\n"
 "			if (low)	// less shade where the block's other clouds are worn away\n"
 "				li = pow(li, vec2(1. / (1. + min(FPA_Worn.x, FPA_Worn.y) / 250.)));\n"
 "			// the bulges shade one another: the way out toward the sun\n"
@@ -4032,7 +4052,7 @@ FPA_STORM_COMMON
 "			float near = low ? clamp((FPA_FieldSurface(n1) + FPA_FieldBulge(n1, px)) / 150., 0., 1.)\n"
 "				: clamp((FPA_StormSurface(at, n1) + FPA_StormBulge(at, n1, px)) / 260., 0., 1.);\n"
 "			float tol = li.x * (0.3 + 0.7 * exp(-near * 2.));\n"
-"			float sky = low ? FPA_Field(FPAFieldLight, p).g : textureLod(FPAStormLight, FPA_StormPlace(at, p), 0.).g;\n"
+"			float sky = low ? FPA_LightIn(p).g : textureLod(FPAStormLight, FPA_StormPlace(at, p), 0.).g;\n"
 "			float gray = low ? lowgray : textureLod(FPAStormShape, FPA_StormPlace(at, p), 0.).g;\n"
 "			vec4 sun = mix(slow, shigh, h);\n"
 "			// a cumulus' own height, dark at its base and bright at its top\n"
@@ -5180,6 +5200,14 @@ FPA_OFF_WALL
 "	imageStore(FPAGrassLight, c, vec4(light, sun));\n"
 "}\n";
 
+#define FPA_WIND_AT \
+"layout(binding=22) uniform sampler2D FPACalmTex;	// how much of the wind is blocked (gl_rlight.c FPA_WindShelter)\n" \
+"float FPA_WindAt(vec2 xy)	// the share of it that blows there\n" \
+"{\n" \
+"	float cell = FPAGrid.w * max(1., round(32. / FPAGrid.w));\n" \
+"	return 1. - textureLod(FPACalmTex, (xy - FPAGrid.xy) / (cell * vec2(textureSize(FPACalmTex, 0))), 0.).r;\n" \
+"}\n"
+
 #define FPA_BLADE_FUNCS \
 "uint FPA_Mix(uint h)\n" \
 "{\n" \
@@ -5219,6 +5247,7 @@ FRAMEDATA_BUFFER
 "layout(location=1) out vec3 out_color;\n"
 "layout(location=2) out vec2 out_grain;	// units up the blade, its number\n"
 "\n"
+FPA_WIND_AT
 FPA_BLADE_FUNCS
 "\n"
 "// Seven points a blade: two at its foot, two up it, two higher, its tip. Everything about it\n"
@@ -5292,9 +5321,9 @@ FPA_BLADE_FUNCS
 "	vec2 lean = (vec2(cos(a), sin(a)) * 0.22 + out_ * 0.03) * (1.6 - 0.6 * tall);\n"
 "	vec2 blow = length(FPAWeather.yz) > 0.01 ? normalize(FPAWeather.yz) : vec2(1., 0.);\n"
 "	float gust = FPA_Smooth((xy - Wind.xy) / 110.) * 0.65 + FPA_Smooth((xy - Wind.xy * 1.25) / 37.) * 0.35;\n"
-"	float reach = min(h / 13., 1.3);\n"
-"	lean += blow * Wind.z * (0.15 + 1.25 * gust * gust) * reach;\n"
-"	lean += (vec2(-blow.y, blow.x) * 0.5 + blow) * sin(Time * (3. + 4. * r.w) + r.z * 40.) * (0.02 + 0.12 * Wind.z * gust) * reach;\n"
+"	float reach = min(h / 13., 1.3), hard = Wind.z * FPA_WindAt(xy);\n"
+"	lean += blow * hard * (0.15 + 1.25 * gust * gust) * reach;\n"
+"	lean += (vec2(-blow.y, blow.x) * 0.5 + blow) * sin(Time * (3. + 4. * r.w) + r.z * 40.) * (0.02 + 0.12 * hard * gust) * reach;\n"
 "	float phi = length(lean);\n"
 "	vec2 way = lean / max(phi, 1e-3);\n"
 "	phi = min(phi, 1.25);\n"
@@ -5387,6 +5416,7 @@ FRAMEDATA_BUFFER
 "layout(location=1) out vec3 out_light;\n"
 "layout(location=2) out vec4 out_uv;	// in the sheet, or -1 and the color\n"
 "\n"
+FPA_WIND_AT
 FPA_BLADE_FUNCS
 "\n"
 "vec3 Foot;\n"
@@ -5437,10 +5467,10 @@ FPA_BLADE_FUNCS
 "	float turn = q.z * 6.2831853;\n"
 "	vec2 blow = length(FPAWeather.yz) > 0.01 ? normalize(FPAWeather.yz) : vec2(1., 0.);\n"
 "	float gust = FPA_Smooth((xy - Wind.xy) / 110.) * 0.65 + FPA_Smooth((xy - Wind.xy * 1.25) / 37.) * 0.35;\n"
-"	float reach = min(High / 13., 1.3) * k0.z;\n"
+"	float reach = min(High / 13., 1.3) * k0.z, hard = Wind.z * FPA_WindAt(xy);\n"
 "	vec2 lean = vec2(cos(turn * 3.), sin(turn * 3.)) * 0.14;\n"
-"	lean += blow * Wind.z * (0.12 + 0.9 * gust * gust) * reach;\n"
-"	lean += (vec2(-blow.y, blow.x) * 0.5 + blow) * sin(Time * (2.2 + 2. * r.w) + r.z * 40.) * (0.015 + 0.10 * Wind.z * gust) * reach;\n"
+"	lean += blow * hard * (0.12 + 0.9 * gust * gust) * reach;\n"
+"	lean += (vec2(-blow.y, blow.x) * 0.5 + blow) * sin(Time * (2.2 + 2. * r.w) + r.z * 40.) * (0.015 + 0.10 * hard * gust) * reach;\n"
 "	Phi = length(lean);\n"
 "	Way = lean / max(Phi, 1e-3);\n"
 "	Phi = min(Phi + 1.3 * trod.r, 1.4);\n"

@@ -1372,6 +1372,8 @@ blow in, round walls and shut doors, not through them.
 static GLuint	fpa_snowtexture;
 static GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
 static float	*fpa_roofs;			// the same
+static GLuint	fpa_calmtexture;	// how much of the wind is blocked (FPA_WindShelter)
+static qboolean	fpa_calmdirty;		// what stands there has changed
 #define FPA_SNOW_REACH	160.f	// units: the farthest a drift looks for what it lies behind
 #define FPA_OPEN_REACH	64.f	// units: the farthest snow reaches in under a roof
 
@@ -2466,6 +2468,132 @@ static void FPA_BuildSnowField (const byte *cells)
 		;
 	FPA_TreadLevel (x < nx * ny, fpa_gridorigin[2] + zref * cell);
 	free (kind);
+	fpa_calmdirty = true;
+}
+
+// trees and other props come after the map, and may change
+static void FPA_CrownsNow (void)
+{
+	if (!FPA_Crowns (fpa_roofs, fpa_gridsize[0], fpa_gridsize[1], fpa_gridorigin, FPA_GRID_CELL, false))
+		return;
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_rooftexture);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_gridsize[0], fpa_gridsize[1], GL_RGB, GL_FLOAT, fpa_roofs);
+	fpa_calmdirty = true;
+}
+
+/*
+=============
+FPA_WindShelter
+
+What is big enough blocks the wind (user, 2026-12-24): for each square of about a meter, how
+much of it. Nearly all right behind a wall, less and less out to 12 times its height; some just
+before it, where the wind piles up. Looked for up the wind in a fan, so behind what is narrow
+the wind soon closes in again; leaves and branches let part of it through. Worked out again,
+a few rows a frame, when the wind has turned.
+=============
+*/
+#define FPA_CALM_RAYS	9
+#define FPA_CALM_FAR	12.f	// times its height: how far behind it the wind is whole again
+
+static void FPA_WindShelter (void)
+{
+	static float	*tall, *solid, from, now;	// each square: how high what stands there is, how much of the wind it stops
+	static byte		*calm;
+	static int		w, h, row;
+	static float	highest;
+	int				n = q_max (1, (int) (32.f / FPA_GRID_CELL + 0.5f)), nx = fpa_gridsize[0], ny = fpa_gridsize[1], i, k, x, y, rows, side;
+	float			cell = n * FPA_GRID_CELL, dir = atan2 (r_framedata.fpaweather[2], r_framedata.fpaweather[1]);
+
+	FPA_CrownsNow ();
+	GL_BindNative (GL_TEXTURE22, GL_TEXTURE_2D, fpa_calmtexture);
+	if (fpa_calmdirty)
+	{
+		fpa_calmdirty = false;
+		if (!calm || w != (nx + n - 1) / n || h != (ny + n - 1) / n)
+		{
+			w = (nx + n - 1) / n;
+			h = (ny + n - 1) / n;
+			free (tall);
+			free (solid);
+			free (calm);
+			tall = (float *) malloc (w * h * sizeof (*tall));
+			solid = (float *) malloc (w * h * sizeof (*solid));
+			calm = (byte *) calloc (w, h);
+			if (!fpa_calmtexture)
+				glGenTextures (1, &fpa_calmtexture);
+			GL_BindNative (GL_TEXTURE22, GL_TEXTURE_2D, fpa_calmtexture);
+			GL_ObjectLabelFunc (GL_TEXTURE, fpa_calmtexture, -1, "fpa wind shelter");
+			glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+			glTexImage2D (GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, calm);
+			glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+		memset (tall, 0, w * h * sizeof (*tall));
+		memset (solid, 0, w * h * sizeof (*solid));
+		highest = 0.f;
+		for (y = 0; y < ny; y++)
+			for (x = 0; x < nx; x++)
+			{
+				float	up = fpa_groundtop[y * nx + x], stops = 1.f, *crown = fpa_roofs + (y * nx + x) * 3;
+				i = y / n * w + x / n;
+				if (crown[1] > 0.f && crown[2] * 1.3f > up)		// their mean height is kept
+				{
+					up = crown[2] * 1.3f;
+					stops = 0.8f * (1.f - exp (-0.6f * crown[1]));
+				}
+				if (up < 20.f || up * stops <= tall[i] * solid[i])
+					continue;
+				tall[i] = up;
+				solid[i] = stops;
+				highest = q_max (highest, up);
+			}
+		row = 0;
+		from = 1e6f;
+	}
+	if (!row)
+	{
+		if (from < 1e5f && fabs (sin ((dir - from) * 0.5f)) < 0.026f)	// 3 degrees
+			return;
+		now = dir;
+	}
+	rows = q_min (h, row + q_max (1, 800 / w));
+	for (; row < rows; row++)
+		for (x = 0; x < w; x++)
+		{
+			float	sum[2] = {0.f, 0.f};
+			for (side = 0; side < 2; side++)	// up the wind, then down it
+				for (k = 0; k < FPA_CALM_RAYS; k++)
+				{
+					float	a = now + (k - FPA_CALM_RAYS / 2) * 0.105f, c = side ? cos (a) : -cos (a), s = side ? sin (a) : -sin (a);
+					float	d, most = 0.f, far_ = highest * (side ? 1.5f : FPA_CALM_FAR);
+					for (d = cell * 0.5f; d < far_; d += q_max (cell, d * 0.1f))
+					{
+						int		qx = (int) floor (x + 0.5f + c * d / cell), qy = (int) floor (row + 0.5f + s * d / cell);
+						float	f;
+						if (qx < 0 || qy < 0 || qx >= w || qy >= h)
+							break;
+						i = qy * w + qx;
+						if (!tall[i])
+							continue;
+						f = 1.f - (d - cell * 0.5f) / (tall[i] * (side ? 1.5f : FPA_CALM_FAR));
+						if (f > 0.f)
+							most = q_max (most, solid[i] * (side ? 0.6f * f : 0.94f * f * sqrt (f)));
+					}
+					sum[side] += most / FPA_CALM_RAYS;
+				}
+			calm[row * w + x] = (byte) (255.f * q_max (sum[0], sum[1]) + 0.5f);
+		}
+	if (row < h)
+		return;
+	row = 0;
+	from = now;
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE, calm);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 }
 
 void FPA_BuildLightGrid (void)
@@ -4167,9 +4295,8 @@ void FPA_DrawWeather (void)
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
+	FPA_CrownsNow ();
 	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_rooftexture);
-	if (FPA_Crowns (fpa_roofs, fpa_gridsize[0], fpa_gridsize[1], fpa_gridorigin, FPA_GRID_CELL, false))
-		glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_gridsize[0], fpa_gridsize[1], GL_RGB, GL_FLOAT, fpa_roofs);
 	GL_SetState (GLS_BLEND_ALPHA | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	GL_Uniform4fFunc (0, 2.f / w, 2.f / h, (float) drops, (float) flakes);
 	GL_Uniform4fFunc (1, light, light, light, fabs (r_matproj[2*4 + 1]) * h * 0.5f);	// 1 / tan (fovy/2) (r_part.c)
@@ -4464,6 +4591,7 @@ void FPA_DrawGrass (void)
 	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_snowtexture);
 	FPA_LightGrass ();
 	GL_BindNative (GL_TEXTURE9, GL_TEXTURE_2D, fpa_grasslight);
+	FPA_WindShelter ();
 
 	// gusts travel with the wind; their place runs on, so a turning wind makes no jump
 	speed = sqrt (r_framedata.fpaweather[1] * r_framedata.fpaweather[1] + r_framedata.fpaweather[2] * r_framedata.fpaweather[2]);
