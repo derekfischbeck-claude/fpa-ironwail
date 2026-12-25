@@ -43,6 +43,12 @@ void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a w
 void		FPA_LandFrame (void);			// gl_rlight.c: what changed goes to the card and into the light
 void		FPA_DrawLand (int pass);		// r_world.c, as the brush models: 0 depth, 1 spots found, 2 drawn
 
+// digging: +fpa_dig held; one stroke of the shovel after another
+void		FPA_DigInit (void);
+void		FPA_DigFrame (edict_t *ent);	// fpa_link.c, every server frame
+float		FPA_DigFraction (void);			// how far through a stroke the shovel in view is, 0-1; -1 at rest
+float		FPA_DigReach (void);			// how much farther than its model the shovel in view reaches
+
 // gl_rlight.c
 void		FPA_LandRelight (int x0, int y0, int x1, int y1);	// the light grid's columns round squares that changed
 

@@ -40,6 +40,7 @@ of the License, or (at your option) any later version.
 #include "arch_def.h"
 #include "net_sys.h"
 #include "fpa.h"
+#include "fpa_land.h"
 #include <sys/stat.h>
 
 #define FPA_PORT		47390
@@ -2452,7 +2453,7 @@ static qboolean FPA_Ready (void)
 float FPA_MoveScale (void)
 {
 	if (!FPA_Ready ())
-		return 1.f;
+		return FPA_DigFraction () >= 0.f ? 0.3f : 1.f;	// a digger only shifts his feet
 	return fpa_held ? 0.f : fpa_speed / 100.f;
 }
 
@@ -2713,7 +2714,11 @@ static void FPA_SyncFlames (void)
 void FPA_ServerFrame (void)
 {
 	if (sv.active && sv.state == ss_active && strcmp (sv.name, FPA_LEVEL_MAP))
+	{
 		FPA_SyncFlames ();
+		if (svs.maxclients > 0 && svs.clients[0].active && svs.clients[0].spawned)
+			FPA_DigFrame (svs.clients[0].edict);
+	}
 	edict_t		*ent;
 	const char	*reply;
 	char		req[128];
@@ -3099,6 +3104,7 @@ static void FPA_TestSwing_f (void)
 
 void FPA_Init (void)
 {
+	FPA_DigInit ();
 	Cmd_AddCommand ("fpa_connect", FPA_Connect_f);
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);

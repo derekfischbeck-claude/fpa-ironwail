@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // view.c -- player eye positioning
 
 #include "quakedef.h"
+#include "fpa_land.h"
 
 /*
 
@@ -822,7 +823,7 @@ void V_CalcRefdef (void)
 	view->origin[2] += cl.viewheight + FPA_SnowRise ();	// fpa
 
 	for (i=0 ; i<3 ; i++)
-		view->origin[i] += forward[i]*bob*0.4;
+		view->origin[i] += forward[i]*(bob*0.4 + FPA_DigReach ());	// fpa: the shovel to where it digs
 	view->origin[2] += bob;
 
 	//johnfitz -- removed all gun position fudging code (was used to keep gun from getting covered by sbar)

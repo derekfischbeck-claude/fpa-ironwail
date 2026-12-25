@@ -267,6 +267,267 @@ void FPA_LandWalk (edict_t *ent, qboolean wasonground)
 
 /*
 =============
+Digging
+
+A stroke of the shovel takes 8 liters of ground, a piece about 29 cm square and 10 cm deep, and
+throws it beside the hole: never less nor more than was taken. In real time by what the ground
+is (fpa_digspeed quickens it, for testing). A cut bank stands steeply, thrown earth lies at the
+slope loose earth does; past that it slides. Shoveled from a heap, earth goes back into a hole
+in reach before anywhere else, so a ditch is filled or dammed with the same key.
+=============
+*/
+#define DIG_LITERS		175.6f		// 8 liters in cubic units
+#define DIG_CUT			0.34f		// where in a stroke the ground is cut and the earth let go (shovel_blend.py)
+#define DIG_THROW		0.72f
+#define DIG_REACH		72.f		// from the eye: 2.6 m, looking down before one's feet
+#define DIG_BANK		17.f		// the most a corner stands above the next: cut ground, 65 degrees
+#define DIG_LOOSE		7.f			// thrown earth, 41
+
+cvar_t	fpa_digspeed = {"fpa_digspeed", "1", CVAR_NONE};	// how many times faster than life, for testing
+
+static qboolean	fpa_digkey;
+static struct
+{
+	qboolean	on, cut, thrown, inhand;
+	float		t, takes, much;		// through the stroke 0-1; seconds; liters over 8
+	float		at[2], dist, got;	// where; how far from the eye; cubic units on the blade
+	byte		mat[4];				// of what
+	string_t	was;				// what was in the hands
+} fpa_dig;
+
+static void FPA_DigDown_f (void) { fpa_digkey = true; }
+static void FPA_DigUp_f (void) { fpa_digkey = false; }
+
+void FPA_DigInit (void)
+{
+	Cmd_AddCommand ("+fpa_dig", FPA_DigDown_f);
+	Cmd_AddCommand ("-fpa_dig", FPA_DigUp_f);
+	Cvar_RegisterVariable (&fpa_digspeed);
+}
+
+float FPA_DigFraction (void)
+{
+	return fpa_dig.on ? fpa_dig.t : -1.f;
+}
+
+float FPA_DigReach (void)
+{
+	float	f = fpa_dig.t, u = CLAMP (0.f, (f - 0.08f) / 0.16f, 1.f) * CLAMP (0.f, (0.60f - f) / 0.16f, 1.f);
+	return fpa_dig.on ? u * u * (3.f - 2.f * u) * CLAMP (-16.f, fpa_dig.dist - 51.f, 20.f) : 0.f;
+}
+
+// ground that can't be dug: what the map is built of
+static qboolean FPA_LandBed (float x, float y, float z)
+{
+	vec3_t	p = {x, y, z};
+	return Mod_PointInLeaf (p, sv.worldmodel)->contents == CONTENTS_SOLID;
+}
+
+// takes (vol < 0) or lays vol cubic units round a place, most in the middle; what it could
+static float FPA_LandHeap (float x, float y, float r, float vol, const byte *mat)
+{
+	int		w = fpa_land.w + 1, x0, y0, x1, y1, i, k, m, n, pass;
+	float	sum = 0.f, moved = 0.f, *was, share[21 * 21];
+	int		reach = (int) (r / FPA_LAND_CELL) + 1;
+
+	x = (x - fpa_land.org[0]) / FPA_LAND_CELL;
+	y = (y - fpa_land.org[1]) / FPA_LAND_CELL;
+	r /= FPA_LAND_CELL;
+	reach = q_min (reach + 5, 10);
+	x0 = q_max ((int) x - reach, 0); y0 = q_max ((int) y - reach, 0);
+	x1 = q_min ((int) x + reach, fpa_land.w); y1 = q_min ((int) y + reach, fpa_land.h);
+	if (x1 <= x0 || y1 <= y0)
+		return 0.f;
+	n = x1 - x0 + 1;
+	was = (float *) malloc (n * (y1 - y0 + 1) * sizeof (float));
+	for (k = y0; k <= y1; k++)
+		for (i = x0; i <= x1; i++)
+		{
+			float	*v = fpa_land.v[k * w + i], d = 1.f - sqrt ((i - x) * (i - x) + (k - y) * (k - y)) / r;
+			m = (k - y0) * n + i - x0;
+			was[m] = v[0];
+			// none from the map's edge, nor through what the map is built of
+			if (d <= 0.f || i == 0 || k == 0 || i == fpa_land.w || k == fpa_land.h
+				|| (vol < 0.f && FPA_LandBed (fpa_land.org[0] + i * 8.f, fpa_land.org[1] + k * 8.f, v[0] - 3.f)))
+				d = 0.f;
+			share[m] = d;
+			sum += d;
+		}
+	if (sum > 0.f)
+	{
+		moved = vol;
+		for (m = 0; m < n * (y1 - y0 + 1); m++)
+			fpa_land.v[(y0 + m / n) * w + x0 + m % n][0] += vol / (FPA_LAND_CELL * FPA_LAND_CELL) * share[m] / sum;
+		// what is too steep slides, as much coming down as goes
+		for (pass = 0; pass < 24; pass++)
+		{
+			qboolean	slid = false;
+			for (k = y0; k <= y1; k++)
+				for (i = x0; i <= x1; i++)
+					for (m = 0; m < 2; m++)
+					{
+						float	*a = fpa_land.v[k * w + i], *b, *t, over;
+						if ((m ? k : i) == (m ? y1 : x1))
+							continue;
+						b = a + (m ? w * 4 : 4);
+						if (b[0] > a[0]) { t = a; a = b; b = t; }
+						over = a[0] - b[0] - (a[0] > a[3] + 0.4f ? DIG_LOOSE : q_max (DIG_BANK, a[3] - b[3]));
+						if (over <= 0.05f)
+							continue;
+						if (a[0] > a[3] + 0.4f)
+							over = q_min (over, (a[0] - a[3]) * 2.f);	// only the loose earth on top
+						a[0] -= over * 0.5f;
+						b[0] += over * 0.5f;
+						slid = true;
+					}
+			if (!slid)
+				break;
+		}
+		// turf cut through or buried is turf no more
+		for (k = y0; k <= y1; k++)
+			for (i = x0; i <= x1; i++)
+			{
+				float	*v = fpa_land.v[k * w + i], d = v[0] - was[(k - y0) * n + i - x0], f;
+				byte	*g = fpa_land.mat[k * w + i];
+				int		turf = 255 - g[0] - g[1] - g[2];
+				if (d < 0.f && turf > 0)
+					g[FPA_EARTH] += (byte) (turf * CLAMP (0.f, (v[3] - v[0]) / 0.7f, 1.f));
+				else if (d > 0.f)
+				{
+					f = CLAMP (0.f, d / 0.6f, 1.f);
+					for (m = 0; m < FPA_MATS; m++)
+						g[m] = (byte) (g[m] + (mat[m] - g[m]) * f + 0.5f);
+				}
+			}
+		FPA_LandChanged (x0, y0, x1, y1);
+	}
+	free (was);
+	return fabs (moved);
+}
+
+// what the digger looks at, if it is ground in reach
+static qboolean FPA_DigAim (edict_t *ent)
+{
+	vec3_t	eye, end, fwd, right, up;
+	trace_t	trace;
+	byte	*m;
+	float	z, *v, secs;
+	int		i, k;
+
+	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+	AngleVectors (ent->v.v_angle, fwd, right, up);
+	VectorMA (eye, DIG_REACH, fwd, end);
+	trace = SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent);
+	z = FPA_LandZ (trace.endpos[0], trace.endpos[1]);
+	if (trace.fraction == 1.f || trace.endpos[2] - z > 1.5f || trace.endpos[2] - z < -1.5f)
+		return false;
+	fpa_dig.at[0] = trace.endpos[0];
+	fpa_dig.at[1] = trace.endpos[1];
+	fpa_dig.dist = trace.fraction * DIG_REACH;
+	i = (int) ((fpa_dig.at[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f);
+	k = (int) ((fpa_dig.at[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
+	m = fpa_land.mat[k * (fpa_land.w + 1) + i];
+	v = fpa_land.v[k * (fpa_land.w + 1) + i];
+	memcpy (fpa_dig.mat, m, 4);
+	z = m[FPA_EARTH] + m[FPA_SAND] + m[FPA_STONY];
+	fpa_dig.mat[FPA_EARTH] = q_min (255, m[FPA_EARTH] + 255 - (int) z);		// under turf is earth
+	// the roots of turf hold, stones stop the blade; earth thrown up is loose
+	secs = (4.f * m[FPA_EARTH] + 3.f * m[FPA_SAND] + 8.f * m[FPA_STONY] + 6.f * (255.f - z)) / 255.f;
+	if (v[0] > v[3] + 1.f)
+		secs = q_min (secs, 2.5f);
+	fpa_dig.takes = secs / q_max (fpa_digspeed.value, 0.01f);
+	fpa_dig.much = CLAMP (1.f, 0.5f / fpa_dig.takes, 12.f);		// faster than half a second: more at a time
+	fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
+	return true;
+}
+
+// a place for the earth: beside the hole, at the right first; from a heap, back into a hole
+static void FPA_DigThrow (edict_t *ent)
+{
+	static const float	turns[8] = {-90, -65, -115, 90, 65, 115, -30, 180};
+	float	best = 1e6f, at[2] = {fpa_dig.at[0], fpa_dig.at[1]}, yaw = ent->v.v_angle[1];
+	int		i, k;
+	vec3_t	eye;
+	float	*src = NULL;
+	qboolean heap;
+
+	i = (int) ((fpa_dig.at[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f);
+	k = (int) ((fpa_dig.at[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
+	src = fpa_land.v[k * (fpa_land.w + 1) + i];
+	heap = src[0] + fpa_dig.much * 1.5f > src[3] + 0.5f;
+	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+	for (i = 0; i < 8; i++)
+		for (k = 0; k < 3; k++)
+		{
+			float	a = DEG2RAD (yaw + turns[i]), d = 30.f + 6.f * cbrtf (fpa_dig.much) + k * 13.f, cost, *v;
+			vec3_t	p = {fpa_dig.at[0] + cos (a) * d, fpa_dig.at[1] + sin (a) * d, 0.f};
+			trace_t	trace;
+			int		cx = (int) ((p[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f), cy = (int) ((p[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
+			if (cx < 2 || cy < 2 || cx > fpa_land.w - 2 || cy > fpa_land.h - 2)
+				continue;
+			v = fpa_land.v[cy * (fpa_land.w + 1) + cx];
+			p[2] = v[0] + 3.f;
+			trace = SV_Move (eye, vec3_origin, vec3_origin, p, MOVE_NOMONSTERS, ent);
+			if (FPA_LandBed (p[0], p[1], p[2]) || (trace.fraction < 1.f && trace.endpos[2] > FPA_LandZ (trace.endpos[0], trace.endpos[1]) + 2.f))
+				continue;		// behind a wall
+			cost = i * 2.f + k * 3.f + 1.5f * (v[0] - v[3]);
+			if (v[0] < v[3] - 1.5f)
+				cost = heap ? cost - 60.f : 200.f + cost;
+			if (fabs (p[0] - ent->v.origin[0]) < 26.f && fabs (p[1] - ent->v.origin[1]) < 26.f)
+				cost += 30.f;	// not on one's own feet
+			if (cost < best)
+			{
+				best = cost;
+				at[0] = p[0];
+				at[1] = p[1];
+			}
+		}
+	FPA_LandHeap (at[0], at[1], 15.f * cbrtf (fpa_dig.much), fpa_dig.got, fpa_dig.mat);
+}
+
+void FPA_DigFrame (edict_t *ent)
+{
+	if (!fpa_land.on)
+	{
+		fpa_dig.on = fpa_dig.inhand = false;
+		return;
+	}
+	if (!fpa_dig.on)
+	{
+		if (!fpa_digkey || ent->v.health <= 0.f)
+		{
+			if (fpa_dig.inhand)
+				ent->v.weaponmodel = fpa_dig.was;
+			fpa_dig.inhand = false;
+			return;
+		}
+		if (!fpa_dig.inhand)
+			fpa_dig.was = ent->v.weaponmodel;
+		fpa_dig.inhand = true;
+		ent->v.weaponmodel = PR_SetEngineString ("progs/v_shovel.mdl");		// precached by our QuakeC
+		if (!FPA_DigAim (ent))
+			return;
+		fpa_dig.on = true;
+		fpa_dig.cut = fpa_dig.thrown = false;
+		fpa_dig.t = 0.f;
+	}
+	fpa_dig.t += host_frametime / fpa_dig.takes;
+	if (!fpa_dig.cut && fpa_dig.t >= DIG_CUT)
+	{
+		fpa_dig.cut = true;
+		fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 11.5f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+	}
+	if (!fpa_dig.thrown && fpa_dig.t >= DIG_THROW)
+	{
+		fpa_dig.thrown = true;
+		FPA_DigThrow (ent);
+	}
+	if (fpa_dig.t >= 1.f)
+		fpa_dig.on = false;
+}
+
+/*
+=============
 The land on the card: a texture of every corner's height and slopes, one of its ground, and
 squares of FPA_LAND_PATCH to be drawn, each two triangles, their corners made from their
 numbers (gl_shaders.h fpa_land_vertex_shader). Drawn in the world's own passes
@@ -338,7 +599,11 @@ void FPA_LandFrame (void)
 					p[1] = q_max (p[1], z);
 				}
 		}
-	FPA_LandRelight (u[0], u[1], u[2], u[3]);
+	{
+		double	t = Sys_DoubleTime ();
+		FPA_LandRelight (u[0], u[1], u[2], u[3]);
+		Con_DPrintf ("FPA: %d by %d corners of land moved, %.2f ms\n", u[2] - u[0], u[3] - u[1], (Sys_DoubleTime () - t) * 1000.0);
+	}
 	u[0] = u[1] = 1 << 20;
 	u[2] = u[3] = -1;
 }

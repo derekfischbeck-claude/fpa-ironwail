@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_main.c
 
 #include "quakedef.h"
+#include "fpa_land.h"
 
 qboolean	r_cache_thrash;		// compatability
 
@@ -1162,7 +1163,8 @@ void R_DrawViewModel (void)
 	GL_BeginGroup ("View model");
 
 	// hack the depth range to prevent view model from poking into walls
-	GL_DepthRange (ZRANGE_VIEWMODEL);
+	// fpa: but a shovel goes into the ground
+	GL_DepthRange (FPA_DigFraction () >= 0.f ? ZRANGE_FULL : ZRANGE_VIEWMODEL);
 	R_DrawAliasModels (&e, 1);
 	GL_DepthRange (ZRANGE_FULL);
 

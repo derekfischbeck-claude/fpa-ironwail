@@ -2839,7 +2839,7 @@ static void FPA_LandColumns (void)
 // the color of its ground in the cells its surface is in, and the one under them
 static void FPA_PaintLand (byte *cells, int x, int y)
 {
-	static const byte	colors[1 + FPA_MATS][3] = {{58, 57, 33}, {62, 50, 34}, {106, 89, 61}, {76, 71, 62}};	// turf; as the shader draws the others
+	static const byte	colors[1 + FPA_MATS][3] = {{58, 57, 33}, {56, 49, 39}, {78, 66, 47}, {76, 71, 62}};	// turf; as the shader draws the others
 	short	*c = fpa_landcells[y * fpa_gridsize[0] + x];
 	int		z, i;
 
