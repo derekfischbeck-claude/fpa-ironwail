@@ -3597,6 +3597,8 @@ static double	fpa_skyclock;		// cl.time last frame
 static qboolean	fpa_skysettled;	// a new game or a load: the sky as it is told, nothing eased from the one before
 static double	fpa_turnnow;		// game turns, with fractions
 static float	fpa_weathermix[FPA_WEATHER_KINDS] = {1, 0, 0, 0, 0, 0};
+float			fpa_steady = -1.f;		// how strong the rain or snow is without the storms drawn (0-100, the server's; -1 not told: all of it)
+static float	fpa_steadynow = 0.5f;
 static float	fpa_strengthnow = 0.5f;	// how strong the weather is (0-1), changing as the kind does
 static float	fpa_cloudpos[4];	// how far the low clouds have drifted, units (x, y), and the high ones (z, w)
 static struct
@@ -4169,6 +4171,8 @@ static void FPA_MostClouds (float *most)
 	}
 }
 
+static float FPA_SetRain (void);
+
 static void FPA_Now_f (void)	// for tests: the sky's clock
 {
 	Con_Printf ("turn %.1f\n", fpa_turnnow);
@@ -4183,7 +4187,7 @@ void FPA_SetupSky (void)
 	static const float moonsky[3] = {0.55f, 0.65f, 1.f};
 	static const vec3_t overhead = {0.f, 0.f, 1.f};
 	double dt, turns, clock;
-	float phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight;
+	float phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight, steady;
 	float zen[3], hor[3], c[3], sunc[3], skyc[3], let;
 	vec3_t sun, moon;
 	int i, kind;
@@ -4191,6 +4195,7 @@ void FPA_SetupSky (void)
 
 	memset (r_framedata.fpasun, 0, sizeof (float) * 4 * 15);	// fpasun .. fpaclearhorizon
 	memset (r_framedata.fpanight, 0, sizeof (float) * 4 * 2);
+	memset (r_framedata.fparain, 0, sizeof (r_framedata.fparain));
 	if (!fpa_sky.value || !cl.worldmodel)
 		return;
 
@@ -4280,6 +4285,11 @@ void FPA_SetupSky (void)
 	else
 		fpa_strengthnow += fpa_strengthnow < t ? (float) (turns / FPA_WEATHER_CHANGE) : (float) (-turns / FPA_WEATHER_CHANGE);
 	st = fpa_strengthnow;
+	t = fpa_steady < 0.f ? t : q_min (fpa_steady, 100.f) / 100.f;
+	if (jumped || fabs (fpa_steadynow - t) <= turns / FPA_WEATHER_CHANGE)
+		fpa_steadynow = t;
+	else
+		fpa_steadynow += fpa_steadynow < t ? (float) (turns / FPA_WEATHER_CHANGE) : (float) (-turns / FPA_WEATHER_CHANGE);
 	for (i = 0; i < FPA_WEATHER_KINDS; i++)
 	{
 		float k = i ? st : 1.f;
@@ -4287,7 +4297,10 @@ void FPA_SetupSky (void)
 		diffuse += fpa_weathermix[i] * (fpa_diffuse[0] + (fpa_diffuse[i] - fpa_diffuse[0]) * k);
 		wind += fpa_weathermix[i] * (fpa_wind[0] + (fpa_wind[i] - fpa_wind[0]) * k);
 	}
-	rain = (fpa_weathermix[2] * 0.7f + fpa_weathermix[3]) * (0.12f + 0.88f * st);
+	// the rain of the storms drawn falls where they stand and comes and goes with them; the
+	// rest (from gray sheets and showers) is the same all over
+	steady = (fpa_weathermix[2] * 0.7f + fpa_weathermix[3]) * (0.12f * q_min (1.f, fpa_steadynow * 20.f) + 0.88f * fpa_steadynow);
+	rain = q_max (steady, FPA_SetRain ());
 	storm = fpa_weathermix[3];
 	snow = fpa_weathermix[4] * (0.1f + 0.9f * st);
 	fog = fpa_weathermix[5] * st;
@@ -4495,16 +4508,17 @@ void FPA_SetupSky (void)
 	// through at the edge of sight (the server's: thick fog 3 squares, Angband's 20
 	// on a clear day; rain and snow shorten it only in the picture, past 20)
 	sight = 20.f - (20.f - fpa_fogsight) * fog;
-	sight = q_min (sight, 120.f - 95.f * rain - 100.f * snow);
-	if (sight < 100.f)
+	t = q_min (sight, 120.f - 95.f * rain - 100.f * snow);			// how far into the sky, from here
+	sight = q_min (sight, 120.f - 95.f * steady - 100.f * snow);	// the storms' rain thickens the air only where it falls (FPA_SetRain)
+	r_framedata.skyfogdata[3] = CLAMP (0.f, (100.f - t) / 90.f, 1.f);
+	if (t < 100.f || r_framedata.fparain[0][3] > 0.f)
 	{
 		float c = (r_framedata.fpaskylight[0] + r_framedata.fpaskylight[1] + r_framedata.fpaskylight[2])
 			/ 3.f * q_max (fpa_bounce.value, 1.f) * 1.3f + 0.015f + fpa_flash * 0.4f;
-		t = 3.32f / (sight * FPA_SQUARE * sight * FPA_SQUARE);
+		t = sight < 100.f ? 3.32f / (sight * FPA_SQUARE * sight * FPA_SQUARE) : 0.f;
 		for (i = 0; i < 3; i++)
 			r_framedata.fogdata[i] = r_framedata.skyfogdata[i] = q_min (c * (i == 2 ? 1.03f : 1.f), 1.f);
 		r_framedata.fogdata[3] = t;
-		r_framedata.skyfogdata[3] = CLAMP (0.f, (100.f - sight) / 90.f, 1.f);
 	}
 }
 
@@ -5194,9 +5208,91 @@ static float FPA_StormSkirt (const fpastorm_t *o)
 {
 	return o->skirt * (0.22f + 0.78f * FPA_Smoothstep (0.f, 0.75f, o->grow));
 }
+// how far from its middle a storm rains, and how far the wind carries its drops for
+// each meter they fall: big ones fall faster and so straighter (4 to 7 meters a
+// second), at most 0.6 across for 1 down (the server's fpa-weather.c fpa_storm_over)
+static float FPA_StormRainReach (const fpastorm_t *o)
+{
+	return FPA_StormSkirt (o) * CLAMP (0.2f, o->reach, 0.95f);
+}
+static void FPA_StormLean (const fpastorm_t *o, float *lean)
+{
+	static float	east, north;	// kept: FPA_SetupSky asks before it has the picture's wind
+	float	fall = 4.f + 3.f * CLAMP (0.f, (o->rain - 0.7f) / 0.6f, 1.f), wind, k;
+
+	if (r_framedata.fpaweather[1] || r_framedata.fpaweather[2])
+	{
+		east = r_framedata.fpaweather[1] / 28.f;
+		north = r_framedata.fpaweather[2] / 28.f;
+	}
+	wind = (float) hypot (east, north);
+	k = wind > 0.01f ? q_min (wind / fall, 0.6f) / wind : 0.f;
+	lean[0] = east * k;
+	lean[1] = north * k;
+}
 static float FPA_StormHalf (const fpastorm_t *o)
 {
 	return q_max (o->skirt * 1.17f, 3600.f * o->size * 1.9f) + 900.f;
+}
+
+/*
+=============
+FPA_SetRain
+
+The storms' rain on the land near by: a shaft under each, its edge as in the sky
+(gl_shaders.h FPA_RainEdge, FPA_RainPath). The nearest two go to the shaders, which
+gray the land by how much of it lies between; returns how hard it falls at the eye,
+0-1, so the drops start as the edge comes by (user, 2026-12-25)
+=============
+*/
+#define FPA_RAIN_FAR	2500.f	// meters: past this no edge is on the land seen
+
+static float FPA_RainEdge (float x, float y, float reach, float seed)
+{
+	reach += 120.f * sin (x / 310.f + seed) + 120.f * sin (y / 270.f + seed * 1.7f) + 60.f * sin ((x + y) / 130.f);
+	return FPA_Smoothstep (-50.f, 50.f, reach - (float) hypot (x, y));
+}
+
+static float FPA_SetRain (void)
+{
+	float	here = 0.f, gap[2] = {FPA_RAIN_FAR, FPA_RAIN_FAR};
+	int		j;
+
+	for (j = 0; j < FPA_STORMS; j++)
+	{
+		const fpastorm_t	*o = &fpa_storms[j];
+		float	lean[2], x, y, off, reach, seed, hard, v[8];
+		int		k;
+		if (!o->seed || o->rain < 0.01f)
+			continue;
+		FPA_StormLean (o, lean);
+		x = o->at[0] + lean[0] * 2300.f;	// from its base (gl_shaders.h FPA_STORMBASE)
+		y = o->at[1] + lean[1] * 2300.f;
+		off = (float) hypot (x, y);
+		reach = FPA_StormRainReach (o);
+		seed = (float) (o->seed % 97) + 1.f;
+		// as strong as the server has it there: mm an hour (fpa-air.c fpa_storm_rain), then its 1 - exp (-mm / 10)
+		hard = 40.f * o->rain * 1.73f * (1.f - 0.3f * q_min (1.f, off / reach));
+		hard = 0.12f + 0.88f * (1.f - exp (-hard / 10.f));
+		here = q_max (here, hard * FPA_RainEdge (-x, -y, reach, seed));
+		k = off - reach < gap[0] ? 0 : off - reach < gap[1] ? 1 : 2;
+		if (k == 2)
+			continue;
+		v[0] = x;
+		v[1] = y;
+		v[2] = reach;
+		v[3] = sqrt (3.32f) * 28.f / ((120.f - 95.f * hard) * FPA_SQUARE);	// a meter of it, as FPA_SetupSky's fog at that strength
+		v[4] = seed;
+		v[5] = v[6] = v[7] = 0.f;
+		if (k == 0)
+		{
+			memcpy (r_framedata.fparain[2], r_framedata.fparain[0], sizeof (v));
+			gap[1] = gap[0];
+		}
+		gap[k] = off - reach;
+		memcpy (r_framedata.fparain[k * 2], v, sizeof (v));
+	}
+	return here;
 }
 
 static GLuint FPA_StormTexture (const char *name, int side, int tall, int wrap)
@@ -5420,7 +5516,7 @@ static void FPA_SetStorms (void)
 	for (j = 0; j < FPA_STORMS; j++)
 	{
 		const fpastorm_t	*o = &fpa_storms[j];
-		float	*s = v + n * 16, skirt = FPA_StormSkirt (o), fall, wind;
+		float	*s = v + n * 16;
 		if (!o->seed)
 			continue;
 		s[0] = o->at[0];
@@ -5428,19 +5524,10 @@ static void FPA_SetStorms (void)
 		s[2] = FPA_StormHalf (o);
 		s[3] = (float) j;
 		s[4] = CLAMP (0.f, o->frayed + 0.8f * o->old, 1.f);
-		s[5] = skirt * CLAMP (0.2f, o->reach, 0.95f);
+		s[5] = FPA_StormRainReach (o);
 		s[6] = o->rain;
 		s[7] = (float) (o->seed % 97) + 1.f;
-		// the drops drift with the surface wind as they fall, big ones faster and so
-		// straighter (4 to 7 meters a second), at most 0.6 across for 1 down
-		fall = 4.f + 3.f * CLAMP (0.f, (o->rain - 0.7f) / 0.6f, 1.f);
-		wind = (float) hypot (r_framedata.fpaweather[1], r_framedata.fpaweather[2]) / 28.f;
-		if (wind > 0.01f)
-		{
-			float k = q_min (wind / fall, 0.6f) / (wind * 28.f);
-			s[8] = r_framedata.fpaweather[1] * k;
-			s[9] = r_framedata.fpaweather[2] * k;
-		}
+		FPA_StormLean (o, s + 8);
 		s[10] = o->flash * o->bolt;
 		s[11] = o->boltseed;
 		s[12] = o->at[0] + o->flashat[0];

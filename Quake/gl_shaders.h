@@ -326,11 +326,29 @@ NOISE_FUNCTIONS
 "	vec4	FPASunStrips[65];\n"\
 "	ivec4	FPABoxCount;\n"\
 "	vec4	FPABox[48];\n"\
+"	vec4	FPARain[4];\n"\
 "};\n"\
 "\n"\
+"// how much of a storm's rain falls at o, meters from the middle of it: all inside,\n"\
+"// none past an uneven edge 100 m wide (gl_rlight.c FPA_RainEdge has the same)\n"\
+"float FPA_RainEdge(vec2 o, float reach, float seed)\n"\
+"{\n"\
+"	reach += 120. * sin(o.x / 310. + seed) + 120. * sin(o.y / 270. + seed * 1.7) + 60. * sin((o.x + o.y) / 130.);\n"\
+"	return smoothstep(-50., 50., reach - length(o));\n"\
+"}\n"\
+"// the storms' rain between the eye and p (from the eye, units), as fog\n"\
+"float FPA_RainPath(vec3 p)\n"\
+"{\n"\
+"	float sum = 0.;\n"\
+"	for (int i = 0; i < 4 && FPARain[i].w > 0.; i += 2)\n"\
+"		for (int j = 0; j < 5; j++)\n"\
+"			sum += FPARain[i].w * FPA_RainEdge(p.xy * ((float(j) + 0.5) / 140.) - FPARain[i].xy, FPARain[i].z, FPARain[i + 1].x);\n"\
+"	return sum * length(p) / 140.;\n"\
+"}\n"\
 "vec3 ApplyFog(vec3 clr, vec3 p)\n"\
 "{\n"\
-"	float fog = exp2(-Fog.w * dot(p, p));\n"\
+"	float rain = FPA_RainPath(p);\n"\
+"	float fog = exp2(-Fog.w * dot(p, p) - rain * rain);\n"\
 "	fog = clamp(fog, 0.0, 1.0);\n"\
 "	return mix(Fog.rgb, clr, fog);\n"\
 "}\n"\
@@ -1094,6 +1112,7 @@ NOISE_FUNCTIONS
 "}\n"\
 "vec3 FPA_Cumulus(vec3 col, vec3 d);\n"\
 "vec3 FPA_BehindRain(vec3 col);\n"\
+"float FPA_PastRain(float t);\n"\
 "vec3 FPA_Clouds(vec3 col, vec3 d, float h, float cs)\n"\
 "{\n"\
 "	vec2 sd = length(FPASun.xy) > 1e-3 ? normalize(FPASun.xy) : vec2(1., 0.);\n"\
@@ -1233,7 +1252,7 @@ NOISE_FUNCTIONS
 "		}\n"\
 "		a = mix(max(max(max(FPACloudsA.z, min(lows.z * 1.4, 1.)), FPACloudsB.x), far), a, smoothstep(0.02, 0.15, h));\n"\
 "		FPA_Thick += tau;\n"\
-"		col = mix(col, FPA_Lit(mix(FPA_HazeHere, FPA_CloudColor(sun, shade, dark, cs), FPA_Clearness(tlow)), tau), a);\n"\
+"		col = mix(col, FPA_Lit(mix(FPA_HazeHere, FPA_CloudColor(sun, shade, dark, cs), FPA_Clearness(tlow)), tau), a * FPA_PastRain(tlow));\n"\
 "	}\n"\
 "\n"\
 "	// the rain or snow falling from the low gray sheet: a dim veil under it, from\n"\
@@ -1250,7 +1269,7 @@ NOISE_FUNCTIONS
 "		}\n"\
 "		if (wet > 0.01)\n"\
 "		{\n"\
-"			col = mix(mix(FPA_HazeHere, FPA_RainVeil(), FPA_Clearness(wetfar / wet)), col, exp(-wet));\n"\
+"			col = mix(mix(FPA_HazeHere, FPA_RainVeil(), FPA_Clearness(wetfar / wet)), col, 1. - (1. - exp(-wet)) * FPA_PastRain(wetfar / wet));\n"\
 "			FPA_Thick += wet;\n"\
 "		}\n"\
 "	}\n"\
@@ -1365,6 +1384,12 @@ FPA_UNREFRACT_FUNCS \
 "	col = mix(col, min(disc, 1.), ondisc);\n"\
 "	if (h > 0.)\n"\
 "		col = FPA_Clouds(col, d, h, cs);\n"\
+"	else\n"\
+"	{\n"\
+"		// past the edge of the land: the rain that stands on the horizon goes on down\n"\
+"		FPA_HazeHere = FPA_Haze(d);\n"\
+"		col = FPA_Cumulus(col, d);\n"\
+"	}\n"\
 "	// even a white cloud is far dimmer than the sun behind it: thin ones are grayer on\n"\
 "	// the disc; thick ones near it too, easing off around it (no outline through them),\n"\
 "	// and not where the sky hides the sun anyway\n"\
@@ -2847,7 +2872,8 @@ OIT_OUTPUT (out_fragcolor)
 "	result.rgb += texture(FullbrightTex, uv).rgb;\n"
 "#endif\n"
 "	result.rgb = clamp(result.rgb, 0.0, 1.0);\n"
-"	float fog = exp2(abs(Fog.w) * -dot(in_pos, in_pos));\n"\
+"	float rain = FPA_RainPath(in_pos);\n"
+"	float fog = exp2(abs(Fog.w) * -dot(in_pos, in_pos) - rain * rain);\n"\
 "	fog = clamp(fog, 0.0, 1.0);\n"
 "	result.rgb = mix(Fog.rgb, result.rgb, fog);\n"
 "	out_fragcolor = result;\n"
@@ -3856,6 +3882,7 @@ FPA_STORM_COMMON
 "\n"
 "vec3 FPA_Bolt = vec3(0.);	// lightning to the ground\n"
 "vec4 FPA_StormRain = vec4(0., 0., 0., 1.);	// the storms' rain: its color, what it lets through\n"
+"float FPA_StormRainAt = 1e9;	// how far off it is, meters\n"
 "\n"
 "vec3 FPA_StormPlace(int i, vec3 p)	// in the blocks\n"
 "{\n"
@@ -4003,7 +4030,10 @@ FPA_STORM_COMMON
 "vec4 FPA_Volumes(vec3 d)\n"
 "{\n"
 "	bool field = FPACloudsA.x + FPACloudsA.y > 0.01;\n"
-"	if (FPAStormCount == 0 && !field || d.z <= 0.)\n"
+"	bool below = d.z <= 0.;	// only the rain, as it is at the horizon\n"
+"	field = field && !below;\n"
+"	d.z = max(d.z, 0.);\n"
+"	if (FPAStormCount == 0 && !field)\n"
 "		return vec4(0., 0., 0., 1.);\n"
 "	float tl = FPA_ReachHeight(d.z, FPA_FIELDBASE), tb = FPA_ReachHeight(d.z, FPA_STORMBASE), te = FPA_ReachHeight(d.z, FPA_STORMHIGH);\n"
 "	float lo[FPA_STORMS], hi[FPA_STORMS], t0 = 1e9, t1 = 0., a = max(dot(d.xy, d.xy), 1e-5);\n"
@@ -4024,14 +4054,14 @@ FPA_STORM_COMMON
 "		t1 = min(th, 48000.);\n"
 "	}\n"
 "	float fieldend = t1;\n"
-"	float wet = 0., wetfar = 0., wetlit = 0.;\n"
+"	float wet = 0., wetfar = 0., wetlit = 0., wetseen = 0.;\n"
 "	for (int i = 0; i < FPAStormCount; i++)\n"
 "	{\n"
 "		vec4 s = FPAStorm[i * 4], k = FPAStorm[i * 4 + 1], l = FPAStorm[i * 4 + 2];\n"
 "		float b = dot(s.xy, d.xy), cc = dot(s.xy, s.xy), v = b * b - a * (cc - s.z * s.z);\n"
 "		lo[i] = 1e9;\n"
 "		hi[i] = -1.;\n"
-"		if (v > 0.)\n"
+"		if (v > 0. && !below)\n"
 "		{\n"
 "			v = sqrt(v);\n"
 "			lo[i] = max((b - v) / a, tb);\n"
@@ -4045,7 +4075,7 @@ FPA_STORM_COMMON
 "		// its rain, under the base, so nearer than any cloud\n"
 "		if (k.z > 0.01)\n"
 "		{\n"
-"			float w = k.y + 750. + length(l.xy) * FPA_STORMBASE;	// it leans\n"
+"			float w = k.y + 450. + length(l.xy) * FPA_STORMBASE;	// it leans\n"
 "			v = b * b - a * (cc - w * w);\n"
 "			if (v <= 0.)\n"
 "				continue;\n"
@@ -4053,19 +4083,23 @@ FPA_STORM_COMMON
 "			float ra = max((b - v) / a, 0.), rb = min((b + v) / a, tb);\n"
 "			if (ra >= rb)\n"
 "				continue;\n"
-"			float rd = (rb - ra) / 12.;\n"
-"			for (int j = 0; j < 12; j++)\n"
+"			float hard = 0.0032 * pow(k.z, 0.63);	// rain dims what is behind it by its rate to the 0.63 (Atlas 1953), a little less here\n"
+"			if (below)	// land would hide the foot of a far one\n"
+"				hard *= 1. - smoothstep(5000., 12000., ra);\n"
+"			// closer looks near its front, where most of what is seen of it is\n"
+"			for (int j = 0; j < 14; j++)\n"
 "			{\n"
-"				float t = ra + (float(j) + 0.5) * rd;\n"
+"				float u = (float(j) + jit) / 14., t = ra + (rb - ra) * u * u, rd = 2. * u * (rb - ra) / 14.;\n"
 "				vec3 p = vec3(d.xy * t, d.z * t + a * t * t / (2. * FPA_EARTH));\n"
 "				vec2 o = p.xy - s.xy - l.xy * (FPA_STORMBASE - p.z);	// where these drops left the cloud\n"
 "				float r = length(o), h = clamp(p.z / FPA_STORMBASE, 0., 1.);\n"
 "				vec2 n = o + k.w * 71.;\n"
 "				float shafts = 0.55 * textureLod(FPACloudShape, vec3(n / 5200., 0.3), 0.).r + 0.45 * textureLod(FPACloudShape, vec3(n.x / 3400., n.y / 3400., 0.7), 0.).r;\n"
 "				float streak = textureLod(FPACloudDetail, vec3(n / 700., p.z / 40000.), max(log2(t * pix / 22.), 0.)).r;\n"
-"				float m = clamp((k.y - r + 1500. * (streak - 0.5)) / 1400., 0., 1.) * (0.45 + 0.55 * clamp(1. - r / k.y, 0., 1.));\n"
-"				m *= mix(0.07, 1., smoothstep(0.4, 0.56, shafts)) * (0.35 + 1.3 * streak) * (0.7 + 0.3 * h);\n"
-"				m *= k.z * k.z * rd * 0.0008;\n"
+"				float m = FPA_RainEdge(o, k.y, k.w) * (0.45 + 0.55 * clamp(1. - r / k.y, 0., 1.));\n"
+"				m *= mix(0.3, 1., smoothstep(0.4, 0.56, shafts)) * (0.5 + streak) * (0.7 + 0.3 * h);\n"
+"				m *= hard * rd;\n"
+"				wetseen += m * exp(-wet) * (streak + shafts);\n"
 "				wet += m;\n"
 "				wetfar += m * t;\n"
 "				vec4 f = FPAStorm[i * 4 + 3];\n"
@@ -4079,13 +4113,15 @@ FPA_STORM_COMMON
 "		wetfar /= wet;\n"
 "		float fd = exp(-wetfar / 70000.), th = 1. - exp(-wet);\n"
 "		// lighter than the underside it falls from, so its curtains show against it\n"
-"		vec3 c = amb * mix(0.8, 0.52, th) * (1. - 0.3 * dark) * (1. + 2.5 * FPASunColor.w * FPAWeather.w);\n"
+"		// and streaked by the shafts in front, or a thick one would be a flat gray wall\n"
+"		vec3 c = amb * mix(0.8, 0.52, th) * (1.3 - 0.35 * wetseen / th) * (1. - 0.3 * dark) * (1. + 2.5 * FPASunColor.w * FPAWeather.w);\n"
 "		c += vec3(0.8, 0.85, 1.) * 0.4 * wetlit / wet;\n"
 "		FPA_StormRain = vec4(mix(FPA_HazeHere, c, fd) * th, 1. - th);\n"
+"		FPA_StormRainAt = wetfar;\n"
 "	}\n"
 "\n"
 "	for (int i = 0; i < FPAStormCount; i++)\n"
-"		if (FPAStorm[i * 4 + 2].z > 0.)\n"
+"		if (FPAStorm[i * 4 + 2].z > 0. && !below)\n"
 "			FPA_Bolt += FPA_BoltAt(i, d, pix);\n"
 "\n"
 "	vec3 acc = vec3(0.);\n"
@@ -4195,6 +4231,12 @@ FPA_STORM_COMMON
 "{\n"
 "	vec4 v = FPA_Volumes(d);\n"
 "	return v.rgb + col * v.a;\n"
+"}\n"
+"// how much shows of something t meters off drawn after the storms: their rain hides\n"
+"// what is beyond it\n"
+"float FPA_PastRain(float t)\n"
+"{\n"
+"	return mix(1., FPA_StormRain.a, smoothstep(0.7, 1.3, t / FPA_StormRainAt));\n"
 "}\n"
 "vec3 FPA_BehindRain(vec3 col)\n"
 "{\n"

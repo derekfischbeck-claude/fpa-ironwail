@@ -475,6 +475,7 @@ typedef struct gpuframedata_s {
 	float	fpasunstrips[65][4];	// fpa: gl_rlight.c FPA_BuildSunStrips
 	int		fpaboxcount[4];			// fpa: how many doors and shutters stand in the light (gl_rlight.c FPA_SetBoxes), at most FPA_MAX_BOXES
 	float	fpabox[48][4];			// fpa: each its middle, cosine; half its size, sine; its color
+	float	fparain[4][4];			// fpa: the storms' rain near by, two of them (gl_rlight.c FPA_SetRain): its middle on the ground from the eye (x, y, meters), how far it reaches (m), how thick it is (0 none); its seed
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c

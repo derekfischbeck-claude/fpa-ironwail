@@ -49,6 +49,7 @@ of the License, or (at your option) any later version.
 #define FPA_OBJECT_SIZE		32
 
 extern cvar_t fpa_turn, fpa_weather, fpa_strength, fpa_timespeed, fpa_carried_light;	// gl_rlight.c, cl_main.c
+extern float fpa_steady;	// gl_rlight.c
 extern cvar_t fpa_hail, fpa_windfrom, fpa_windspeed, fpa_temp, fpa_snowdepth, fpa_ice, fpa_driftfrom, fpa_driftstrength;	// gl_rlight.c
 extern cvar_t fpa_clouds, fpa_upwindfrom, fpa_upwindspeed;	// gl_rlight.c
 extern double fpa_dayturns;			// gl_rlight.c: the server's calendar
@@ -716,11 +717,11 @@ static qboolean fpa_setclock;	// a new game or a load: take the server's time as
 static void FPA_Sky (const char *s)
 {
 	int		day, time, season, moon, weather, was, blend, flash, light, strength, wasstrength, sight;
-	int		windfrom, wind, temp, snow, ice, driftfrom, drift, dayturns, seasondays, moondays;
+	int		windfrom, wind, temp, snow, ice, driftfrom, drift, dayturns, seasondays, moondays, steady;
 	double	turn;
-	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon,
+	if (sscanf (s, "sky %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &day, &time, &season, &moon,
 		&weather, &was, &blend, &flash, &light, &strength, &wasstrength, &sight, &windfrom, &wind, &temp, &snow, &ice,
-		&driftfrom, &drift, &dayturns, &seasondays, &moondays) != 22 || dayturns < 1000)
+		&driftfrom, &drift, &dayturns, &seasondays, &moondays, &steady) != 23 || dayturns < 1000)
 		return;
 	// the server's calendar: the day's length, the days of a season and of the moon
 	fpa_dayturns = dayturns;
@@ -729,6 +730,7 @@ static void FPA_Sky (const char *s)
 	// the engine's clock runs at the server's pace; it is set again only when
 	// it has drifted (the time comes in thousandths of a day, 120 game turns)
 	turn = day * fpa_dayturns + time * (fpa_dayturns / 1000.0);
+	fpa_steady = fpa_holdsky.value ? -1.f : (float) steady;
 	if (fpa_holdsky.value)
 		return;
 	if (fabs (turn - fpa_turn.value) > 300.0 || fpa_setclock)
@@ -1748,6 +1750,13 @@ static void FPA_Ring (float x, float y, float r, float thick, const byte *c)
 		FPA_Dot (x + r * cos (i * 2.0 * M_PI / n), y + r * sin (i * 2.0 * M_PI / n), thick, c);
 }
 
+// how hard a storm rains d meters from its middle, mm an hour (the server's fpa-air.c fpa_storm_rain)
+static double FPA_StormRain (const double *c, double d)
+{
+	double	wide = 0.85 * (3500 + 3500 * q_min (1.0, c[3])), t = CLAMP (0.0, (wide - d) / 400 + 0.5, 1.0);
+	return c[5] * 1.73 * (1 - 0.3 * d / wide) * t * t * (3 - 2 * t);
+}
+
 // the near map, 256 km across at 2 dots a km, and the wide one
 static void FPA_RadarPictures (void)
 {
@@ -1766,7 +1775,7 @@ static void FPA_RadarPictures (void)
 			continue;
 		for (y = q_max (0, (int) (cy - wide * 3)); y < q_min (256, (int) (cy + wide * 3)); y++)
 			for (x = q_max (0, (int) (cx - wide * 3)); x < q_min (256, (int) (cx + wide * 3)); x++)
-				rain[y * 256 + x] += (float) (c[5] * exp (-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (wide * wide)));
+				rain[y * 256 + x] += (float) FPA_StormRain (c, 1000 * sqrt ((x - cx) * (x - cx) + (y - cy) * (y - cy)));
 	}
 	for (y = 0; y < 512; y++)
 		for (x = 0; x < 512; x++)
@@ -1982,7 +1991,9 @@ static void FPA_Meteorologist (void)
 	FPA_Say ("Storms", s);
 
 	// the storm that will be here first, or pass closest
-	here = HERE (RN_SHEET) + HERE (RN_CELLS);
+	here = HERE (RN_SHEET);
+	for (i = 0; i < fpa_numstorms; i++)
+		here += FPA_StormRain (fpa_storms[i], hypot (fpa_storms[i][0] - sx, fpa_storms[i][1] - sy));
 	sp = q_max (sqrt (fpa_air.su * fpa_air.su + fpa_air.sv * fpa_air.sv), 0.01);
 	for (best = 1e9, i = 0; i < fpa_numstorms; i++)
 	{
