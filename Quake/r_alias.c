@@ -170,10 +170,10 @@ void R_SetupAliasFrame (entity_t *e, aliashdr_t *paliashdr, lerpdata_t *lerpdata
 			e->lerpstart = 0;
 		}
 	}
-	// fpa: the shovel follows the stroke (fpa_land.c): frame 0 at rest, the rest one stroke
-	if (e == &cl.viewent && paliashdr->numframes > 1 && FPA_DigFraction () >= 0.f)
+	// fpa: the shovel follows its stroke or its swing (fpa_land.c)
+	if (e == &cl.viewent && FPA_ShovelFrame () >= 0.f)
 	{
-		float p = q_min (FPA_DigFraction (), 0.9999f) * (paliashdr->numframes - 1);
+		float p = q_min (FPA_ShovelFrame (), paliashdr->numframes - 1.0001f);
 		lerpdata->pose1 = paliashdr->frames[(int) p].firstpose;
 		lerpdata->pose2 = paliashdr->frames[(int) p + 1].firstpose;
 		lerpdata->blend = p - (int) p;

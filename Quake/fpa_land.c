@@ -285,7 +285,12 @@ in reach before anywhere else, so a ditch is filled or dammed with the same key.
 
 cvar_t	fpa_digspeed = {"fpa_digspeed", "1", CVAR_NONE};	// how many times faster than life, for testing
 
-static qboolean	fpa_digkey;
+static qboolean	fpa_digkey, fpa_shovel;		// the key is down; the shovel is equipped
+static qboolean	fpa_shovelswings;			// the attack button swings it instead of digging
+static float	fpa_shovelswing = -1.f;		// how far through a swing, 0-1
+static float	fpa_digheld;				// seconds the key has been down, by the game's clock, which a hitch can't stretch
+#define SHOVEL_SWING	0.55f		// a swing's seconds
+#define DIG_TAP			0.25		// a shorter press of the key only takes the shovel up or puts it away
 static struct
 {
 	qboolean	on, cut, thrown, inhand;
@@ -295,11 +300,29 @@ static struct
 	string_t	was;				// what was in the hands
 } fpa_dig;
 
-static void FPA_DigDown_f (void) { fpa_digkey = true; }
-static void FPA_DigUp_f (void) { fpa_digkey = false; }
+static void FPA_DigDown_f (void)
+{
+	if (!fpa_digkey)
+		fpa_digheld = 0.f;
+	fpa_digkey = true;
+}
+
+static void FPA_DigUp_f (void)
+{
+	if (fpa_digkey && fpa_digheld < DIG_TAP)
+		fpa_shovel = !fpa_shovel;
+	fpa_digkey = false;
+}
+
+static void FPA_ShovelMode_f (void)
+{
+	if (fpa_shovel)
+		fpa_shovelswings = !fpa_shovelswings;
+}
 
 void FPA_DigInit (void)
 {
+	Cmd_AddCommand ("fpa_shovelmode", FPA_ShovelMode_f);
 	Cmd_AddCommand ("+fpa_dig", FPA_DigDown_f);
 	Cmd_AddCommand ("-fpa_dig", FPA_DigUp_f);
 	Cvar_RegisterVariable (&fpa_digspeed);
@@ -308,6 +331,12 @@ void FPA_DigInit (void)
 float FPA_DigFraction (void)
 {
 	return fpa_dig.on ? fpa_dig.t : -1.f;
+}
+
+// frames 0-32 of its model are a stroke, 32-48 a swing (shovel_blend.py)
+float FPA_ShovelFrame (void)
+{
+	return fpa_dig.on ? fpa_dig.t * 32.f : fpa_shovelswing >= 0.f ? 32.f + fpa_shovelswing * 16.f : -1.f;
 }
 
 float FPA_DigReach (void)
@@ -489,22 +518,41 @@ void FPA_DigFrame (edict_t *ent)
 {
 	if (!fpa_land.on)
 	{
-		fpa_dig.on = fpa_dig.inhand = false;
+		fpa_dig.on = fpa_dig.inhand = fpa_shovel = false;
+		fpa_shovelswing = -1.f;
 		return;
 	}
+	if (fpa_digkey)
+		fpa_digheld += host_frametime;
 	if (!fpa_dig.on)
 	{
-		if (!fpa_digkey || ent->v.health <= 0.f)
+		if ((!fpa_digkey && !fpa_shovel) || ent->v.health <= 0.f)
 		{
 			if (fpa_dig.inhand)
 				ent->v.weaponmodel = fpa_dig.was;
 			fpa_dig.inhand = false;
+			fpa_shovelswing = -1.f;
 			return;
 		}
 		if (!fpa_dig.inhand)
 			fpa_dig.was = ent->v.weaponmodel;
 		fpa_dig.inhand = true;
 		ent->v.weaponmodel = PR_SetEngineString ("progs/v_shovel.mdl");		// precached by our QuakeC
+		// the attack button digs with an equipped shovel, or swings it (user, 2026-12-25)
+		if (fpa_shovelswing >= 0.f)
+		{
+			fpa_shovelswing += host_frametime / SHOVEL_SWING;
+			if (fpa_shovelswing >= 1.f)
+				fpa_shovelswing = -1.f;
+			return;
+		}
+		if (fpa_shovel && fpa_shovelswings && ent->v.button0)
+		{
+			fpa_shovelswing = 0.f;		// nothing on a map of our own to hit yet
+			return;
+		}
+		if (!(fpa_shovel && ent->v.button0) && !(fpa_digkey && fpa_digheld >= DIG_TAP))
+			return;
 		if (!FPA_DigAim (ent))
 			return;
 		fpa_dig.on = true;
