@@ -123,7 +123,7 @@ float FPA_LandZ (float x, float y)
 	float	*v, u, w, *up;
 
 	if (!FPA_LandAt (x, y, &v, &u, &w))
-		return FPA_NO_LAND;
+		return fpa_far ? FPA_FarZ (x, y) : FPA_NO_LAND;
 	up = v + (fpa_land.w + 1) * 4;
 	// two triangles, as drawn (FPA_DrawLand)
 	if (u > w)
@@ -138,7 +138,14 @@ void FPA_LandSlope (float x, float y, float *out)
 
 	out[0] = out[1] = 0.f;
 	if (!FPA_LandAt (x, y, &v, &u, &w))
+	{
+		if (fpa_far)
+		{
+			out[0] = (FPA_FarZ (x + 8.f, y) - FPA_FarZ (x - 8.f, y)) / 16.f;
+			out[1] = (FPA_FarZ (x, y + 8.f) - FPA_FarZ (x, y - 8.f)) / 16.f;
+		}
 		return;
+	}
 	up = v + (fpa_land.w + 1) * 4;
 	for (k = 0; k < 2; k++)
 		out[k] = (v[1 + k] * (1.f - u) + v[5 + k] * u) * (1.f - w) + (up[1 + k] * (1.f - u) + up[5 + k] * u) * w;
@@ -193,7 +200,7 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 	float	r = q_min (FPA_FEET, -mins[0]), foot = mins[2], d[3], len, least, t0 = 0.f, t1 = 0.f, at[2], n[3], l;
 	int		i, k, steps;
 
-	if (!fpa_land.on || q_min (start[2], end[2]) + foot > fpa_land.highest + 1.f)
+	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? 40000.f : fpa_land.highest + 1.f))
 		return;
 	VectorSubtract (end, start, d);
 	len = sqrt (d[0] * d[0] + d[1] * d[1]);
@@ -715,7 +722,7 @@ void FPA_LandBind (void)
 	GL_BindNative (GL_TEXTURE25, GL_TEXTURE_2D, fpa_landmats);
 }
 
-void FPA_DrawPatches (const float (*patches)[4], int n)
+void FPA_DrawPatches (const float (*patches)[4], int n, int each)
 {
 	GLuint	buf;
 	GLbyte	*ofs;
@@ -735,7 +742,7 @@ void FPA_DrawPatches (const float (*patches)[4], int n)
 	GL_Upload (GL_SHADER_STORAGE_BUFFER, patches, n * sizeof (*patches), &buf, &ofs);
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*patches));
 	GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, fpa_landindexes);
-	GL_DrawElementsInstancedFunc (GL_TRIANGLES, FPA_LAND_PATCH * FPA_LAND_PATCH * 6, GL_UNSIGNED_SHORT, NULL, n);
+	GL_DrawElementsInstancedFunc (GL_TRIANGLES, FPA_LAND_PATCH * FPA_LAND_PATCH * 6, GL_UNSIGNED_SHORT, NULL, n / each);
 }
 
 void FPA_DrawLand (int pass)
@@ -778,6 +785,6 @@ void FPA_DrawLand (int pass)
 	FPA_LandBind ();
 	if (fpa_watertexture)
 		GL_BindNative (GL_TEXTURE26, GL_TEXTURE_2D, fpa_watertexture);
-	FPA_DrawPatches (sent, n);
+	FPA_DrawPatches (sent, n, 1);
 	GL_EndGroup ();
 }

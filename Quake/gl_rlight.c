@@ -3136,7 +3136,7 @@ void FPA_BuildLightGrid (void)
 	int		x, y, z, i, requested[3];
 	qboolean	clamped = false;
 	byte	*cells, *whole;
-	vec3_t	p;
+	vec3_t	p, from, to;
 	mleaf_t	*leaf;
 
 	FPA_LoadFixedLights ();
@@ -3150,12 +3150,26 @@ void FPA_BuildLightGrid (void)
 	fpa_gridcell = FPA_IsLevel (cl.worldmodel->name) ? 32 : 8;
 	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
 	FPA_LandLoad (cl.worldmodel->name, false);
+	FPA_FarStart (cl.worldmodel);
 	FPA_PlantsLoad (cl.worldmodel->name);
 	FPA_StrawLoad (cl.worldmodel->name);
+	if (fpa_far)
+	{	// only the fine land, with a cell or two of sky and wide land round it
+		float	low = 1e6f;
+		for (i = 0; i < (fpa_land.w + 1) * (fpa_land.h + 1); i++)
+			low = q_min (low, fpa_land.v[i][0]);
+		VectorSet (from, fpa_land.org[0] - 16.f, fpa_land.org[1] - 16.f, low - 56.f);
+		VectorSet (to, fpa_land.org[0] + fpa_land.w * 8 + 16.f, fpa_land.org[1] + fpa_land.h * 8 + 16.f, 656.f);
+	}
+	else
+	{
+		VectorCopy (cl.worldmodel->mins, from);
+		VectorCopy (cl.worldmodel->maxs, to);
+	}
 	for (i = 0; i < 3; i++)
 	{
-		fpa_gridorigin[i] = floor (cl.worldmodel->mins[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
-		requested[i] = (int) ceil ((cl.worldmodel->maxs[i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
+		fpa_gridorigin[i] = floor (from[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
+		requested[i] = (int) ceil ((to[i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
 		fpa_gridsize[i] = CLAMP (1, requested[i], FPA_GRID_MAX);
 		if (requested[i] != fpa_gridsize[i])
 			clamped = true;
@@ -3169,10 +3183,15 @@ void FPA_BuildLightGrid (void)
 				p[1] = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL;
 				p[2] = fpa_gridorigin[2] + (z + 0.5f) * FPA_GRID_CELL;
 				leaf = Mod_PointInLeaf (p, cl.worldmodel);
-				if (fpa_land.on && p[2] < fpa_land.highest && p[2] < FPA_LandZ (p[0], p[1]))
+				if (fpa_land.on && (p[2] < fpa_land.highest || fpa_far) && p[2] < FPA_LandZ (p[0], p[1]))
 				{
 					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
 					cells[i+3] = 255;
+				}
+				else if (fpa_far && (z == fpa_gridsize[2] - 1 || x < 2 || y < 2 || x >= fpa_gridsize[0] - 2 || y >= fpa_gridsize[1] - 2))
+				{	// past the grid's edge there is only sky
+					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
+					cells[i+3] = FPA_SKY_ALPHA;
 				}
 				else if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
 				{
@@ -3703,6 +3722,7 @@ void FPA_SetFrameLightGrid (void)
 
 	FPA_SetupSky ();
 	FPA_LandFrame ();
+	FPA_FarFrame ();
 	FPA_WaterFrame (r_framedata.fpaskyhorizon[3], fpa_ground.table);
 	FPA_SkyViewport (&vx, &vy, &vw, &vh);
 	r_framedata.fpaskyview[0] = (float) vx;
@@ -5048,11 +5068,17 @@ void FPA_SetupSky (void)
 	t = q_min (sight, 120.f - 95.f * rain - 100.f * snow);			// how far into the sky, from here
 	sight = q_min (sight, 120.f - 95.f * steady - 100.f * snow);	// the storms' rain thickens the air only where it falls (FPA_SetRain)
 	r_framedata.skyfogdata[3] = CLAMP (0.f, (100.f - t) / 90.f, 1.f);
+	if (fpa_far)
+	{	// open country: a clear day shows it for kilometers (the far land pales it by itself), weather closes it in by degrees
+		sight = 4000.f * powf (fpa_fogsight / 4000.f, fog) * powf (25.f / 4000.f, steady) * powf (20.f / 4000.f, snow);
+		if (fog <= 0.f)
+			r_framedata.skyfogdata[3] = CLAMP (0.f, (100.f - q_min (100.f, 120.f - 95.f * rain - 100.f * snow)) / 90.f, 1.f);
+	}
 	if (t < 100.f || r_framedata.fparain[0][3] > 0.f)
 	{
 		float c = (r_framedata.fpaskylight[0] + r_framedata.fpaskylight[1] + r_framedata.fpaskylight[2])
 			/ 3.f * q_max (fpa_bounce.value, 1.f) * 1.3f + 0.015f + fpa_flash * 0.4f;
-		t = sight < 100.f ? 3.32f / (sight * FPA_SQUARE * sight * FPA_SQUARE) : 0.f;
+		t = sight < (fpa_far ? 3900.f : 100.f) ? 3.32f / (sight * FPA_SQUARE * sight * FPA_SQUARE) : 0.f;
 		for (i = 0; i < 3; i++)
 			r_framedata.fogdata[i] = r_framedata.skyfogdata[i] = q_min (c * (i == 2 ? 1.03f : 1.f), 1.f);
 		r_framedata.fogdata[3] = t;

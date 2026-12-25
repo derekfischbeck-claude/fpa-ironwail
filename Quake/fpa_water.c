@@ -764,6 +764,8 @@ float FPA_WaterZ (float x, float y)
 	int		ix, iy, k;
 	float	sum = 0.f, all = 0.f;
 
+	if (fpa_far && (x < fpa_land.org[0] || y < fpa_land.org[1] || x > fpa_land.org[0] + fpa_land.w * FPA_LAND_CELL || y > fpa_land.org[1] + fpa_land.h * FPA_LAND_CELL))
+		return FPA_FarWater (x, y);
 	x = (x - fpa_land.org[0]) / FPA_LAND_CELL;
 	y = (y - fpa_land.org[1]) / FPA_LAND_CELL;
 	if (!fpa_water.on || !fpa_land.on || x < 0.f || y < 0.f || x >= fpa_water.w - 1 || y >= fpa_water.h - 1)
@@ -947,7 +949,7 @@ void FPA_DrawWater (void)
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
 	GL_Uniform3iFunc (0, view[0], view[1], !hide ? 0 : gl_clipcontrol_able ? 1 : -1);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_NO_ZTEST | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
-	FPA_DrawPatches (sent, n);
+	FPA_DrawPatches (sent, n, 1);
 	GL_BindFramebufferFunc (GL_FRAMEBUFFER, target);
 	glViewport (view[0], view[1], view[2], view[3]);
 
@@ -956,6 +958,6 @@ void FPA_DrawWater (void)
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
 	GL_Uniform2fFunc (0, view[0], view[1]);
 	GL_SetState (GLS_BLEND_ALPHA | GLS_CULL_NONE | GLS_ATTRIBS (0));
-	FPA_DrawPatches (sent, n);
+	FPA_DrawPatches (sent, n, 1);
 	GL_EndGroup ();
 }

@@ -715,7 +715,10 @@ void R_DrawBrushModels (entity_t **ents, int count)
 		}
 		R_DrawBrushModels_Real (ents, count, BP_SOLID, translucent);
 		if (ents[0] == &cl_entities[0])
+		{
 			FPA_DrawLand (2);
+			FPA_DrawFar ();
+		}
 		R_DrawBrushModels_Real (ents, count, BP_ALPHATEST, translucent);
 	}
 	else

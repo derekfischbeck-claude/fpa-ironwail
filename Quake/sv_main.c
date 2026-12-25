@@ -2012,6 +2012,7 @@ void SV_SpawnServer (const char *server)
 	}
 	sv.models[1] = sv.worldmodel;
 	FPA_LandLoad (sv.modelname, true); // fpa
+	FPA_FarStart (sv.worldmodel); // fpa
 
 //
 // clear world interaction links

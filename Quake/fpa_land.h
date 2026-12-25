@@ -43,8 +43,18 @@ void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t 
 void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a walking body has moved
 void		FPA_LandFrame (void);			// gl_rlight.c: what changed goes to the card and into the light
 void		FPA_LandBind (void);
-void		FPA_DrawPatches (const float (*patches)[4], int n);	// patches of squares, by their first corners; the program places them
+void		FPA_DrawPatches (const float (*patches)[4], int n, int each);	// patches of squares, by their first corners, each of them so many vec4s; the program places them
 void		FPA_DrawLand (int pass);		// r_world.c, as the brush models: 0 depth, 1 spots found, 2 drawn
+
+// fpa_far.c: the wide land round it, to the horizon
+#define FPA_FAR_CELL	16		// units a square, the nearest ring's
+extern qboolean	fpa_far;		// this map has it
+struct qmodel_s;
+void		FPA_FarStart (const struct qmodel_s *world);
+float		FPA_FarZ (float x, float y);	// how high it is there
+float		FPA_FarWater (float x, float y);	// the lake or the sea over it, FPA_NO_LAND where it is dry
+void		FPA_FarFrame (void);
+void		FPA_DrawFar (void);
 
 // digging, one stroke of the shovel after another: +fpa_dig held, or +attack with the shovel
 // equipped, which a tap of +fpa_dig does

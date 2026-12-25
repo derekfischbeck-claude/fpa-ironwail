@@ -358,6 +358,8 @@ void GL_CreateShaders (void)
 	glprogs.fpa_landfind = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land finds spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2; FPA_LAND 1"); // fpa
 	for (mode = 0; mode < 2; mode++)
 		glprogs.fpa_land[mode] = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS %d; FPA_LAND 1", mode); // fpa
+	glprogs.fpa_far = GL_CreateProgram (fpa_far_vertex_shader, fpa_far_fragment_shader, "fpa far land"); // fpa
+	glprogs.fpa_farshade = GL_CreateComputeProgram (fpa_farshade_compute_shader, "fpa far shadows"); // fpa
 	glprogs.fpa_spots = GL_CreateComputeProgram (fpa_spots_compute_shader, "fpa light by the spot"); // fpa
 
 	for (dither = 0; dither < 2; dither++)

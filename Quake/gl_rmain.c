@@ -841,7 +841,7 @@ void R_SetFrustum (void)
 	h = 1.f / tanf (DEG2RAD (r_fovy) * 0.5f);
 	d = 12.f * q_min (w, h);
 	znear = CLAMP (0.5f, d, 4.f);
-	zfar = gl_farclip.value;
+	zfar = fpa_far ? q_max (gl_farclip.value, 600000.f) : gl_farclip.value;	// fpa: the wide land goes to the horizon
 
 	GL_FrustumMatrix(r_matproj, DEG2RAD(r_fovx), DEG2RAD(r_fovy), znear, zfar);
 
