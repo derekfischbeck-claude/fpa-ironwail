@@ -1566,6 +1566,7 @@ void FPA_DrawPanel (void)
 	int		i, v;
 	double	days = 365. / (4 * fpa_seasondays);	// of the real year's, in a game day (user, 2026-12-25)
 
+	FPA_DrawStarNames ();
 	FPA_DrawRadar ();
 	if (!fpa_panel || !fpa_heldrows[0])
 		return;

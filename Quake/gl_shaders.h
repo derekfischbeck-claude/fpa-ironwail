@@ -914,24 +914,44 @@ NOISE_FUNCTIONS
 "	return s / 0.9375;\n"\
 "}\n"\
 "\n"\
-"// a field of small puffs running into one another (altocumulus,\n"\
-"// cirrocumulus): lumpy noise cut softly, so the puffs merge where the field is\n"\
-"// thick (g near 1) and break into separate tufts at its thin edges; x how much\n"\
-"// cloud, y its shading (lit on the sun's side, grayer where it is thick)\n"\
-"float FPA_Puffs(vec2 p, float px)\n"\
+"// small rounded puffs of about one size, side by side in rows (altocumulus,\n"\
+"// cirrocumulus): one a cell, a little out of place, melting into its neighbors\n"\
+"// where the field is thick (g near 1) and shrinking to crumbs at its thin edges.\n"\
+"// x how much puff is here, yz which way the nearest one's middle lies\n"\
+"vec3 FPA_PuffsOf(vec2 p, vec2 cells)\n"\
 "{\n"\
-"	return FPA_Noise(p) * 0.6 + mix(0.5, FPA_Noise(p * 2.1 + 3.7), FPA_Keep(px * 2.1)) * 0.27 + mix(0.5, FPA_Noise(p * 4.3 + 7.1), FPA_Keep(px * 4.3)) * 0.13;\n"\
+"	vec2 i = floor(p) + cells, f = fract(p), to = vec2(0.);\n"\
+"	float s = 0.;\n"\
+"	for (int y = -1; y <= 1; y++)\n"\
+"		for (int x = -1; x <= 1; x++)\n"\
+"		{\n"\
+"			vec2 g = vec2(x, y);\n"\
+"			vec2 o = g + 0.5 - f + (vec2(FPA_Hash(vec3(i + g, 7.)), FPA_Hash(vec3(i + g, 11.))) - 0.5) * vec2(0.36, 0.44);\n"\
+"			float r = 0.8 + 0.4 * FPA_Hash(vec3(i + g, 13.));\n"\
+"			float v = max(r - dot(o * o, vec2(1.25, 0.8)) / 0.95, 0.);\n"\
+"			v *= v * v;\n"\
+"			s += v;\n"\
+"			to += v * o;\n"\
+"		}\n"\
+"	return vec3(pow(s, 1. / 3.), to / (s + 0.02));\n"\
 "}\n"\
 "\n"\
+"// x how much cloud, y its shading: gray below where it is thick, lit on the\n"\
+"// sun's side; sd the way to the sun, px cells a sky pixel\n"\
 "vec2 FPA_ScaleCloud(vec2 p, vec2 sd, float g, float px)\n"\
 "{\n"\
 "	float thin = smoothstep(0.02, 0.2, g), k = FPA_Keep(px);\n"\
-"	vec2 far = vec2(0.73 * g * thin, 0.85);	// the puffs' average, measured over the pattern\n"\
-"	if (k <= 0.)\n"\
+"	vec2 far = vec2(0.73 * g * thin, 0.86);	// the puffs' average, measured over the pattern\n"\
+"	if (k <= 0. || thin <= 0.)\n"\
 "		return far;\n"\
-"	float d = FPA_Puffs(p, px), ds = FPA_Puffs(p + sd * 0.3, px);\n"\
-"	float body = smoothstep(0.66 - 0.36 * g, 0.8 - 0.3 * g, d) * thin;\n"\
-"	float shade = clamp(0.8 + (d - ds) * 2.5, 0.5, 1.15) * (1. - 0.3 * smoothstep(0.7, 0.9, d));\n"\
+"	vec2 q = p + vec2(FPA_Noise(p * 0.22 + vec2(31., 0.)), FPA_Noise(p * 0.22 + vec2(0., 47.))) * 1.5;	// rows that wander\n"\
+"	float rough = mix(0., FPA_Noise(p * 2.3 + 3.7) - 0.5, FPA_Keep(px * 2.3)) * 0.62 + mix(0., FPA_Noise(p * 5.1 + 7.1) - 0.5, FPA_Keep(px * 5.1)) * 0.42;\n"\
+"	vec3 d = FPA_PuffsOf(q, FPA_PatA);\n"\
+"	if (FPA_PatT > 0.)\n"\
+"		d = mix(d, FPA_PuffsOf(q, FPA_PatB), FPA_PatT);\n"\
+"	float m = d.x + rough * 0.5 - (1.08 - 0.43 * g);	// as much cloud as the field asks: 0.73 g of it\n"\
+"	float body = smoothstep(-0.1, 0.34, m) * thin;\n"\
+"	float shade = clamp(0.95 - 0.44 * smoothstep(0.05, 0.6, m) - 0.5 * dot(d.yz, sd) + rough * 0.45, 0.5, 1.12);\n"\
 "	return mix(far, vec2(body, shade), k);\n"\
 "}\n"\
 "// the distance to the nearest of points scattered one a cell: puffs and cells\n"\
@@ -1113,7 +1133,7 @@ NOISE_FUNCTIONS
 "		{\n"\
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
 "			float g = clamp(FPA_Fbm(uv * 0.5, px * 0.5) * 1.6 - 1.05 + high.w, 0., 1.);\n"\
-"			vec2 sc = FPA_ScaleCloud(q * vec2(16., 22.) + vec2(0., 0.9 * sin(q.x * 4.5)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g, px * 22.);	// grains under a degree (WMO)\n"\
+"			vec2 sc = FPA_ScaleCloud(q * vec2(18., 22.) + vec2(0., 0.9 * sin(q.x * 4.5)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g, px * 22.);	// grains under a degree (WMO)\n"\
 "			a = max(a, sc.x * 0.7);\n"\
 "		}\n"\
 "		a = mix(min(high.y * 0.5 + high.z * 0.35 + high.w * 0.4, 1.), a, smoothstep(0.03, 0.3, h));\n"\
@@ -1155,7 +1175,7 @@ NOISE_FUNCTIONS
 "			vec2 q = vec2(dot(uv, w), dot(uv, vec2(-w.y, w.x)));\n"\
 "			// in wavy rows across the wind, closing up where the field is thick\n"\
 "			float g = clamp(FPA_Fbm(uv * 0.3, px * 0.3) * 1.6 - 1.05 + mid.w, 0., 1.);\n"\
-"			vec2 sc = FPA_ScaleCloud(q * vec2(6., 9.) + vec2(0., 0.5 * sin(q.x * 1.3)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g, px * 9.);\n"\
+"			vec2 sc = FPA_ScaleCloud(q * vec2(8., 10.) + vec2(0., 0.5 * sin(q.x * 1.3)), vec2(dot(sd, w), dot(sd, vec2(-w.y, w.x))), g, px * 10.);\n"\
 "			tau += 6. * sc.x * sc.x;\n"\
 "			shade = mix(shade, sc.y, sc.x);\n"\
 "			a = max(a, sc.x * 0.95);\n"\

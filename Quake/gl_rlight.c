@@ -3586,6 +3586,7 @@ cvar_t	fpa_upwindspeed = {"fpa_upwindspeed", "-1", CVAR_NONE};
 // cumulus, stratocumulus, stratus, nimbostratus, cumulonimbus, altocumulus,
 // altostratus, cirrus, cirrostratus, cirrocumulus (e.g. "0 0 0 0 0 0.8" a
 // mackerel sky); empty: the clouds of the weather
+cvar_t	fpa_starnames = {"fpa_starnames", "0", CVAR_NONE};	// testing: the constellations' names over the sky (Esc menu)
 cvar_t	fpa_cloudtest = {"fpa_cloudtest", "", CVAR_NONE};
 // the server's clouds (its `clouds` line): each kind's cover, 0-100, in the
 // same order; empty: none sent, the clouds of the weather
@@ -5466,6 +5467,64 @@ static void FPA_SetStorms (void)
 
 /*
 =============
+FPA_DrawStarNames
+
+For testing (user, 2026-12-25), from the Esc menu, off at every start: the names
+of the constellations and the brightest stars, on those now over the horizon that
+the ground and houses don't hide. Not part of the game
+=============
+*/
+void FPA_DrawStarNames (void)
+{
+	const double lat = DEG2RAD (FPA_LATITUDE);
+	const float *X = r_framedata.fpanight;
+	vec3_t	pole = {0.f, (float) cos (lat), (float) sin (lat)}, Y, d, p, hit;
+	float	dim = 8.f * q_max (1.f, floor (glheight / 720.f));
+	char	line[32];
+	int		i, j;
+
+	if (!fpa_starnames.value || key_dest == key_menu || !cl.worldmodel || !X[3] || r_framedata.fpanightb[1] < 1.f)
+		return;		// none with the sun up
+	GL_SetCanvas (CANVAS_DEFAULT);
+	CrossProduct (pole, X, Y);
+	for (i = 0; i < (int) countof (fpa_skynames); i++)
+	{
+		double	ra = fpa_skynames[i].ra * 2.0 * M_PI / 65536.0, dec = fpa_skynames[i].dec * M_PI / 2.0 / 32767.0;
+		float	c[4], x, y;
+		mleaf_t	*leaf;
+
+		for (j = 0; j < 3; j++)
+			d[j] = (float) (cos (dec) * cos (ra) * X[j] + cos (dec) * sin (ra) * Y[j] + sin (dec) * pole[j]);
+		FPA_Refract (d);
+		if (d[2] < 0.03f)
+			continue;
+		VectorMA (r_refdef.vieworg, 16384.f, d, p);
+		TraceLine (r_refdef.vieworg, p, hit);
+		VectorMA (hit, -2.f, d, hit);
+		leaf = Mod_PointInLeaf (hit, cl.worldmodel);
+		if (leaf->contents != CONTENTS_SKY)
+			continue;
+		for (j = 0; j < 4; j++)
+			c[j] = r_matviewproj[j] * p[0] + r_matviewproj[4 + j] * p[1] + r_matviewproj[8 + j] * p[2] + r_matviewproj[12 + j];
+		if (c[3] <= 0.f || fabs (c[0]) > c[3] || fabs (c[1]) > c[3])
+			continue;
+		x = r_refdef.vrect.x + (0.5f + 0.5f * c[0] / c[3]) * r_refdef.vrect.width;
+		y = r_refdef.vrect.y + (0.5f - 0.5f * c[1] / c[3]) * r_refdef.vrect.height;
+		q_strlcpy (line, fpa_skynames[i].name, sizeof (line));
+		if (!fpa_skynames[i].star)		// a constellation: gold, over its middle
+		{
+			x -= strlen (line) * dim * 0.5f;
+			for (j = 0; line[j]; j++)
+				line[j] |= 128;
+		}
+		else
+			x += dim;
+		Draw_StringEx (x, y - dim * 0.5f, dim, line);
+	}
+}
+
+/*
+=============
 FPA_MakeStars
 
 The real stars (fpa_stars.h) in one texture for the sky's shader: the sky as six
@@ -5737,6 +5796,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_driftstrength);
 	Cvar_RegisterVariable (&fpa_upwindfrom);
 	Cvar_RegisterVariable (&fpa_upwindspeed);
+	Cvar_RegisterVariable (&fpa_starnames);
 	Cvar_RegisterVariable (&fpa_cloudtest);
 	Cvar_RegisterVariable (&fpa_strike);
 	Cvar_RegisterVariable (&fpa_stormtest);

@@ -1155,6 +1155,7 @@ enum
 	MAIN_MODS,
 	MAIN_HELP,
 	MAIN_QUIT,
+	MAIN_STARNAMES, // fpa: for testing
 
 	MAIN_ITEMS,
 };
@@ -1201,6 +1202,8 @@ void M_Main_Draw (void)
 	}
 	else
 		M_DrawTransPic (72, 32, Draw_CachePic ("gfx/mainmenu.lmp"));
+
+	M_PrintEx (74, 32 + (MAIN_STARNAMES - !m_main_mods) * 20 + 4, 12, va ("Star names: %s", Cvar_VariableValue ("fpa_starnames") ? "On" : "Off")); // fpa
 
 	cursor = m_main_cursor;
 	if (!m_main_mods && cursor > MAIN_MODS)
@@ -1268,6 +1271,10 @@ void M_Main_Key (int key)
 
 		case MAIN_QUIT:
 			M_Menu_Quit_f ();
+			break;
+
+		case MAIN_STARNAMES: // fpa
+			Cvar_SetValue ("fpa_starnames", !Cvar_VariableValue ("fpa_starnames"));
 			break;
 		}
 	}
