@@ -66,7 +66,7 @@ static float FarNoise (float x, float y, float size, unsigned seed)
 
 static float FarSmooth (float a, float b, float x)
 {
-	x = CLAMP (0.f, (x - a) / (b - a), 1.f);
+	x = CLAMP (0.f, (x - a) / (b - a), 1.f);	// (a above b: it falls)
 	return x * x * (3.f - 2.f * x);
 }
 
@@ -158,11 +158,39 @@ static float FarMake (float x, float y)
 
 #define FAR_MOD(i)	(((i) % FAR_N + FAR_N) % FAR_N)
 
+static THREAD_LOCAL struct { int at[2], w, h; float *z; } far_held;
+
+void FPA_FarHold (const float *mins, const float *maxs)
+{
+	int		x, y;
+	float	*z;
+
+	free (far_held.z);
+	far_held.z = NULL;
+	if (!mins || !fpa_far)
+		return;
+	for (x = 0; x < 2; x++)
+		far_held.at[x] = (int) floorf (mins[x] / FPA_FAR_CELL) - 2;
+	far_held.w = (int) floorf (maxs[0] / FPA_FAR_CELL) + 4 - far_held.at[0];
+	far_held.h = (int) floorf (maxs[1] / FPA_FAR_CELL) + 4 - far_held.at[1];
+	z = (float *) malloc (far_held.w * far_held.h * sizeof (float));
+	for (y = 0; y < far_held.h; y++)
+		for (x = 0; x < far_held.w; x++)
+			z[y * far_held.w + x] = FarMake ((far_held.at[0] + x) * (float) FPA_FAR_CELL, (far_held.at[1] + y) * (float) FPA_FAR_CELL);
+	far_held.z = z;
+}
+
 static float FarCorner (int x, int y)	// of the finest ring's squares
 {
 	farring_t	*r = &far_rings[0];
 
-	if (r->on && abs (x - r->at[0]) < FAR_N / 2 && abs (y - r->at[1]) < FAR_N / 2)
+	if (far_held.z)
+	{
+		int		ix = x - far_held.at[0], iy = y - far_held.at[1];
+		if (ix >= 0 && iy >= 0 && ix < far_held.w && iy < far_held.h)
+			return far_held.z[iy * far_held.w + ix];
+	}
+	else if (r->on && abs (x - r->at[0]) < FAR_N / 2 && abs (y - r->at[1]) < FAR_N / 2)
 		return r->z[FAR_MOD (y) * FAR_N + FAR_MOD (x)];
 	return FarMake (x * (float) FPA_FAR_CELL, y * (float) FPA_FAR_CELL);
 }
@@ -388,6 +416,72 @@ void FPA_FarFrame (void)
 	}
 }
 
+// the hills' shadows, each ring's middle and squares, for the program in use (its texture 2, uniforms 20 on)
+void FPA_FarShadeUse (void)
+{
+	int		i;
+
+	GL_Uniform1iFunc (19, fpa_far && far_shades);
+	if (!fpa_far || !far_shades)
+		return;
+	GL_BindNative (GL_TEXTURE2, GL_TEXTURE_2D_ARRAY, far_shades);
+	for (i = 0; i < FAR_LEVELS; i++)
+		GL_Uniform4fFunc (20 + i, (float) far_rings[i].at[0], (float) far_rings[i].at[1], (float) (FPA_FAR_CELL << i), 0.f);
+}
+
+// what the map says of a place
+static qboolean FarSeen (float x, float y, float *s)
+{
+	float		u = (x - far_map.org) / far_map.cell, v = (y - far_map.org) / far_map.cell, share[4];
+	int			k, ix = (int) u, iy = (int) v;
+
+	if (ix < 1 || iy < 1 || ix > far_map.n - 3 || iy > far_map.n - 3)
+		return false;
+	u -= ix; v -= iy;
+	share[0] = (1.f - u) * (1.f - v); share[1] = u * (1.f - v); share[2] = (1.f - u) * v; share[3] = u * v;
+	for (k = 0; k < 8; k++)
+		s[k] = (share[0] * far_map.seen[iy * far_map.n + ix][k] + share[1] * far_map.seen[iy * far_map.n + ix + 1][k]
+			+ share[2] * far_map.seen[(iy + 1) * far_map.n + ix][k] + share[3] * far_map.seen[(iy + 1) * far_map.n + ix + 1][k]) / 32767.f;
+	return true;
+}
+
+qboolean FPA_FarGrows (float x, float y)
+{
+	float	s[8], z;
+
+	if (!fpa_far || (x > far_box[0] && x < far_box[2] && y > far_box[1] && y < far_box[3]))
+		return true;
+	if (!FarSeen (x, y, s) || s[0] * s[0] + s[1] * s[1] < 0.019f * 0.019f)
+		return false;		// a road: 60 units each side of its middle (gl_shaders.h fpa_far_fragment_shader)
+	z = FPA_FarZ (x, y);
+	return z < 9000.f && FPA_FarWater (x, y) == FPA_NO_LAND && FPA_FarWater (x + 24.f, y) == FPA_NO_LAND && FPA_FarWater (x, y + 24.f) == FPA_NO_LAND
+		&& s[4] < 0.3f + 0.7f * FarNoise (x, y, 60.f, 31);
+}
+
+qboolean FPA_FarWood (float x, float y, fpawood_t *w)
+{
+	float		m[3], z, slope[2], copse, s[8];
+
+	if ((x > far_box[0] - 160.f && x < far_box[2] + 160.f && y > far_box[1] - 160.f && y < far_box[3] + 160.f) || !FarSeen (x, y, s))
+		return false;
+	if (s[0] * s[0] + s[1] * s[1] < 0.045f * 0.045f || FPA_FarWater (x, y) != FPA_NO_LAND)
+		return false;		// a road's verge, or water
+	FarMap (x, y, m);
+	z = FPA_FarZ (x, y);
+	slope[0] = (FPA_FarZ (x + 60.f, y) - z) / 60.f;
+	slope[1] = (FPA_FarZ (x, y + 60.f) - z) / 60.f;
+	z += 1800.f * (FarNoise (x, y, 2200.f, 20) - 0.5f);
+	copse = FarSmooth (0.66f, 0.76f, 0.7f * FarNoise (x, y, 2400.f, 21) + 0.3f * FarNoise (x, y, 700.f, 22));
+	w->thick = 0.006f + 0.30f * copse * (1.f - s[3]) + 0.92f * s[2] * (0.55f + 0.45f * FarSmooth (0.25f, 0.45f, FarNoise (x, y, 900.f, 23)));
+	w->thick += 0.55f * FarSmooth (0.12f, 0.3f, s[5]) * FarSmooth (0.35f, 0.55f, FarNoise (x, y, 1900.f, 24)) * (1.f - s[3]);		// the mountains' feet, up to where trees stop
+	w->thick = w->thick * (1.f - s[3] * 0.9f) * (1.f - s[4]) + 0.035f * s[4];
+	w->thick *= FarSmooth (9500.f, 6500.f, z) * FarSmooth (0.95f, 0.7f, sqrtf (slope[0] * slope[0] + slope[1] * slope[1]));
+	w->spruce = CLAMP (0.04f, 0.12f + FarSmooth (20000.f, 75000.f, y) * 0.65f + z / 9000.f + 0.5f * (FarNoise (x, y, 3000.f, 25) - 0.5f), 0.97f);
+	w->wet = s[4];
+	w->size = 1.f - 0.45f * FarSmooth (4500.f, 9000.f, z);
+	return w->thick > 0.f;
+}
+
 /*
 =============
 FPA_DrawFar
@@ -436,6 +530,7 @@ void FPA_DrawFar (void)
 	GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D_ARRAY, far_mapped);
 	GL_Uniform4fvFunc (1, 1, far_map.lakebox);
 	GL_Uniform4fFunc (2, far_map.sea, far_map.lake, far_map.org, far_map.cell * far_map.n);
+	FPA_GrassLightUse (9);
 	FPA_DrawPatches (sent, n, 2);
 	GL_EndGroup ();
 }

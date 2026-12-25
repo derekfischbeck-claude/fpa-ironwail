@@ -127,20 +127,25 @@ typedef struct
 	char		name[32];
 	float		origin[2], yaw, z;
 	int			look;				// the skin its place gives it, -1 the season's
+	int			size;				// an entity's scale; 0 as it was made
 	entity_t	ent;
 } fpaprop_t;
 
-static fpaprop_t	fpa_props[FPA_MAX_PROPS];
+static fpaprop_t	fpa_propsets[2][FPA_MAX_PROPS], *fpa_props = fpa_propsets[0];	// those there now, and those of the grid being made (gl_rlight.c FPA_ApartFrame)
 
 qboolean FPA_IsProp (const entity_t *e)
 {
-	return (const byte *) e >= (const byte *) fpa_props && (const byte *) e < (const byte *) (fpa_props + FPA_MAX_PROPS);
+	return (const byte *) e >= (const byte *) fpa_propsets && (const byte *) e < (const byte *) (fpa_propsets + 2);
 }
 int FPA_PropNumber (const entity_t *e)
 {
-	return (int) (((const byte *) e - (const byte *) fpa_props) / sizeof (fpaprop_t));
+	return (int) (((const byte *) e - (const byte *) fpa_propsets) / sizeof (fpaprop_t)) % FPA_MAX_PROPS;
 }
 static int			fpa_numprops;
+static int			fpa_numown, fpa_nextprops;	// the map's own of them, the first; how many the next set has
+static int			fpa_wears;			// the season their leaves show
+static THREAD_LOCAL const fpaprop_t	*fpa_useprops;	// the thread that makes the next grid: the next set
+static SDL_mutex	*fpa_crownlock;
 static float		fpa_posts[FPA_MAX_POSTS][4];	// what stands in the snow: x, y, radius, height
 static int			fpa_numposts = -1;			// -1 until worked out for these props
 static qboolean		fpa_planted;				// they are the map's own (FPA_PlantsLoad)
@@ -918,10 +923,36 @@ typedef struct
 static fpacrown_t	**fpa_crowns;
 static int			fpa_numcrowns;
 
-static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
+/*
+=============
+FPA_ModelFile
+
+A plant's model as it lies on the disk, kept: the thread that makes the light's grid reads its
+leaves and may not open files (they share the pak's handle), so all of them are read as a map is
+loaded
+=============
+*/
+static byte *FPA_ModelFile (const char *name)
+{
+	static struct { char name[32]; byte *file; } files[128];
+	static int	num;
+	int			i;
+	char		path[64];
+
+	for (i = 0; i < num; i++)
+		if (!strcmp (files[i].name, name))
+			return files[i].file;
+	if (fpa_useprops || num == (int) countof (files))
+		return NULL;
+	q_snprintf (path, sizeof (path), "progs/%s.mdl", name);
+	files[num].file = COM_LoadMallocFile (path, NULL);
+	q_strlcpy (files[num].name, name, sizeof (files[num].name));
+	return files[num++].file;
+}
+
+static const fpacrown_t *FPA_CrownFind (const fpaprop_t *p)
 {
 	int			i, j, k, n, size;
-	char		path[64];
 	byte		*buf, *at, *skin;
 	mdl_t		*m;
 	stvert_t	*st;
@@ -938,8 +969,7 @@ static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
 	fpa_crowns[fpa_numcrowns++] = c;
 	q_strlcpy (c->name, p->name, sizeof (c->name));
 	c->skin = p->ent.skinnum;
-	q_snprintf (path, sizeof (path), "progs/%s.mdl", p->name);
-	buf = COM_LoadMallocFile (path, NULL);
+	buf = FPA_ModelFile (p->name);
 	if (!buf)
 		return c;
 	m = (mdl_t *) buf;
@@ -988,7 +1018,6 @@ static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
 				c->up[y * FPA_CROWN_SIDE + x] += o[2] * area / (n * n) / (FPA_CROWN_CELL * FPA_CROWN_CELL);
 			}
 	}
-	free (buf);
 	for (i = n = 0, clear = 0.f; i < FPA_CROWN_SIDE * FPA_CROWN_SIDE; i++)
 		if (c->layers[i] > 0.f)
 		{
@@ -996,7 +1025,20 @@ static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
 			clear += exp (-c->layers[i]);
 			n++;
 		}
-	Con_DPrintf ("FPA: crown %s skin %d: %d squares, %.0f%% open\n", c->name, c->skin, n, 100.f * clear / q_max (n, 1));
+	if (!fpa_useprops)
+		Con_DPrintf ("FPA: crown %s skin %d: %d squares, %.0f%% open\n", c->name, c->skin, n, 100.f * clear / q_max (n, 1));
+	return c;
+}
+
+static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
+{
+	const fpacrown_t	*c;
+
+	if (fpa_crownlock)
+		SDL_LockMutex (fpa_crownlock);
+	c = FPA_CrownFind (p);
+	if (fpa_crownlock)
+		SDL_UnlockMutex (fpa_crownlock);
 	return c;
 }
 
@@ -1004,36 +1046,39 @@ static const fpacrown_t *FPA_CrownOf (const fpaprop_t *p)
 // and branch are over it, and how high; false when nothing has changed (all: do it anyway)
 qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell, qboolean all)
 {
-	static int	done, mark;
+	static THREAD_LOCAL int	done, mark;
+	const fpaprop_t	*props = fpa_useprops ? fpa_useprops : fpa_props;
 	int			i, x, y, k, now = 0, n = q_max (1, (int) (cell / FPA_CROWN_CELL));
-	int			num = cl.worldmodel && fpa_planted != FPA_IsLevel (cl.worldmodel->name) ? fpa_numprops : 0;	// no other map shows them
+	int			num = cl.worldmodel && fpa_planted != FPA_IsLevel (cl.worldmodel->name) ? (fpa_useprops ? fpa_nextprops : fpa_numprops) : 0;	// no other map shows them
 
 	for (i = 0; i < num; i++)
-		now = now * 31 + fpa_props[i].ent.skinnum + (int) fpa_props[i].origin[0] * 7 + (int) fpa_props[i].origin[1];
+		now = now * 31 + props[i].ent.skinnum + (int) props[i].origin[0] * 7 + (int) props[i].origin[1];
 	if (!all && done == num && mark == now)
 		return false;
 	done = num;
 	mark = now;
+	if (!out)
+		return true;	// they are in it already
 	for (i = 0; i < nx * ny; i++)
 		out[i * 3 + 1] = out[i * 3 + 2] = 0.f;
 	for (i = 0; i < num; i++)
 	{
-		const fpaprop_t		*p = &fpa_props[i];
+		const fpaprop_t		*p = &props[i];
 		const fpacrown_t	*c = FPA_CrownOf (p);
-		float	co = cos (DEG2RAD (p->yaw)), si = sin (DEG2RAD (p->yaw)), reach = FPA_CROWN_SIDE * FPA_CROWN_CELL * 0.5f;
+		float	co = cos (DEG2RAD (p->yaw)), si = sin (DEG2RAD (p->yaw)), size = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, reach = FPA_CROWN_SIDE * FPA_CROWN_CELL * 0.5f * size;
 		int		x0 = q_max (0, (int) ((p->origin[0] - reach - origin[0]) / cell)), x1 = q_min (nx - 1, (int) ((p->origin[0] + reach - origin[0]) / cell));
 		int		y0 = q_max (0, (int) ((p->origin[1] - reach - origin[1]) / cell)), y1 = q_min (ny - 1, (int) ((p->origin[1] + reach - origin[1]) / cell));
 		for (y = y0; y <= y1; y++)
 			for (x = x0; x <= x1; x++) for (k = 0; k < n * n; k++)
 			{
-				float	dx = origin[0] + (x + (k % n + 0.5f) / n) * cell - p->origin[0], dy = origin[1] + (y + (k / n + 0.5f) / n) * cell - p->origin[1], *o = out + (y * nx + x) * 3, l;
-				int		a = (int) floor ((dx * co + dy * si) / FPA_CROWN_CELL) + FPA_CROWN_SIDE / 2, b = (int) floor ((dy * co - dx * si) / FPA_CROWN_CELL) + FPA_CROWN_SIDE / 2;
+				float	dx = origin[0] + (x + (k % n + 0.5f) / n) * cell - p->origin[0], dy = origin[1] + (y + (k / n + 0.5f) / n) * cell - p->origin[1], cs = FPA_CROWN_CELL * size, *o = out + (y * nx + x) * 3, l;
+				int		a = (int) floor ((dx * co + dy * si) / cs) + FPA_CROWN_SIDE / 2, b = (int) floor ((dy * co - dx * si) / cs) + FPA_CROWN_SIDE / 2;
 				if (a < 0 || b < 0 || a >= FPA_CROWN_SIDE || b >= FPA_CROWN_SIDE)
 					continue;
 				a += b * FPA_CROWN_SIDE;
 				if ((l = c->layers[a] / (n * n)) <= 0.f)
 					continue;
-				o[2] = (o[2] * o[1] + c->up[a] * l) / (o[1] + l);
+				o[2] = (o[2] * o[1] + c->up[a] * size * l) / (o[1] + l);
 				o[1] += l;
 			}
 	}
@@ -1080,30 +1125,146 @@ void FPA_PlantsLoad (const char *mapname)
 		fpa_numprops++;
 	}
 	free (buf);
+	fpa_numown = fpa_numprops;
+	fpa_wears = FPA_PlantSeason ();
+	for (n = 0; n < fpa_numprops; n++)
+		FPA_ModelFile (fpa_props[n].name);
+	for (n = 0; fpa_far && FPA_WoodName (n); n++)
+		FPA_ModelFile (FPA_WoodName (n));
 }
 
 // the skin each wears now. Plants: 0 summer, 1 autumn, 2 under snow, 5 spring, 6 bare winter;
 // stones: 0 dry, 1 wet, 2 under snow, and what their place gives them
-static void FPA_PlantsDress (void)
+static int FPA_PropSkin (const fpaprop_t *p, int season)
 {
-	static int	last = -1;
-	int			i, season = FPA_PlantSeason ();
 	float		rain = r_framedata.fpaskyhorizon[3];
 
+	if (fpa_snowdepth.value >= 3.f)
+		return 2;
+	if (p->look >= 0)
+		return p->look ? p->look : rain > 0.f;
+	return !strncmp (p->name, "stone_", 6) ? rain > 0.f : season;
+}
+
+static void FPA_PlantsDress (void)
+{
+	int			i;
+
 	for (i = 0; i < fpa_numprops; i++)
+		fpa_props[i].ent.skinnum = FPA_PropSkin (&fpa_props[i], fpa_wears);
+}
+
+/*
+=============
+FPA_PropsMake, FPA_PropsNext, FPA_PropsTake
+
+The plants of the light's next grid (gl_rlight.c FPA_ApartFrame): the map's own, and in a wide
+land the trees of its woods that stand inside it, which are models there and flat pictures
+elsewhere. Made, given to the thread that puts their leaves in the grid, and shown with it
+=============
+*/
+static void FPA_PropsWood (const char *name, float x, float y, float z, float yaw, float size)
+{
+	fpaprop_t	*p = &fpa_propsets[fpa_props == fpa_propsets[0]][fpa_nextprops];
+
+	if (fpa_nextprops == FPA_MAX_PROPS)
+		return;
+	memset (p, 0, sizeof (*p));
+	q_strlcpy (p->name, name, sizeof (p->name));
+	p->origin[0] = x;
+	p->origin[1] = y;
+	p->z = z;
+	p->yaw = yaw;
+	p->look = -1;
+	p->size = (int) (size * ENTSCALE_DEFAULT + 0.5f);
+	fpa_nextprops++;
+}
+
+void FPA_PropsMake (const vec3_t mins, const vec3_t maxs, int season)
+{
+	fpaprop_t	*next = fpa_propsets[fpa_props == fpa_propsets[0]];
+	int			i;
+
+	if (!fpa_crownlock)
+		fpa_crownlock = SDL_CreateMutex ();
+	memcpy (next, fpa_props, fpa_numown * sizeof (*next));
+	fpa_nextprops = fpa_numown;
+	if (fpa_far)
+		FPA_WoodIn (mins, maxs, FPA_PropsWood);
+	for (i = 0; i < fpa_nextprops; i++)
+		next[i].ent.skinnum = FPA_PropSkin (&next[i], season);
+}
+
+void FPA_PropsNext (void)
+{
+	fpa_useprops = fpa_propsets[fpa_props == fpa_propsets[0]];
+}
+
+static void FPA_DrawProps (void);
+
+void FPA_PropsTake (int season)
+{
+	int		i, n;
+
+	for (i = n = 0; i < cl_numvisedicts; i++)	// this frame's list has the old ones, which may be written over from now on
+		if (!FPA_IsProp (cl_visedicts[i]))
+			cl_visedicts[n++] = cl_visedicts[i];
+	cl_numvisedicts = n;
+	fpa_props = fpa_propsets[fpa_props == fpa_propsets[0]];
+	fpa_numprops = fpa_nextprops;
+	fpa_wears = season;
+	FPA_PlantsDress ();
+	if (n < i)
+		FPA_DrawProps ();
+	FPA_Crowns (NULL, 0, 0, vec3_origin, 8.f, true);
+}
+
+/*
+=============
+FPA_TrunkClip
+
+The trunks of the wood's trees near by, which no brush of the map stands for: a move stops at
+them (fpa_land.c FPA_LandClip)
+=============
+*/
+void FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace)
+{
+	int		i, k;
+
+	for (i = fpa_numown; i < fpa_numprops && fpa_planted; i++)
 	{
-		fpaprop_t	*p = &fpa_props[i];
-		qboolean	stone = !strncmp (p->name, "stone_", 6);
-		if (fpa_snowdepth.value >= 3.f)
-			p->ent.skinnum = 2;
-		else if (p->look >= 0)
-			p->ent.skinnum = p->look ? p->look : rain > 0.f;
-		else
-			p->ent.skinnum = stone ? rain > 0.f : season;
+		const fpaprop_t	*p = &fpa_props[i];
+		float	high = p->ent.model ? p->ent.model->maxs[2] * p->size / ENTSCALE_DEFAULT : 0.f, r = CLAMP (3.f, high * 0.022f, 11.f), in = -1.f, out = 1.f;
+		float	lo[3] = {p->origin[0] - r - maxs[0], p->origin[1] - r - maxs[1], p->z - 30.f - maxs[2]}, hi[3] = {p->origin[0] + r - mins[0], p->origin[1] + r - mins[1], p->z + high * 0.7f - mins[2]};
+		int		side = -1;
+		for (k = 0; k < 3; k++)
+		{
+			float	d = end[k] - start[k], a, b;
+			if (fabsf (d) < 1e-6f)
+			{
+				if (start[k] <= lo[k] || start[k] >= hi[k])
+					break;
+				continue;
+			}
+			a = ((d > 0.f ? lo[k] : hi[k]) - start[k]) / d;
+			b = ((d > 0.f ? hi[k] : lo[k]) - start[k]) / d;
+			if (a > in)
+			{
+				in = a;
+				side = k;
+			}
+			out = q_min (out, b);
+		}
+		if (k < 3 || side < 0 || in < 0.f || in >= out || in >= trace->fraction)
+			continue;		// (whoever is in it already may leave)
+		in = q_max (in - 0.03125f / q_max (fabsf (end[side] - start[side]), 0.03125f), 0.f);
+		trace->fraction = in;
+		for (k = 0; k < 3; k++)
+			trace->endpos[k] = start[k] + (end[k] - start[k]) * in;
+		trace->plane.normal[0] = trace->plane.normal[1] = trace->plane.normal[2] = 0.f;
+		trace->plane.normal[side] = end[side] > start[side] ? -1.f : 1.f;
+		trace->plane.dist = DotProduct (trace->endpos, trace->plane.normal);
 	}
-	if (fpa_numprops && last >= 0 && last != season)
-		FPA_BuildLightGrid ();		// the leaves the light falls through have come or gone
-	last = season;
 }
 
 /*
@@ -1114,31 +1275,30 @@ Every unit a plant's or stone's surface passes through, for the light's grid. Fo
 points over each triangle, those left out that the skin leaves clear.
 =============
 */
-void FPA_PlantBits (void (*put) (const vec3_t at, const byte *color))
+void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec3_t at, const byte *color))
 {
 	int			i, j, k, l, n, size, season = FPA_PlantSeason ();
-	char		path[64], was[32] = "";
+	char		was[32] = "";
 	byte		*buf = NULL, *at, *skin = NULL;
 	mdl_t		*m = NULL;
 	stvert_t	*st = NULL;
 	dtriangle_t	*tri = NULL;
 	trivertx_t	*v = NULL;
+	const fpaprop_t	*props = fpa_useprops ? fpa_useprops : fpa_props;
+	int			num = fpa_useprops ? fpa_nextprops : fpa_numprops;
 
-	for (l = 0; l < fpa_numprops && fpa_planted; l++)
+	for (l = 0; l < num && fpa_planted; l++)
 	{
-		fpaprop_t	*p = &fpa_props[l];
-		float		c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw));
+		const fpaprop_t	*p = &props[l];
+		float		big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, c = cos (DEG2RAD (p->yaw)) * big, s = sin (DEG2RAD (p->yaw)) * big;
+		if (fpa_far && (p->origin[0] < mins[0] - 400.f || p->origin[1] < mins[1] - 400.f || p->origin[0] > maxs[0] + 400.f || p->origin[1] > maxs[1] + 400.f))
+			continue;
 		if (strcmp (was, p->name))
 		{
 			q_strlcpy (was, p->name, sizeof (was));
-			free (buf);
-			q_snprintf (path, sizeof (path), "progs/%s.mdl", p->name);
-			buf = COM_LoadMallocFile (path, NULL);
+			buf = FPA_ModelFile (p->name);
 			if (!buf)
-			{
-				Con_Warning ("fpa: no %s\n", path);
 				continue;
-			}
 			m = (mdl_t *) buf;
 			size = m->skinwidth * m->skinheight;
 			at = buf + sizeof (*m);
@@ -1153,7 +1313,8 @@ void FPA_PlantBits (void (*put) (const vec3_t at, const byte *color))
 			continue;
 		for (i = 0; i < m->numtris; i++)
 		{
-			float	q[3][5], e[3], longest = 0.f;
+			float	q[3][5], e[3];
+			int		m2;
 			for (j = 0; j < 3; j++)
 			{
 				float	o[3];
@@ -1162,21 +1323,21 @@ void FPA_PlantBits (void (*put) (const vec3_t at, const byte *color))
 					o[k] = v[n].v[k] * m->scale[k] + m->scale_origin[k];
 				q[j][0] = p->origin[0] + o[0] * c - o[1] * s;
 				q[j][1] = p->origin[1] + o[0] * s + o[1] * c;
-				q[j][2] = p->z + o[2];
+				q[j][2] = p->z + o[2] * big;
 				q[j][3] = st[n].s + (st[n].onseam && !tri[i].facesfront ? m->skinwidth / 2 : 0);
 				q[j][4] = st[n].t;
 			}
-			for (j = 0; j < 3; j++)
-			{
-				VectorSubtract (q[(j + 1) % 3], q[j], e);
-				longest = q_max (longest, VectorLength (e));
-			}
-			n = CLAMP (1, (int) (longest * 1.3f), 600);
+			VectorSubtract (q[1], q[0], e);		// about a unit apart along each of two sides
+			n = CLAMP (1, (int) (VectorLength (e) * 1.3f), 600);
+			VectorSubtract (q[2], q[0], e);
+			m2 = CLAMP (1, (int) (VectorLength (e) * 1.3f), 600);
 			for (j = 0; j < n; j++)
-				for (k = 0; k < n - j; k++)
+				for (k = 0; k < m2; k++)
 				{
-					float	a = (j + 0.33f) / n, b = (k + 0.33f) / n, o[5];
+					float	a = (j + 0.33f) / n, b = (k + 0.33f) / m2, o[5];
 					int		x, y, g;
+					if (a + b > 1.f)
+						break;
 					for (g = 0; g < 5; g++)
 						o[g] = q[0][g] + (q[1][g] - q[0][g]) * a + (q[2][g] - q[0][g]) * b;
 					x = CLAMP (0, (int) o[3], m->skinwidth - 1);
@@ -1188,7 +1349,6 @@ void FPA_PlantBits (void (*put) (const vec3_t at, const byte *color))
 				}
 		}
 	}
-	free (buf);
 }
 
 static void FPA_DrawProps (void)
@@ -1208,7 +1368,7 @@ static void FPA_DrawProps (void)
 		}
 		if (cl_numvisedicts >= MAX_VISEDICTS)
 			return;
-		p->ent.scale = ENTSCALE_DEFAULT;
+		p->ent.scale = p->size ? p->size : ENTSCALE_DEFAULT;
 		p->ent.origin[0] = p->origin[0];
 		p->ent.origin[1] = p->origin[1];
 		p->ent.origin[2] = p->z;

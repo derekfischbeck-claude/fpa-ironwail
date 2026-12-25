@@ -359,6 +359,8 @@ void GL_CreateShaders (void)
 	for (mode = 0; mode < 2; mode++)
 		glprogs.fpa_land[mode] = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS %d; FPA_LAND 1", mode); // fpa
 	glprogs.fpa_far = GL_CreateProgram (fpa_far_vertex_shader, fpa_far_fragment_shader, "fpa far land"); // fpa
+	glprogs.fpa_treepic = GL_CreateProgram (fpa_treepic_vertex_shader, fpa_treepic_fragment_shader, "fpa trees' pictures"); // fpa
+	glprogs.fpa_trees = GL_CreateProgram (fpa_trees_vertex_shader, fpa_trees_fragment_shader, "fpa far trees"); // fpa
 	glprogs.fpa_farshade = GL_CreateComputeProgram (fpa_farshade_compute_shader, "fpa far shadows"); // fpa
 	glprogs.fpa_spots = GL_CreateComputeProgram (fpa_spots_compute_shader, "fpa light by the spot"); // fpa
 

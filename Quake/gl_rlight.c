@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "fpa.h"
 #include "fpa_ground.h"
 #include "fpa_land.h"
+extern cvar_t	fpa_treepics;	// fpa_trees.c
 #include "fpa_water.h"
 #include "fpa_stars.h"
 
@@ -160,24 +161,34 @@ cvar_t	fpa_bounce = {"fpa_bounce", "2", CVAR_NONE};	// bounce light strength (0 
 cvar_t	fpa_ao = {"fpa_ao", "1", CVAR_NONE};			// how much shut-in texels darken bounce (0 off)
 cvar_t	fpa_haze = {"fpa_haze", "1", CVAR_NONE};		// how dusty the air under roofs is (0 off)
 cvar_t	fpa_glow = {"fpa_glow", "1", CVAR_NONE};		// how much bright windows and doorways glow (0 off)
-static GLuint	fpa_gridtexture;
-static vec3_t	fpa_gridorigin;
-static int		fpa_gridsize[3];
-static byte		*fpa_mapcells;		// the map's own cells (rgba), without brush entities
-static byte		*fpa_cells;			// what is on the card: the map plus the brush entities shown
-static unsigned	fpa_entsig;			// which brush entities are shown, and where
-static unsigned	*fpa_words;			// the partly filled cells, a unit at a time (FPA_BuildFine)
-static int		fpa_numwords, fpa_maxwords, fpa_numfine;
-static int		fpa_finerows;		// the card's room for them, rows of 4096 words
+// What the light's grid is made of, and all that lies on it (snow, grass, tracks), is each thread's own
+// (THREAD_LOCAL), so another thread can make a whole new one while this one is used (FPA_ApartFrame).
+static int		fpa_kept[4];			// the columns of the grid being made that the one in use has too: first x, y, past the last
+static vec3_t	fpa_homebox[2];			// the grid as the map is loaded: the farm's
+static float	fpa_meadowgoal[2], fpa_meadow[4] = {0.f, 0.f, -1.f, 0.f};	// the grass on the whole: how brown, how much it covers, how dead
+static THREAD_LOCAL qboolean	fpa_apart;	// this is that thread: nothing goes to the card from here
+static THREAD_LOCAL GLuint	fpa_gridtexture;
+static THREAD_LOCAL vec3_t	fpa_gridorigin;
+static THREAD_LOCAL float	fpa_gridground;		// how high its ground lies, on the whole
+static THREAD_LOCAL vec3_t	fpa_gridbox[2];		// what it was asked to hold: the map, or the fine land
+static THREAD_LOCAL int		fpa_gridsize[3];
+static THREAD_LOCAL byte		*fpa_mapcells;		// the map's own cells (rgba), without brush entities
+static THREAD_LOCAL byte		*fpa_cells;			// what is on the card: the map plus the brush entities shown
+static THREAD_LOCAL unsigned	fpa_entsig;			// which brush entities are shown, and where
+static THREAD_LOCAL unsigned	*fpa_words;			// the partly filled cells, a unit at a time (FPA_BuildFine)
+static THREAD_LOCAL int		fpa_numwords, fpa_maxwords, fpa_numfine;
+static THREAD_LOCAL int		fpa_finerows;		// the card's room for them, rows of 4096 words
 static double	fpa_turnnow;
 extern int		fpa_seasondays;
 extern double	fpa_dayturns;
-static int		*fpa_sparewords, fpa_numspare, fpa_roomspare;	// places of cells that are partly filled no longer (FPA_LandRelight)
-static short	(*fpa_landcells)[2];	// each column's lowest and highest cell that the land's surface is in
-static byte		*fpa_filled;		// how full each of them is, 0-255
-static GLuint	fpa_finetexture, fpa_leadtexture, fpa_seentexture;
-static qboolean	fpa_seenold;		// a new map: FPA_FindSeen is to run
-static GLuint	fpa_occtexture;		// how solid the grid is around each cell (for ambient occlusion)
+static THREAD_LOCAL int		*fpa_sparewords, fpa_numspare, fpa_roomspare;	// places of cells that are partly filled no longer (FPA_LandRelight)
+static THREAD_LOCAL short	(*fpa_landcells)[2];	// each column's lowest and highest cell that the land's surface is in
+static THREAD_LOCAL byte		*fpa_bare;			// each column: nothing of the map is in it, only land and plants
+static THREAD_LOCAL byte		*fpa_filled;		// how full each of them is, 0-255
+static THREAD_LOCAL GLuint	fpa_finetexture, fpa_leadtexture, fpa_seentexture;
+static THREAD_LOCAL qboolean	fpa_seenold;		// a new map: FPA_FindSeen is to run
+static THREAD_LOCAL byte		*fpa_occ;			// its bytes, till the card has them
+static THREAD_LOCAL GLuint	fpa_occtexture;		// how solid the grid is around each cell (for ambient occlusion)
 
 /*
 =============
@@ -228,22 +239,9 @@ static void FPA_BuildOpenness (const byte *cells)
 				}
 	}
 	// after three passes the result is in tmp
-	if (!fpa_occtexture)
-		glGenTextures (1, &fpa_occtexture);
-	GL_BindNative (GL_TEXTURE5, GL_TEXTURE_3D, fpa_occtexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_occtexture, -1, "fpa openness");
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_R8, sx, sy, sz, 0, GL_RED, GL_UNSIGNED_BYTE, tmp);
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
 	free (occ);
-	free (tmp);
+	free (fpa_occ);
+	fpa_occ = tmp;
 }
 
 // fpa: the map's fixed lights (classname fpa_light), traced every frame like
@@ -399,6 +397,8 @@ will own the grid in the game).
 */
 static void FPA_KeepChanged (float x, float y);
 static void FPA_KeepLevel (void);
+static void FPA_SendPart (int part);
+enum { FPA_PART_GRID, FPA_PART_FINE, FPA_PART_OCC, FPA_PART_PROBES, FPA_PART_SNOW, FPA_PART_TOPS, FPA_PART_ROOFS, FPA_PART_TREAD, FPA_PART_GRASS, FPA_PART_GRASSLIGHT, FPA_PARTS };
 
 static void FPA_UpdateGridEntities (void)
 {
@@ -459,6 +459,7 @@ static void FPA_UpdateGridEntities (void)
 	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, fpa_cells);
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 	FPA_BuildOpenness (fpa_cells);
+	FPA_SendPart (FPA_PART_OCC);
 }
 
 /*
@@ -470,11 +471,20 @@ A texture's average color, read back from the card.
 */
 static void FPA_TextureColor (texture_t *tx, byte out[3])
 {
+	static struct { texture_t *tx; byte color[3]; } known[512];	// so another thread needn't ask the card
+	static int	num;
 	gltexture_t	*glt;
 	byte		*pixels;
 	int			i, n, sum[3] = {0, 0, 0};
 
 	out[0] = out[1] = out[2] = FPA_PLAIN_COLOR;
+	if (fpa_apart)
+	{
+		for (i = 0; i < num; i++)
+			if (known[i].tx == tx)
+				memcpy (out, known[i].color, 3);
+		return;
+	}
 	if (!tx || !(glt = tx->gltexture) || !glt->width || !glt->height)
 		return;
 	n = glt->width * glt->height;
@@ -490,6 +500,14 @@ static void FPA_TextureColor (texture_t *tx, byte out[3])
 	free (pixels);
 	for (i = 0; i < 3; i++)
 		out[i] = sum[i] / n;
+	for (i = 0; i < num && known[i].tx != tx; i++)
+		;
+	if (i < (int) countof (known))
+	{
+		known[i].tx = tx;
+		memcpy (known[i].color, out, 3);
+		num = q_max (num, i + 1);
+	}
 }
 
 /*
@@ -565,14 +583,14 @@ A window is a brush entity, fpa_window, whose see-through texture is its lead.
 */
 #define FPA_MAX_BOXES	16
 
-static struct
+static THREAD_LOCAL struct
 {
 	char	model[16];
 	vec3_t	mins, maxs, color, at;	// at: where it hangs when shut
 	float	stood[2][4];			// where it was last frame
 	int		moved;					// the frame it last moved in
 } fpa_box[FPA_MAX_BOXES];			// the map's doors and shutters: every other brush entity
-static int	fpa_numboxes;
+static THREAD_LOCAL int	fpa_numboxes;
 
 static void FPA_AddWords (int n)
 {
@@ -770,7 +788,7 @@ static void FPA_MakeFine (byte *cells, int i, int x, int y, int z, qboolean befo
 		lo[k] = corner[k] + 0.01f;
 		hi[k] = corner[k] + 7.99f;
 	}
-	holds = under ? 1 : FPA_BoxHolds (cl.worldmodel->nodes, lo, hi);
+	holds = under ? 1 : fpa_bare && fpa_bare[y * fpa_gridsize[0] + x] ? 2 : FPA_BoxHolds (cl.worldmodel->nodes, lo, hi);
 	if (before)
 	{
 		cells[i * 4] = cells[i * 4 + 1] = cells[i * 4 + 2] = holds == 1 ? FPA_PLAIN_COLOR : 0;
@@ -813,7 +831,7 @@ static void FPA_MakeFine (byte *cells, int i, int x, int y, int z, qboolean befo
 	cells[i * 4 + 3] = FPA_MIXED_ALPHA;
 }
 
-static byte	*fpa_plantcells;	// the grid being built
+static THREAD_LOCAL byte	*fpa_plantcells;	// the grid being built
 
 static void FPA_PlantPut (const vec3_t at, const byte *color)
 {
@@ -875,9 +893,12 @@ static void FPA_BuildFine (byte *cells)
 	fpa_filled = (byte *) calloc (n, 1);
 	fpa_numwords = fpa_numfine = fpa_numboxes = fpa_numspare = 0;
 	fpa_seenold = true;
-	if (fpa_leadtexture)
-		GL_DeleteNativeTexture (fpa_leadtexture);
-	fpa_leadtexture = 0;
+	if (!fpa_apart)		// (the same map's: it stays)
+	{
+		if (fpa_leadtexture)
+			GL_DeleteNativeTexture (fpa_leadtexture);
+		fpa_leadtexture = 0;
+	}
 	if (fpa_gridcell != 8)
 		return;
 	FPA_AddWords (n);
@@ -886,7 +907,7 @@ static void FPA_BuildFine (byte *cells)
 			for (x = 0; x < fpa_gridsize[0]; x++, i++)
 				FPA_MakeFine (cells, i, x, y, z, false);
 	fpa_plantcells = cells;
-	FPA_PlantBits (FPA_PlantPut);
+	FPA_PlantBits (fpa_gridbox[0], fpa_gridbox[1], FPA_PlantPut);
 
 	data = cl.worldmodel->entities;
 	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
@@ -935,14 +956,6 @@ static void FPA_BuildFine (byte *cells)
 	FPA_AddWords (rows * 4096 - fpa_numwords);
 	fpa_numwords = n;
 	fpa_finerows = rows;
-	if (!fpa_finetexture)
-		glGenTextures (1, &fpa_finetexture);
-	GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_finetexture, -1, "fpa partly filled cells");
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_R32UI, 4096, rows, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, fpa_words);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 }
 
 /*
@@ -958,32 +971,45 @@ sweeps, each cell one more than the least of its neighbors already done.
 
 static void FPA_BuildLeaps (byte *cells)
 {
-	int sx = fpa_gridsize[0], sy = fpa_gridsize[1], sz = fpa_gridsize[2], way, i, x, y, z, dx, dy, dz;
+	int sx = fpa_gridsize[0], sy = fpa_gridsize[1], sz = fpa_gridsize[2], way, i, x, y, z, dx, dy, dz, n, k, to[13][3], step[13];
 
 	for (i = 0; i < sx * sy * sz; i++)
 		if (!cells[i * 4 + 3])
-			cells[i * 4] = 255;
+			cells[i * 4] = fpa_land.on ? FPA_LAND_LEAP : 255;
+	n = 0;		// the neighbors already gone past
+	for (dz = -1; dz <= 0; dz++)
+		for (dy = -1; dy <= (dz ? 1 : 0); dy++)
+			for (dx = -1; dx <= (dz || dy ? 1 : -1); dx++, n++)
+			{
+				to[n][0] = dx; to[n][1] = dy; to[n][2] = dz;
+				step[n] = 4 * (dx + sx * (dy + sy * dz));
+			}
 	for (way = 1; way >= -1; way -= 2)
 		for (i = way > 0 ? 0 : sx * sy * sz - 1; i >= 0 && i < sx * sy * sz; i += way)
 		{
-			int best;
-			if (cells[i * 4 + 3])
+			byte	*c = cells + i * 4;
+			int		best = c[0];
+			if (c[3])
 				continue;
-			best = cells[i * 4];
 			x = i % sx; y = i / sx % sy; z = i / (sx * sy);
-			for (dz = -1; dz <= 0; dz++)
-				for (dy = -1; dy <= (dz ? 1 : 0); dy++)
-					for (dx = -1; dx <= (dz || dy ? 1 : -1); dx++)
-					{
-						int nx = x + dx * way, ny = y + dy * way, nz = z + dz * way, n;
-						if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz)
-							continue;
-						n = 4 * (nx + sx * (ny + sy * nz));
-						best = q_min (best, cells[n + 3] ? 1 : cells[n] + 1);
-					}
+			if (x && y && z && x < sx - 1 && y < sy - 1 && z < sz - 1)
+				for (k = 0; k < n; k++)
+				{
+					const byte	*o = c + step[k] * way;
+					int			b = o[3] ? 1 : o[0] + 1;
+					best = q_min (best, b);
+				}
+			else
+				for (k = 0; k < n; k++)
+				{
+					int		nx = x + to[k][0] * way, ny = y + to[k][1] * way, nz = z + to[k][2] * way;
+					if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz)
+						continue;
+					best = q_min (best, c[step[k] * way + 3] ? 1 : c[step[k] * way] + 1);
+				}
 			if (fpa_land.on)
 				best = q_min (best, FPA_LAND_LEAP);		// so earth thrown up changes few of them
-			cells[i * 4] = best;
+			c[0] = best;
 		}
 }
 
@@ -1160,12 +1186,12 @@ static int fpa_probespacing = 32;	// units, or one probe a square in Angband's l
 #define FPA_PROBE_SPACING	fpa_probespacing
 #define FPA_PROBE_MAX		340		// x6 texels must fit the card's 2048 limit
 
-static GLuint	fpa_probetexture;
-static vec3_t	fpa_probeorigin;
-static int		fpa_probesize[3];
+static THREAD_LOCAL GLuint	fpa_probetexture;
+static THREAD_LOCAL vec3_t	fpa_probeorigin;
+static THREAD_LOCAL int		fpa_probesize[3];
 static int		fpa_probeframe;
-static int		*fpa_probelist, fpa_numprobes;	// the probes in open space, by their number
-static byte		*fpa_probeair;	// by fpa_probelist's number: nothing near enough to take its light
+static THREAD_LOCAL int		*fpa_probelist, fpa_numprobes;	// the probes in open space, by their number
+static THREAD_LOCAL byte		*fpa_probeair;	// by fpa_probelist's number: nothing near enough to take its light
 #define FPA_AIR_SLOWER	12		// how many times less often those are refreshed: only what flies or falls is lit by them
 
 #define FPA_PROBE_FRAMES	10		// each probe is refreshed once in so many (at most 4096 a frame)
@@ -1179,32 +1205,19 @@ static qboolean FPA_RefreshNow (int i)
 
 #define FPA_STIR_FRAMES	150		// how long a probe is refreshed quickly once its light changes: fifteen times, by when all but a thirtieth of the change is in
 #define FPA_REST_SLOWER	8		// and how many times slower one at rest is, which follows the sun
-static int	*fpa_stirred;		// by fpa_probelist's number: the frame it goes back to rest
+static THREAD_LOCAL int	*fpa_stirred;		// by fpa_probelist's number: the frame it goes back to rest
 static int	fpa_airstirred;		// the haze's, the same (FPA_KeepAir)
 
 static void FPA_BuildProbes (void)
 {
 	int		i, n, air = 0;
-	float	*zeros;
 
 	for (i = 0; i < 3; i++)
 	{
-		fpa_probeorigin[i] = floor (cl.worldmodel->mins[i] / FPA_PROBE_SPACING) * FPA_PROBE_SPACING + FPA_PROBE_SPACING / 2;
-		n = (int) ceil ((cl.worldmodel->maxs[i] - fpa_probeorigin[i]) / FPA_PROBE_SPACING) + 1;
+		fpa_probeorigin[i] = floor (fpa_gridbox[0][i] / FPA_PROBE_SPACING) * FPA_PROBE_SPACING + FPA_PROBE_SPACING / 2;
+		n = (int) ceil ((fpa_gridbox[1][i] - fpa_probeorigin[i]) / FPA_PROBE_SPACING) + 1;
 		fpa_probesize[i] = CLAMP (1, n, FPA_PROBE_MAX);
 	}
-	n = fpa_probesize[0] * 6 * fpa_probesize[1] * fpa_probesize[2];
-	zeros = (float *) calloc (n * 4, sizeof (float));
-	if (!fpa_probetexture)
-		glGenTextures (1, &fpa_probetexture);
-	GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_probetexture, -1, "fpa light probes");
-	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA16F, fpa_probesize[0] * 6, fpa_probesize[1], fpa_probesize[2], 0, GL_RGBA, GL_FLOAT, zeros);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	free (zeros);
 
 	// those in open space (a door may still stand in one: the shader looks)
 	n = fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2];
@@ -1238,7 +1251,8 @@ static void FPA_BuildProbes (void)
 			fpa_probelist[fpa_numprobes++] = i;
 		}
 	}
-	Con_DPrintf ("FPA: %d probes, %d of them in the open air\n", fpa_numprobes, air);
+	if (!fpa_apart)
+		Con_DPrintf ("FPA: %d probes, %d of them in the open air\n", fpa_numprobes, air);
 	fpa_stirred = (int *) realloc (fpa_stirred, n * sizeof (int));
 	for (i = 0; i < fpa_numprobes; i++)
 		fpa_stirred[i] = fpa_probeframe + FPA_STIR_FRAMES;
@@ -1253,20 +1267,34 @@ wall's other side: for every cell, once a map, which of the eight probes round i
 nothing stands between (a bit each). Doors move, so the shaders look at them.
 =============
 */
+static void FPA_SeenLayers (int z, int end)
+{
+	if (!z)
+	{
+		if (!fpa_seentexture)
+			glGenTextures (1, &fpa_seentexture);
+		GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
+		GL_ObjectLabelFunc (GL_TEXTURE, fpa_seentexture, -1, "fpa probes seen");
+		GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RG8UI, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RG_INTEGER, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	}
+	GL_UseProgram (glprogs.fpa_seen);
+	GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
+	for (; z < end; z++)
+	{
+		GL_Uniform3iFunc (0, 0, 0, z);
+		GL_DispatchComputeFunc ((fpa_gridsize[0] + 7) / 8, (fpa_gridsize[1] + 7) / 8, 1);
+	}
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+}
+
 static void FPA_FindSeen (void)
 {
-	int		z;
 	int		door = r_framedata.fpaboxcount[0];
 
 	fpa_seenold = false;
-	if (!fpa_seentexture)
-		glGenTextures (1, &fpa_seentexture);
-	GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_seentexture, -1, "fpa probes seen");
-	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RG8UI, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RG_INTEGER, GL_UNSIGNED_BYTE, NULL);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	if (door)
 	{	// as if there were none
 		GLuint	buf;
@@ -1275,14 +1303,7 @@ static void FPA_FindSeen (void)
 		GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
 		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 	}
-	GL_UseProgram (glprogs.fpa_seen);
-	GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
-	for (z = 0; z < fpa_gridsize[2]; z++)
-	{
-		GL_Uniform3iFunc (0, 0, 0, z);
-		GL_DispatchComputeFunc ((fpa_gridsize[0] + 7) / 8, (fpa_gridsize[1] + 7) / 8, 1);
-	}
-	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+	FPA_SeenLayers (0, fpa_gridsize[2]);
 	if (door)
 	{
 		GLuint	buf;
@@ -1381,28 +1402,51 @@ frame: all of it in eight frames while a door swings, in 512 at rest, for the su
 #define FPA_AIR_LIGHTS	2
 static GLuint	fpa_airtexture;
 
+static int		fpa_airat, fpa_airfresh;	// the cell it is at; till which frame it is made faster, somewhere new
+
+static void FPA_AirTexture (void)
+{
+	if (!fpa_airtexture)
+		glGenTextures (1, &fpa_airtexture);
+	GL_BindNative (GL_TEXTURE2, GL_TEXTURE_3D, fpa_airtexture);
+	GL_ObjectLabelFunc (GL_TEXTURE, fpa_airtexture, -1, "fpa light in the air");
+	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+}
+
+static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each);
+
+// the grid has moved from old to org, in cells: what lies in both keeps its haze
+static void FPA_AirCarry (const int *old, const int *org, const int *oldsize)
+{
+	GLuint	was = fpa_airtexture;
+
+	if (!was)
+		return;
+	fpa_airtexture = 0;
+	fpa_airat = 0;
+	fpa_airfresh = fpa_probeframe + 128;
+	FPA_AirTexture ();
+	FPA_Carry (was, fpa_airtexture, GL_TEXTURE_3D, old, org, oldsize, fpa_gridsize, 1);
+	GL_DeleteNativeTexture (was);
+}
+
 static void FPA_KeepAir (qboolean newmap)
 {
-	static int	at;
 	int			i, n = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2], share;
 	float		lights[FPA_AIR_LIGHTS][4];
 
 	if (newmap || !fpa_airtexture)
 	{
-		if (!fpa_airtexture)
-			glGenTextures (1, &fpa_airtexture);
-		GL_BindNative (GL_TEXTURE2, GL_TEXTURE_3D, fpa_airtexture);
-		GL_ObjectLabelFunc (GL_TEXTURE, fpa_airtexture, -1, "fpa light in the air");
-		GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
-		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-		at = 0;
+		FPA_AirTexture ();
+		fpa_airat = 0;
 	}
-	share = newmap ? n : (n + 511) / (fpa_airstirred > fpa_probeframe ? 8 : 512);
+	share = newmap ? n : (n + 511) / (fpa_airstirred > fpa_probeframe ? 8 : fpa_airfresh > fpa_probeframe ? 128 : 512);
 	for (i = 0; i < FPA_AIR_LIGHTS; i++)
 	{
 		VectorCopy (fpa_fixed[i].origin, lights[i]);
@@ -1412,16 +1456,16 @@ static void FPA_KeepAir (qboolean newmap)
 	GL_UseProgram (glprogs.fpa_air);
 	GL_Uniform4fvFunc (1, FPA_AIR_LIGHTS, lights[0]);
 	GL_BindImageTextureFunc (2, fpa_airtexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
-	for (share = q_min (share, n - at); share > 0; share -= i, at += i)
+	for (share = q_min (share, n - fpa_airat); share > 0; share -= i, fpa_airat += i)
 	{
 		i = q_min ((share + 3) & ~3, 65532 * 4);	// four cells a group, as many groups as a card must take
-		GL_Uniform1iFunc (0, at);
+		GL_Uniform1iFunc (0, fpa_airat);
 		GL_DispatchComputeFunc (i / 4, 1, 1);
 	}
 	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
 	GL_EndGroup ();
-	if (at >= n)
-		at = 0;
+	if (fpa_airat >= n)
+		fpa_airat = 0;
 }
 
 /*
@@ -1528,12 +1572,13 @@ stands in the snow and from open sky: under a roof, the way the snow would
 blow in, round walls and shut doors, not through them.
 =============
 */
-static GLuint	fpa_snowtexture;
-static GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
-static float	*fpa_roofs;			// the same
-static float	*fpa_columns;		// what fpa_snowtexture holds
-static GLuint	fpa_toptexture;		// how high what stands on each column reaches (hail lands on it)
-static float	fpa_usualground;	// over this height
+static THREAD_LOCAL GLuint	fpa_snowtexture;
+static THREAD_LOCAL GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
+static THREAD_LOCAL float	*fpa_roofs;			// the same
+static THREAD_LOCAL float	*fpa_columns;		// what fpa_snowtexture holds
+static THREAD_LOCAL float	*fpa_tops;			// its numbers, till the card has them
+static THREAD_LOCAL GLuint	fpa_toptexture;		// how high what stands on each column reaches (hail lands on it)
+static THREAD_LOCAL float	fpa_usualground;	// over this height
 static GLuint	fpa_calmtexture;	// how much of the wind is blocked (FPA_WindShelter)
 static qboolean	fpa_calmdirty;		// what stands there has changed
 #define FPA_SNOW_REACH	160.f	// units: the farthest a drift looks for what it lies behind
@@ -1583,19 +1628,19 @@ and how worn the grass.
 =============
 */
 #define FPA_TREAD_WALKED	230		// the most that feet do
-static byte		*fpa_tread;
-static int		fpa_treadw, fpa_treadh, fpa_treadunit;
-static GLuint	fpa_treadtexture;
-static int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and highest x, y still to send; ever trodden
-static float	fpa_treadground, fpa_treaddepth;
-static qboolean	fpa_treadsnow;		// the first byte is snow's
+static THREAD_LOCAL byte		*fpa_tread;
+static THREAD_LOCAL int		fpa_treadw, fpa_treadh, fpa_treadunit;
+static THREAD_LOCAL GLuint	fpa_treadtexture;
+static THREAD_LOCAL int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and highest x, y still to send; ever trodden
+static THREAD_LOCAL float	fpa_treadground, fpa_treaddepth;
+static THREAD_LOCAL qboolean	fpa_treadsnow;		// the first byte is snow's
 static void FPA_StrawLoad (const char *mapname);
-static byte		*fpa_grass;			// each column of the grid: grass underfoot
-static qboolean	fpa_grassgone;		// some of it was dug up
-static GLuint	fpa_grasstexture, fpa_grasslight;	// that; the light on it (FPA_DrawGrass)
-static float	(*fpa_grasspatch)[4];	// the squares with any: their corner, their lowest and highest ground
-static int		fpa_numgrasspatches;
-static qboolean	fpa_grassdark;			// its light not worked out yet
+static THREAD_LOCAL byte		*fpa_grass;			// each column of the grid: grass underfoot
+static THREAD_LOCAL qboolean	fpa_grassgone;		// some of it was dug up
+static THREAD_LOCAL GLuint	fpa_grasstexture, fpa_grasslight;	// that; the light on it (FPA_DrawGrass)
+static THREAD_LOCAL float	(*fpa_grasspatch)[4];	// the squares with any: their corner, their lowest and highest ground
+static THREAD_LOCAL int		fpa_numgrasspatches;
+static THREAD_LOCAL qboolean	fpa_grassdark;			// its light not worked out yet
 static float	fpa_grassdead, fpa_grassfallen;	// 0-1
 static float	fpa_groundwet;			// 0-1
 static cvar_t	fpa_crust = {"fpa_crust", "-1", CVAR_NONE};	// testing aid: 0-1 how hard the snow's crust is, -1 by the weather
@@ -1731,15 +1776,17 @@ like slides from one quarter's end to the next's in FPA_GROUND_STEPS.
 static fpaquarter_t	fpa_quarters[FPA_MAX_QUARTERS];
 static int			fpa_numquarters, fpa_yearlong = 112;
 static unsigned		fpa_groundseed;
-static fpaground_t	fpa_ground;
-static byte			*fpa_groundover, *fpa_groundlook;	// FPA_G_*; two quarters' looks
-static float		*fpa_groundtop, *fpa_groundunder;
-static qboolean		fpa_groundstale = true;
+static THREAD_LOCAL fpaground_t	fpa_ground;
+static THREAD_LOCAL byte			*fpa_groundover, *fpa_groundlook;	// FPA_G_*; two quarters' looks
+static THREAD_LOCAL float		*fpa_groundtop, *fpa_groundunder;
+static THREAD_LOCAL qboolean		fpa_groundstale = true;
+static THREAD_LOCAL byte			*fpa_groundmix, *fpa_groundwood;	// what the card has of the two looks; the leaves overhead
+static THREAD_LOCAL struct { int shown, wide, high, blended; float winter[2][2]; } fpa_grounddone;	// the quarter it shows, the grid it is for, how far between the two; dead and fallen at the two quarters' ends
 // the wildflowers: two quarters' looks (fpa_ground.c FPA_FlowerLook), and the squares with any now
 typedef struct { float at[2]; unsigned what; float tall; } fpaflowered_t;
-static byte			*fpa_flowerlook;
-static fpaflowered_t	*fpa_flowered;
-static int			fpa_numflowered;
+static THREAD_LOCAL byte			*fpa_flowerlook;
+static THREAD_LOCAL fpaflowered_t	*fpa_flowered;
+static THREAD_LOCAL int			fpa_numflowered;
 cvar_t	fpa_garden = {"fpa_garden", "0", CVAR_NONE};	// testing: every wildflower in full flower north of you, in rows of nine by their numbers
 
 void FPA_GroundLine (const char *line)
@@ -1821,13 +1868,10 @@ static byte *FPA_GroundWood (int *dry)
 }
 
 // each frame
-static void FPA_GroundFrame (void)
+static void FPA_GroundNow (void)
 {
-	static int	shown, wide, high, blended;
-	static float	winter[2][2];	// dead, fallen, at the two quarters' ends
-	static byte	*mix, *wood;
 	double		now = fpa_turnnow / (fpa_dayturns / 4.0);
-	int			q, i, n = fpa_gridsize[0] * fpa_gridsize[1], s, first;
+	int			q, i, n = fpa_gridsize[0] * fpa_gridsize[1], first;
 
 	if (!fpa_numquarters)
 	{	// no server: two years of plain weather
@@ -1846,73 +1890,100 @@ static void FPA_GroundFrame (void)
 	}
 	first = fpa_quarters[0].q;
 	q = CLAMP (first + 1, (int) floor (now), fpa_quarters[fpa_numquarters - 1].q);
-	if (fpa_groundstale || !fpa_ground.sq || q < fpa_ground.q || wide != fpa_gridsize[0] || high != fpa_gridsize[1])
+	if (fpa_groundstale || !fpa_ground.sq || q < fpa_ground.q || fpa_grounddone.wide != fpa_gridsize[0] || fpa_grounddone.high != fpa_gridsize[1])
 	{
-		fpaplace_t	at = {fpa_gridsize[0], fpa_gridsize[1], FPA_GRID_CELL, fpa_grass, fpa_groundover, fpa_groundtop, fpa_groundunder};
+		fpaplace_t	at = {fpa_gridsize[0], fpa_gridsize[1], FPA_GRID_CELL, fpa_grass, fpa_groundover, fpa_groundtop, fpa_groundunder, NULL, 0,
+			fpa_gridorigin[0] - fpa_homebox[0][0], fpa_gridorigin[1] - fpa_homebox[0][1]};
 		unsigned	name = COM_HashString (cl.worldmodel->name);
 		double		t = Sys_DoubleTime ();
-		wide = fpa_gridsize[0];
-		high = fpa_gridsize[1];
-		free (wood);
-		at.wood = wood = FPA_GroundWood (&at.dry);
+		byte		*part = NULL;
+		fpa_grounddone.wide = fpa_gridsize[0];
+		fpa_grounddone.high = fpa_gridsize[1];
+		free (fpa_groundwood);
+		at.wood = fpa_groundwood = FPA_GroundWood (&at.dry);
+		if (fpa_apart && fpa_kept[2] > fpa_kept[0] && fpa_kept[3] > fpa_kept[1])
+		{	// what the grid before this one has too carries over as it stands (FPA_ApartTake)
+			at.grass = part = (byte *) malloc (n);
+			memcpy (part, fpa_grass, n);
+			for (i = fpa_kept[1]; i < fpa_kept[3]; i++)
+				memset (part + i * fpa_gridsize[0] + fpa_kept[0], 0, fpa_kept[2] - fpa_kept[0]);
+		}
 		FPA_GroundStart (&fpa_ground, &at, fpa_groundseed ^ name, fpa_yearlong, first);
 		free (fpa_groundlook);
-		free (mix);
+		free (fpa_groundmix);
 		free (fpa_flowerlook);
 		free (fpa_flowered);
 		fpa_flowerlook = (byte *) malloc (n * 8);
 		fpa_flowered = (fpaflowered_t *) malloc (n * sizeof (*fpa_flowered));
 		fpa_groundlook = (byte *) malloc (n * 8);
-		mix = (byte *) malloc (n * 4);
+		fpa_groundmix = (byte *) malloc (n * 4);
 		for (i = 0; i < fpa_numquarters && fpa_quarters[i].q < q; i++)
 			FPA_GroundStep (&fpa_ground, &fpa_quarters[i]);
-		Con_DPrintf ("FPA: the ground, %d by %d squares, %d quarter-days: %.0f ms\n", wide, high, i, (Sys_DoubleTime () - t) * 1000.0);
-		shown = q - 1;
-		blended = -1;
+		fpa_ground.at.grass = fpa_grass;
+		free (part);
+		if (!fpa_apart)
+			Con_DPrintf ("FPA: the ground, %d by %d squares, %d quarter-days: %.0f ms\n", fpa_grounddone.wide, fpa_grounddone.high, i, (Sys_DoubleTime () - t) * 1000.0);
+		fpa_grounddone.shown = q - 1;
+		fpa_grounddone.blended = -1;
 		fpa_groundstale = false;
 	}
-	for (; shown < q; shown++)
+	for (; fpa_grounddone.shown < q; fpa_grounddone.shown++)
 	{
-		if (fpa_ground.q == shown)
+		if (fpa_ground.q == fpa_grounddone.shown)
 		{
 			FPA_GroundLook (&fpa_ground, fpa_groundlook);
 			FPA_FlowerLook (&fpa_ground, fpa_flowerlook);
-			winter[0][0] = fpa_ground.dead;
-			winter[0][1] = fpa_ground.fallen;
+			fpa_grounddone.winter[0][0] = fpa_ground.dead;
+			fpa_grounddone.winter[0][1] = fpa_ground.fallen;
 		}
 		for (i = 0; i < fpa_numquarters; i++)
-			if (fpa_quarters[i].q == shown + 1)
+			if (fpa_quarters[i].q == fpa_grounddone.shown + 1)
 				FPA_GroundStep (&fpa_ground, &fpa_quarters[i]);
-		fpa_ground.q = shown + 1;
+		fpa_ground.q = fpa_grounddone.shown + 1;
 		FPA_GroundLook (&fpa_ground, fpa_groundlook + n * 4);
 		FPA_FlowerLook (&fpa_ground, fpa_flowerlook + n * 4);
-		winter[1][0] = fpa_ground.dead;
-		winter[1][1] = fpa_ground.fallen;
-		blended = -1;
+		fpa_grounddone.winter[1][0] = fpa_ground.dead;
+		fpa_grounddone.winter[1][1] = fpa_ground.fallen;
+		fpa_grounddone.blended = -1;
 	}
+}
+
+static void FPA_GroundFrame (void)
+{
+	double		now = fpa_turnnow / (fpa_dayturns / 4.0);
+	int			q, i, n = fpa_gridsize[0] * fpa_gridsize[1], s, sum[3] = {0, 0, 0};
+
+	FPA_GroundNow ();
+	q = CLAMP (fpa_quarters[0].q + 1, (int) floor (now), fpa_quarters[fpa_numquarters - 1].q);
 	if (fpa_garden.value)
-		blended = -1;
+		fpa_grounddone.blended = -1;
 	if (fpa_grassgone)
 	{
 		for (i = 0; i < n; i++)
 			if (!fpa_grass[i])
 				memset (fpa_groundlook + i * 4, 0, 4), memset (fpa_groundlook + (n + i) * 4, 0, 4), memset (fpa_flowerlook + i * 4, 0, 4), memset (fpa_flowerlook + (n + i) * 4, 0, 4);
 		fpa_grassgone = false;
-		blended = -1;
+		fpa_grounddone.blended = -1;
 	}
 	s = (int) (CLAMP (0.0, now - q, 1.0) * FPA_GROUND_STEPS);
-	if (s == blended)
+	if (s == fpa_grounddone.blended)
 		return;
-	blended = s;
-	fpa_grassdead = winter[0][0] + (winter[1][0] - winter[0][0]) * s / FPA_GROUND_STEPS;
-	fpa_grassfallen = winter[0][1] + (winter[1][1] - winter[0][1]) * s / FPA_GROUND_STEPS;
+	fpa_grounddone.blended = s;
+	fpa_grassdead = fpa_grounddone.winter[0][0] + (fpa_grounddone.winter[1][0] - fpa_grounddone.winter[0][0]) * s / FPA_GROUND_STEPS;
+	fpa_grassfallen = fpa_grounddone.winter[0][1] + (fpa_grounddone.winter[1][1] - fpa_grounddone.winter[0][1]) * s / FPA_GROUND_STEPS;
 	for (i = fpa_numflowered = 0; i < n; i++)
 	{
-		byte	*a = fpa_groundlook + i * 4, *b = a + n * 4, *t = mix + i * 4;
+		byte	*a = fpa_groundlook + i * 4, *b = a + n * 4, *t = fpa_groundmix + i * 4;
 		t[0] = a[0] + (b[0] - a[0]) * s / FPA_GROUND_STEPS;
 		t[1] = a[1] + (b[1] - a[1]) * s / FPA_GROUND_STEPS;
 		t[2] = (i * 0x9E3779B1u >> 26) < (unsigned) s ? b[2] : a[2];		// its kind and flowers one square at a time
 		t[3] = a[3] + (b[3] - a[3]) * s / FPA_GROUND_STEPS;
+		if (t[0])
+		{
+			sum[0] += t[3];
+			sum[1] += (int) (t[0] * q_min (t[1] * 3, 255) / 255);
+			sum[2]++;
+		}
 		a = fpa_flowerlook + i * 4;
 		b = a + n * 4;
 		if (a[0] | b[0])
@@ -1926,12 +1997,17 @@ static void FPA_GroundFrame (void)
 					c[k] = a[k] + (b[k] - a[k]) * s / FPA_GROUND_STEPS;
 			if (!c[0] || !c[2])
 				continue;
-			f->at[0] = fpa_gridorigin[0] + (i % wide + 0.5f) * FPA_GRID_CELL;
-			f->at[1] = fpa_gridorigin[1] + (i / wide + 0.5f) * FPA_GRID_CELL;
+			f->at[0] = fpa_gridorigin[0] + (i % fpa_grounddone.wide + 0.5f) * FPA_GRID_CELL;
+			f->at[1] = fpa_gridorigin[1] + (i / fpa_grounddone.wide + 0.5f) * FPA_GRID_CELL;
 			f->what = c[0] | c[1] << 8 | c[2] << 16 | (unsigned) c[3] << 24;
 			f->tall = t[1] / 255.f;
 			fpa_numflowered++;
 		}
+	}
+	if (sum[2] > n / 3)
+	{	// (where little of it grows says nothing of the rest)
+		fpa_meadowgoal[0] = sum[0] / 255.f / sum[2];
+		fpa_meadowgoal[1] = sum[1] / 255.f / sum[2];
 	}
 	if (fpa_garden.value)
 	{
@@ -1953,7 +2029,7 @@ static void FPA_GroundFrame (void)
 	}
 	GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, fpa_grasstexture);
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-	glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, wide, high, GL_RGBA, GL_UNSIGNED_BYTE, mix);
+	glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_grounddone.wide, fpa_grounddone.high, GL_RGBA, GL_UNSIGNED_BYTE, fpa_groundmix);
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 }
 
@@ -1963,7 +2039,7 @@ static qboolean FPA_LandGrows (float x, float y)
 	float	s[2];
 
 	FPA_LandSlope (x, y, s);
-	return FPA_LandMat (x, y) < 0 && s[0] * s[0] + s[1] * s[1] < 0.8f;
+	return FPA_LandMat (x, y) < 0 && FPA_FarGrows (x, y) && s[0] * s[0] + s[1] * s[1] < 0.8f;
 }
 
 static void FPA_PatchHeight (float *p)
@@ -2076,22 +2152,6 @@ static void FPA_FindGrass (void)
 			fpa_grasspatch[fpa_numgrasspatches][1] = fpa_gridorigin[1] + y * FPA_GRID_CELL;
 			FPA_PatchHeight (fpa_grasspatch[fpa_numgrasspatches++]);
 		}
-	if (!fpa_numgrasspatches)
-		return;
-	for (i = 0; i < 2; i++)
-	{
-		GLuint *t = i ? &fpa_grasslight : &fpa_grasstexture;
-		if (!*t)
-			glGenTextures (1, t);
-		GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, *t);
-		GL_ObjectLabelFunc (GL_TEXTURE, *t, -1, i ? "fpa light on grass" : "fpa grass");
-		glTexImage2D (GL_TEXTURE_2D, 0, i ? GL_RGBA16F : GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], 0, GL_RGBA, i ? GL_FLOAT : GL_UNSIGNED_BYTE, NULL);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	}
 	fpa_grassdark = true;
 }
 
@@ -2230,7 +2290,8 @@ static void FPA_TreadLevel (qboolean open, float ground)
 	fpa_treadw = fpa_treadh = fpa_treadunit = 1;
 	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
 	memset (fpa_treadused, 0, sizeof (fpa_treadused));
-	memset (fpa_pressed, 0, sizeof (fpa_pressed));
+	if (!fpa_apart)
+		memset (fpa_pressed, 0, sizeof (fpa_pressed));
 	fpa_treadground = ground;
 	fpa_treaddepth = 0.f;
 	fpa_treadsnow = false;
@@ -2247,18 +2308,6 @@ static void FPA_TreadLevel (qboolean open, float ground)
 		FPA_FindGrass ();
 		FPA_TreadPaths ();
 	}
-	if (!fpa_treadtexture)
-		glGenTextures (1, &fpa_treadtexture);
-	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_treadtexture, -1, "fpa trodden snow");
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_RG8, fpa_treadw, fpa_treadh, 0, GL_RG, GL_UNSIGNED_BYTE, fpa_tread);
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
 }
 
@@ -2500,7 +2549,7 @@ static void FPA_GroundShelter (const byte *kind, const float *grounds)
 static void FPA_BuildSnowField (const byte *cells)
 {
 	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
-	int		x, y, z, dx, dy, r, best, zref, pass, *count, *zrefs;		// zrefs: each column's usual ground, the land's where there is land
+	int		x, y, z, dx, dy, r, best, zref, pass, *count, *stands, *zrefs;		// zrefs: each column's usual ground, the land's where there is land
 	float	cell = FPA_GRID_CELL, *field, *blown, *grounds, d, ex, ey;
 	byte	*kind;
 
@@ -2526,7 +2575,7 @@ static void FPA_BuildSnowField (const byte *cells)
 		if (count[z] > count[best])
 			best = z;
 	if (fpa_land.on)
-		best = (int) (-fpa_gridorigin[2] / cell);	// a house's yard lies at 0
+		best = (int) floor ((fpa_gridground - fpa_gridorigin[2]) / cell);	// a house's yard lies at 0
 	zref = best;
 	zrefs = (int *) malloc (nx * ny * sizeof (int));
 	grounds = (float *) malloc (nx * ny * sizeof (float));
@@ -2618,11 +2667,23 @@ static void FPA_BuildSnowField (const byte *cells)
 	// distances from each column's middle to the nearest edge of a column of
 	// what stands in the snow (less than none inside it), and of open ground
 	r = (int) ceil (FPA_SNOW_REACH / cell);
+	stands = (int *) calloc ((nx + 1) * (ny + 1), sizeof (int));	// how many of them lie south and west of each
+	for (y = 0; y < ny; y++)
+		for (x = 0; x < nx; x++)
+			stands[(y + 1) * (nx + 1) + x + 1] = stands[y * (nx + 1) + x + 1] + stands[(y + 1) * (nx + 1) + x] - stands[y * (nx + 1) + x] + (kind[y * nx + x] >= 3);
 	for (y = 0; y < ny; y++)
 		for (x = 0; x < nx; x++)
 		{
 			float *f = field + (y * nx + x) * 4, dobs = FPA_SNOW_REACH, dopen = FPA_OPEN_REACH;
 			byte k = kind[y * nx + x];
+			int x0 = q_max (x - r, 0), x1 = q_min (x + r + 1, nx), y0 = q_max (y - r, 0), y1 = q_min (y + r + 1, ny);
+			if (k == 1 && stands[y1 * (nx + 1) + x1] - stands[y0 * (nx + 1) + x1] - stands[y1 * (nx + 1) + x0] + stands[y0 * (nx + 1) + x0] == 0)
+			{	// open ground, and nothing stands near it
+				f[0] = FPA_SNOW_REACH;
+				f[1] = 0.f;
+				f[3] = 1;
+				continue;
+			}
 			for (dy = -r; dy <= r; dy++)
 				for (dx = -r; dx <= r; dx++)
 				{
@@ -2642,19 +2703,8 @@ static void FPA_BuildSnowField (const byte *cells)
 			f[3] = k;
 		}
 #undef FPA_CELL
-	if (!fpa_snowtexture)
-		glGenTextures (1, &fpa_snowtexture);
-	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_snowtexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_snowtexture, -1, "fpa snow field");
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA32F, nx, ny, 0, GL_RGBA, GL_FLOAT, field);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	r_framedata.fpaground[0] = fpa_gridorigin[2] + best * cell + 24.f;
 	free (count);
+	free (stands);
 	free (blown);
 	free (fpa_columns);
 	fpa_columns = field;
@@ -2686,15 +2736,8 @@ static void FPA_BuildSnowField (const byte *cells)
 	blown = (float *) malloc (nx * ny * sizeof (float));
 	for (x = 0; x < nx * ny; x++)
 		blown[x] = fpa_groundtop[x] + grounds[x] - fpa_usualground;
-	if (!fpa_toptexture)
-		glGenTextures (1, &fpa_toptexture);
-	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_toptexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_toptexture, -1, "fpa tops");
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_R32F, nx, ny, 0, GL_RED, GL_FLOAT, blown);
-	free (blown);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	free (fpa_tops);
+	fpa_tops = blown;
 	free (fpa_roofs);
 	fpa_roofs = (float *) calloc (nx * ny * 3, sizeof (float));
 	for (x = 0; x < nx * ny; x++)
@@ -2710,22 +2753,15 @@ static void FPA_BuildSnowField (const byte *cells)
 		}
 		fpa_roofs[x * 3] = d > 0.f ? grounds[x] + d : -1e6f;
 	}
-	if (!fpa_rooftexture)
-		glGenTextures (1, &fpa_rooftexture);
-	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_rooftexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_rooftexture, -1, "fpa roofs");
 	FPA_Crowns (fpa_roofs, nx, ny, fpa_gridorigin, cell, true);
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGB32F, nx, ny, 0, GL_RGB, GL_FLOAT, fpa_roofs);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	for (x = 0; x < nx * ny && kind[x] != 1; x++)
 		;
 	FPA_TreadLevel (x < nx * ny, fpa_usualground);
 	free (kind);
 	free (zrefs);
 	free (grounds);
-	fpa_calmdirty = true;
+	if (!fpa_apart)
+		fpa_calmdirty = true;
 }
 
 // The land's columns x0..x1, y0..y1 have moved: snow, grass and hail lie on them, and what grew
@@ -2960,6 +2996,8 @@ static void FPA_SendWords (int at, int n)
 	}
 }
 
+static void FPA_ApartDug (int x0, int y0, int x1, int y1);
+
 // corners x0..x1, y0..y1 of the land have moved
 void FPA_LandRelight (int x0, int y0, int x1, int y1)
 {
@@ -2970,6 +3008,7 @@ void FPA_LandRelight (int x0, int y0, int x1, int y1)
 
 	if (!fpa_landcells || !fpa_mapcells || (x0 == 0 && y0 == 0 && x1 >= fpa_land.w && y1 >= fpa_land.h))
 		return;		// all of it: as the grid was made
+	FPA_ApartDug (x0, y0, x1, y1);
 	ox = (int) ((fpa_land.org[0] - fpa_gridorigin[0]) / 8.f);
 	oy = (int) ((fpa_land.org[1] - fpa_gridorigin[1]) / 8.f);
 	x0 = q_max (x0 - 1 + ox, 0); y0 = q_max (y0 - 1 + oy, 0);
@@ -3131,14 +3170,611 @@ void FPA_LandRelight (int x0, int y0, int x1, int y1)
 	FPA_LandLies (moved[0], moved[1], moved[2], moved[3]);
 }
 
-void FPA_BuildLightGrid (void)
+/*
+=============
+FPA_SendPart, FPA_SendSome
+
+What the card has of the grid, texture by texture: all of one at once, or so many bytes of it
+=============
+*/
+typedef struct { GLuint *tex; GLenum target; const char *name; GLint internal; int w, h, d; GLenum format, type; int size; const void *data; GLint filter; } fpapart_t;
+
+static qboolean FPA_GridPart (int part, fpapart_t *p)
+{
+	int		nx = fpa_gridsize[0], ny = fpa_gridsize[1], nz = fpa_gridsize[2];
+	fpapart_t	all[FPA_PARTS] =
+	{
+		{&fpa_gridtexture, GL_TEXTURE_3D, "fpa light grid", GL_RGBA8, nx, ny, nz, GL_RGBA, GL_UNSIGNED_BYTE, 4, fpa_cells, GL_NEAREST},
+		{&fpa_finetexture, GL_TEXTURE_2D, "fpa partly filled cells", GL_R32UI, 4096, fpa_gridcell == 8 ? fpa_finerows : 0, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, 4, fpa_words, GL_NEAREST},
+		{&fpa_occtexture, GL_TEXTURE_3D, "fpa openness", GL_R8, nx, ny, nz, GL_RED, GL_UNSIGNED_BYTE, 1, fpa_occ, GL_LINEAR},
+		{&fpa_probetexture, GL_TEXTURE_3D, "fpa light probes", GL_RGBA16F, fpa_probesize[0] * 6, fpa_probesize[1], fpa_probesize[2], GL_RGBA, GL_HALF_FLOAT, 8, NULL, GL_NEAREST},
+		{&fpa_snowtexture, GL_TEXTURE_2D, "fpa snow field", GL_RGBA32F, nx, ny, 0, GL_RGBA, GL_FLOAT, 16, fpa_columns, GL_LINEAR},
+		{&fpa_toptexture, GL_TEXTURE_2D, "fpa tops", GL_R32F, nx, ny, 0, GL_RED, GL_FLOAT, 4, fpa_tops, GL_NEAREST},
+		{&fpa_rooftexture, GL_TEXTURE_2D, "fpa roofs", GL_RGB32F, nx, ny, 0, GL_RGB, GL_FLOAT, 12, fpa_roofs, GL_NEAREST},
+		{&fpa_treadtexture, GL_TEXTURE_2D, "fpa trodden snow", GL_RG8, fpa_treadw, fpa_treadh, 0, GL_RG, GL_UNSIGNED_BYTE, 2, fpa_tread, GL_LINEAR},
+		{&fpa_grasstexture, GL_TEXTURE_2D, "fpa grass", GL_RGBA8, nx, fpa_numgrasspatches ? ny : 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, 4, NULL, GL_LINEAR},
+		{&fpa_grasslight, GL_TEXTURE_2D, "fpa light on grass", GL_RGBA16F, nx, fpa_numgrasspatches ? ny : 0, 0, GL_RGBA, GL_HALF_FLOAT, 8, NULL, GL_LINEAR},
+	};
+	*p = all[part];
+	return p->w > 0 && p->h > 0;
+}
+
+// from *row on, a row of it or in 3D a layer at a time; true when it is all there
+static qboolean FPA_SendSome (int part, int *row, int bytes)
+{
+	fpapart_t	p;
+	int			i, n, all, one;
+	void		*zeros = NULL;
+
+	if (!FPA_GridPart (part, &p))
+		return true;
+	all = p.d ? p.d : p.h;
+	one = p.w * p.size * (p.d ? p.h : 1);
+	if (!*row && !*p.tex)
+		glGenTextures (1, p.tex);
+	GL_BindNative (GL_TEXTURE0, p.target, *p.tex);
+	if (!*row)
+	{
+		GL_ObjectLabelFunc (GL_TEXTURE, *p.tex, -1, p.name);
+		if (p.d)
+			GL_TexImage3DFunc (p.target, 0, p.internal, p.w, p.h, p.d, 0, p.format, p.type, NULL);
+		else
+			glTexImage2D (p.target, 0, p.internal, p.w, p.h, 0, p.format, p.type, NULL);
+		glTexParameteri (p.target, GL_TEXTURE_BASE_LEVEL, 0);
+		glTexParameteri (p.target, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (p.target, GL_TEXTURE_MAG_FILTER, p.filter);
+		glTexParameteri (p.target, GL_TEXTURE_MIN_FILTER, p.filter);
+		glTexParameteri (p.target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (p.target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri (p.target, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+	}
+	n = CLAMP (1, bytes / one, all - *row);
+	if (!p.data)
+		p.data = zeros = calloc (n, one);
+	else
+		p.data = (const byte *) p.data + (size_t) one * *row;
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+	if (p.d)
+		GL_TexSubImage3DFunc (p.target, 0, 0, 0, *row, p.w, p.h, n, p.format, p.type, p.data);
+	else
+		glTexSubImage2D (p.target, 0, 0, *row, p.w, n, p.format, p.type, p.data);
+	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+	free (zeros);
+	i = *row += n;
+	return i >= all;
+}
+
+static void FPA_SendPart (int part)
+{
+	int		row = 0;
+
+	FPA_SendSome (part, &row, 0x7fffffff);
+	if (part == FPA_PART_OCC)
+	{
+		free (fpa_occ);
+		fpa_occ = NULL;
+	}
+}
+
+/*
+=============
+FPA_GridMake
+
+The grid of fpa_gridbox and all that goes with it, but for what the card has
+=============
+*/
+static void FPA_GridMake (void)
 {
 	int		x, y, z, i, requested[3];
 	qboolean	clamped = false;
 	byte	*cells, *whole;
-	vec3_t	p, from, to;
-	mleaf_t	*leaf;
+	vec3_t	p;
 
+	for (i = 0; i < 3; i++)
+	{
+		fpa_gridorigin[i] = floor (fpa_gridbox[0][i] / FPA_GRID_CELL) * FPA_GRID_CELL;
+		requested[i] = (int) ceil ((fpa_gridbox[1][i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
+		fpa_gridsize[i] = CLAMP (1, requested[i], FPA_GRID_MAX);
+		if (requested[i] != fpa_gridsize[i])
+			clamped = true;
+	}
+	free (fpa_bare);
+	fpa_bare = (byte *) calloc (fpa_gridsize[0], fpa_gridsize[1]);
+	cells = (byte *) calloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2], 4);
+	for (y = 0; y < fpa_gridsize[1]; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+		{
+			vec3_t		lo = {fpa_gridorigin[0] + x * FPA_GRID_CELL, fpa_gridorigin[1] + y * FPA_GRID_CELL, fpa_gridorigin[2]};
+			vec3_t		hi = {lo[0] + FPA_GRID_CELL, lo[1] + FPA_GRID_CELL, lo[2] + fpa_gridsize[2] * FPA_GRID_CELL};
+			qboolean	bare = fpa_far && FPA_BoxHolds (cl.worldmodel->nodes, lo, hi) == 2;	// nothing of the map in this column
+			float		land = fpa_land.on ? FPA_LandZ (lo[0] + 0.5f * FPA_GRID_CELL, lo[1] + 0.5f * FPA_GRID_CELL) : 0.f;
+			fpa_bare[y * fpa_gridsize[0] + x] = bare;
+			for (z = 0; z < fpa_gridsize[2]; z++)
+			{
+				int		what;
+				i = 4 * (x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z));
+				p[0] = fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL;
+				p[1] = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL;
+				p[2] = fpa_gridorigin[2] + (z + 0.5f) * FPA_GRID_CELL;
+				if (fpa_land.on && (p[2] < fpa_land.highest || fpa_far) && p[2] < land)
+					what = 255;
+				else if (fpa_far && (z == fpa_gridsize[2] - 1 || x < 2 || y < 2 || x >= fpa_gridsize[0] - 2 || y >= fpa_gridsize[1] - 2))
+					what = FPA_SKY_ALPHA;	// past the grid's edge there is only sky
+				else if (bare)
+					continue;
+				else
+				{
+					what = Mod_PointInLeaf (p, cl.worldmodel)->contents;
+					what = what == CONTENTS_SOLID ? 255 : what == CONTENTS_SKY ? FPA_SKY_ALPHA : 0;
+				}
+				if (!what)
+					continue;
+				cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
+				cells[i+3] = what;
+			}
+		}
+	i = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4;
+	whole = (byte *) malloc (i);	// before the partly filled cells are marked
+	memcpy (whole, cells, i);
+	FPA_LandColumns ();
+	FPA_BuildFine (cells);			// finds the doors, which stop the snow
+	FPA_BuildSnowField (whole);
+	free (whole);
+	FPA_PaintSurfaceColors (cells);
+	for (y = 0; y < fpa_gridsize[1] && fpa_landcells; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+			FPA_PaintLand (cells, x, y);
+	FPA_BuildOpenness (cells);
+	if (fpa_gridcell == 8)
+		FPA_BuildLeaps (cells);
+	free (fpa_mapcells);
+	free (fpa_cells);
+	fpa_mapcells = cells;
+	fpa_cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
+	memcpy (fpa_cells, cells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
+	FPA_BuildProbes ();
+	if (!fpa_apart)
+		(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d of them partly filled, %d fixed lights\n",
+			requested[0], requested[1], requested[2], clamped ? "clamped to" : "built",
+			fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfine, fpa_numfixed);
+}
+
+/*
+=============
+FPA_ApartFrame
+
+The grid holds only the land round the player: in a wide land it is made anew, round where they
+have got to, before they come to its edge; and so it is when the leaves come or go. That takes a
+second or two, so another thread does it, with its own copy of everything the grid is made of
+(FPA_STATE). When it is done the card gets it a few megabytes a frame, and it takes the old one's
+place between two frames; the ground, the tracks and the light in what both hold carry over.
+=============
+*/
+#define FPA_OWNED(X) \
+	X (fpa_mapcells) X (fpa_cells) X (fpa_words) X (fpa_sparewords) X (fpa_landcells) X (fpa_bare) X (fpa_filled) \
+	X (fpa_occ) X (fpa_probelist) X (fpa_probeair) X (fpa_stirred) X (fpa_roofs) X (fpa_columns) \
+	X (fpa_tops) X (fpa_tread) X (fpa_grass) X (fpa_grasspatch) X (fpa_groundover) X (fpa_groundtop) \
+	X (fpa_groundunder) X (fpa_groundlook) X (fpa_flowerlook) X (fpa_flowered) X (fpa_groundmix) X (fpa_groundwood)
+#define FPA_ON_CARD(X) \
+	X (fpa_gridtexture) X (fpa_finetexture) X (fpa_seentexture) X (fpa_occtexture) X (fpa_probetexture) X (fpa_snowtexture) \
+	X (fpa_rooftexture) X (fpa_toptexture) X (fpa_treadtexture) X (fpa_grasstexture) X (fpa_grasslight)
+#define FPA_NUMBERS(X) \
+	X (fpa_gridorigin) X (fpa_gridbox) X (fpa_gridsize) X (fpa_entsig) X (fpa_numwords) X (fpa_maxwords) \
+	X (fpa_numfine) X (fpa_finerows) X (fpa_numspare) X (fpa_roomspare) X (fpa_leadtexture) X (fpa_seenold) \
+	X (fpa_box) X (fpa_numboxes) X (fpa_probeorigin) X (fpa_probesize) X (fpa_numprobes) X (fpa_usualground) \
+	X (fpa_treadw) X (fpa_treadh) X (fpa_treadunit) X (fpa_treaddirty) X (fpa_treadused) X (fpa_treadground) \
+	X (fpa_treaddepth) X (fpa_treadsnow) X (fpa_numgrasspatches) X (fpa_grassgone) X (fpa_grassdark) X (fpa_groundstale) \
+	X (fpa_ground) X (fpa_numflowered) X (fpa_grounddone) X (fpa_gridground)
+#define FPA_STATE(X)	FPA_OWNED (X) FPA_ON_CARD (X) FPA_NUMBERS (X)
+
+#define FPA_SEEN_AT_ONCE	1		// layers of cells a frame (FPA_FindSeen)
+#define FPA_SENT_AT_ONCE	(6 << 20)	// bytes a frame
+#define FPA_MOVE_AFTER	320.f		// units from its middle
+
+typedef struct { byte b[24576]; } fpastate_t;
+static fpastate_t	fpa_other;			// the one being made, or sent
+static struct
+{
+	SDL_Thread		*thread;
+	SDL_atomic_t	done;
+	int				doing;				// 0 nothing, 1 it is being made, 2 sent, 3 all there
+	int				part, row;
+	int				season;
+	vec3_t			box[2];
+	float			ground;
+	int				moved[32][4], nummoved;	// land dug meanwhile
+	double			since;
+	int				taken;				// the frame the last one was taken in (FPA_ApartTake)
+	float			worst;				// the longest frame meanwhile, seconds
+} fpa_new;
+
+static void FPA_ApartDug (int x0, int y0, int x1, int y1)
+{
+	int		*m;
+
+	if (!fpa_new.doing)
+		return;
+	if (fpa_new.nummoved == (int) countof (fpa_new.moved))
+	{	// one for all of them
+		fpa_new.nummoved = 0;
+		x0 = y0 = 1;
+		x1 = fpa_land.w; y1 = fpa_land.h;
+	}
+	m = fpa_new.moved[fpa_new.nummoved++];
+	m[0] = x0; m[1] = y0; m[2] = x1; m[3] = y1;
+}
+
+static void FPA_StateCopy (fpastate_t *s, int way)	// 0 out of this thread's, 1 into it, 2 changed for one another
+{
+	byte	*b = s->b, was[sizeof (fpa_box)];
+
+#define X(v) \
+	if (way == 2) memcpy (was, &v, sizeof (v)); \
+	if (way) memcpy (&v, b, sizeof (v)); else memcpy (b, &v, sizeof (v)); \
+	if (way == 2) memcpy (b, was, sizeof (v)); \
+	b += sizeof (v);
+	FPA_STATE (X)
+#undef X
+	if (b > s->b + sizeof (s->b))
+		Sys_Error ("FPA_StateCopy: %d bytes", (int) (b - s->b));
+}
+
+static void FPA_StateFree (void)
+{
+	FPA_GroundFree (&fpa_ground);
+#define X(v) free (v); v = NULL;
+	FPA_OWNED (X)
+#undef X
+#define X(v) if (v) GL_DeleteNativeTexture (v); v = 0;
+	FPA_ON_CARD (X)
+#undef X
+}
+
+static int FPA_ApartMake (void *unused)
+{
+	int		k;
+
+	SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);	// the picture comes first
+	FPA_StateCopy (&fpa_other, 1);
+	memset (&fpa_ground, 0, sizeof (fpa_ground));	// all of that is the other thread's
+#define X(v) v = NULL;
+	FPA_OWNED (X)
+#undef X
+#define X(v) v = 0;
+	FPA_ON_CARD (X)
+#undef X
+	fpa_numwords = fpa_maxwords = fpa_numfine = fpa_finerows = fpa_numspare = fpa_roomspare = fpa_numprobes = 0;
+	fpa_entsig = 0;
+	fpa_apart = true;
+	memset (fpa_kept, 0, sizeof (fpa_kept));
+	for (k = 0; k < 2 && fpa_numgrasspatches && !fpa_groundstale; k++)
+	{
+		int		lo = (int) floorf (fpa_new.box[0][k] / 8.f), hi = lo + (int) ceilf ((fpa_new.box[1][k] - lo * 8.f) / 8.f), was = (int) floorf (fpa_gridorigin[k] / 8.f + 0.5f);
+		fpa_kept[k] = q_max (was, lo) - lo;
+		fpa_kept[k + 2] = q_min (was + fpa_gridsize[k], hi) - lo;
+	}
+	VectorCopy (fpa_new.box[0], fpa_gridbox[0]);
+	VectorCopy (fpa_new.box[1], fpa_gridbox[1]);
+	fpa_gridground = fpa_new.ground;
+	FPA_FarHold (fpa_gridbox[0], fpa_gridbox[1]);
+	FPA_PropsNext ();
+	FPA_GridMake ();
+	if (fpa_numgrasspatches)
+		FPA_GroundNow ();
+	FPA_FarHold (NULL, NULL);
+	FPA_StateCopy (&fpa_other, 0);
+	SDL_AtomicSet (&fpa_new.done, 1);
+	return 0;
+}
+
+// a map is going: whatever is being made for it goes too
+void FPA_ApartStop (void)
+{
+	if (!fpa_new.doing)
+		return;
+	if (fpa_new.thread)
+		SDL_WaitThread (fpa_new.thread, NULL);
+	fpa_new.thread = NULL;
+	FPA_StateCopy (&fpa_other, 2);
+	FPA_StateFree ();
+	FPA_StateCopy (&fpa_other, 2);
+	fpa_new.doing = 0;
+}
+
+static void FPA_GridUniforms (void)
+{
+	if (fpa_columns)
+		r_framedata.fpaground[0] = fpa_usualground + 24.f;
+	r_framedata.fpagrid[0] = fpa_gridorigin[0];
+	r_framedata.fpagrid[1] = fpa_gridorigin[1];
+	r_framedata.fpagrid[2] = fpa_gridorigin[2];
+	r_framedata.fpagrid[3] = FPA_GRID_CELL;
+	r_framedata.fpagridsize[0] = fpa_gridsize[0];
+	r_framedata.fpagridsize[1] = fpa_gridsize[1];
+	r_framedata.fpagridsize[2] = fpa_gridsize[2];
+	r_framedata.fpagridsize[3] = fpa_gridtexture && fpa_gridsize[0] && fpa_light_trace.value ? (fpa_numfine ? (fpa_far ? 3 : 2) : 1) : 0;
+	r_framedata.fpaprobe[0] = fpa_probeorigin[0];
+	r_framedata.fpaprobe[1] = fpa_probeorigin[1];
+	r_framedata.fpaprobe[2] = fpa_probeorigin[2];
+	r_framedata.fpaprobe[3] = FPA_PROBE_SPACING;
+	r_framedata.fpaprobesize[0] = fpa_probesize[0];
+	r_framedata.fpaprobesize[1] = fpa_probesize[1];
+	r_framedata.fpaprobesize[2] = fpa_probesize[2];
+	r_framedata.fpaprobesize[3] = r_framedata.fpagridsize[3] && fpa_probetexture && fpa_bounce.value > 0.f ? 1 : 0;
+}
+
+// where it should lie: round the player, or as at first where that will do
+static qboolean FPA_ApartWhere (void)
+{
+	float	at[2], to[2], p[2], *v = r_refdef.vieworg, low = 1e6f, high = -1e6f, x, y;
+	int		i;
+	qboolean	home = true, near_ = true;
+
+	VectorCopy (fpa_gridbox[0], fpa_new.box[0]);
+	VectorCopy (fpa_gridbox[1], fpa_new.box[1]);
+	fpa_new.ground = fpa_gridground;
+	if (!fpa_far)
+		return false;
+	for (i = 0; i < 2; i++)
+	{
+		at[i] = (fpa_gridbox[0][i] + fpa_gridbox[1][i]) * 0.5f;
+		to[i] = (fpa_homebox[0][i] + fpa_homebox[1][i]) * 0.5f;
+		// where they will be when it is done, as they go now; not so far that they'd be off it if they stopped
+		x = CLAMP (-900.f, cl.velocity[i] * 4.f, 900.f);
+		p[i] = v[i] + x;
+		home = home && fabsf (p[i] - to[i]) < FPA_MOVE_AFTER;
+		near_ = near_ && fabsf (p[i] - at[i]) < FPA_MOVE_AFTER + 0.3f * fabsf (x);
+	}
+	if (near_)
+		return false;
+	VectorCopy (fpa_homebox[0], fpa_new.box[0]);
+	VectorCopy (fpa_homebox[1], fpa_new.box[1]);
+	fpa_new.ground = 0.f;
+	if (home)
+		return true;
+	for (i = 0; i < 2; i++)
+	{
+		float	d = floorf ((p[i] - to[i]) / 128.f + 0.5f) * 128.f;
+		fpa_new.box[0][i] += d;
+		fpa_new.box[1][i] += d;
+	}
+	for (y = fpa_new.box[0][1]; y <= fpa_new.box[1][1]; y += 32.f)
+		for (x = fpa_new.box[0][0]; x <= fpa_new.box[1][0]; x += 32.f)
+		{
+			float	z = FPA_LandZ (x, y);
+			low = q_min (low, z);
+			high = q_max (high, z);
+		}
+	x = floorf ((FPA_LandZ (v[0], v[1]) - 0.f) / 32.f) * 32.f;	// on a steep side, what is near the player's own height
+	fpa_new.ground = x;
+	fpa_new.box[0][2] = floorf (q_max (low - 56.f, x - 640.f) / 32.f) * 32.f;
+	fpa_new.box[1][2] = q_min (high + 560.f, x + 800.f);
+	return true;
+}
+
+void FPA_LightBox (vec3_t mins, vec3_t maxs)
+{
+	VectorCopy (fpa_gridbox[0], mins);
+	VectorCopy (fpa_gridbox[1], maxs);
+}
+
+// for the wide land: the light on the ground round the player, and what the grass there is like
+void FPA_GrassLightUse (int unit)
+{
+	int		k;
+
+	for (k = 0; k < 2; k++)		// the next place's grass isn't quite this one's: no sudden change
+		fpa_meadow[k] = fpa_meadow[2] < 0.f ? fpa_meadowgoal[k] : fpa_meadow[k] + (fpa_meadowgoal[k] - fpa_meadow[k]) * q_min (1.f, (float) host_frametime * 0.7f);
+	fpa_meadow[2] = fpa_grassdead;
+	GL_BindNative (GL_TEXTURE0 + unit, GL_TEXTURE_2D, fpa_grasslight);
+	GL_Uniform4fvFunc (3, 1, fpa_meadow);
+}
+
+// before the frame's lights: a new one is begun, or some more of it sent
+void FPA_ApartFrame (int season)
+{
+	static int	worn = -1;
+	int			i, was[3];
+	qboolean	move;
+
+	if (fpa_gridcell != 8 || !fpa_mapcells || cls.signon != SIGNONS || !fpa_probetexture || !fpa_seentexture)
+	{
+		worn = season;
+		return;
+	}
+	if (!fpa_new.doing)
+	{
+		if (fpa_new.taken == r_framecount)
+			return;		// this frame still draws the plants whose room the next ones take
+		if (worn < 0)
+			worn = season;
+		move = FPA_ApartWhere ();
+		if (!move && season == worn)
+			return;
+		fpa_new.since = Sys_DoubleTime ();
+		worn = fpa_new.season = season;
+		fpa_new.nummoved = 0;
+		fpa_new.worst = 0.f;
+		FPA_PropsMake (fpa_new.box[0], fpa_new.box[1], season);
+		FPA_StateCopy (&fpa_other, 0);
+		SDL_AtomicSet (&fpa_new.done, 0);
+		fpa_new.thread = SDL_CreateThread (FPA_ApartMake, "FPA grid", NULL);
+		fpa_new.doing = fpa_new.thread != NULL;
+		return;
+	}
+	fpa_new.worst = q_max (fpa_new.worst, (float) host_rawframetime);
+	if (fpa_new.doing == 1 && SDL_AtomicGet (&fpa_new.done))
+	{
+		SDL_WaitThread (fpa_new.thread, NULL);
+		fpa_new.thread = NULL;
+		fpa_new.doing = 2;
+		fpa_new.part = fpa_new.row = 0;
+		Con_DPrintf ("FPA: a new light grid made in %.0f ms\n", (Sys_DoubleTime () - fpa_new.since) * 1000.0);
+	}
+	if (fpa_new.doing != 2)
+		return;
+	FPA_StateCopy (&fpa_other, 2);
+	if (fpa_new.part < FPA_PARTS)
+	{
+		if (FPA_SendSome (fpa_new.part, &fpa_new.row, FPA_SENT_AT_ONCE))
+		{
+			fpa_new.part++;
+			fpa_new.row = 0;
+		}
+	}
+	else
+	{	// which probes each place sees, a few layers a frame, as if it were the one in use
+		GLuint	buf;
+		GLbyte	*ofs;
+		was[0] = r_framedata.fpaboxcount[0];
+		FPA_GridUniforms ();
+		r_framedata.fpaboxcount[0] = 0;
+		GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
+		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+		GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+		i = q_min (fpa_new.row + FPA_SEEN_AT_ONCE, fpa_gridsize[2]);
+		FPA_SeenLayers (fpa_new.row, i);
+		fpa_new.row = i;
+		if (i == fpa_gridsize[2])
+		{
+			fpa_seenold = false;
+			fpa_new.doing = 3;
+		}
+		FPA_StateCopy (&fpa_other, 2);
+		FPA_GridUniforms ();
+		r_framedata.fpaboxcount[0] = was[0];
+		GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
+		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
+		GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+		return;
+	}
+	FPA_StateCopy (&fpa_other, 2);
+}
+
+// the part of a texture that lies in both grids, from the old one's: org and size in texels
+static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each)
+{
+	int		k, a[3], b[3], n[3];
+
+	if (!from || !to)
+		return;
+	for (k = 0; k < 3; k++)
+	{
+		int		lo = q_max (old[k], now[k]), hi = q_min (old[k] + oldsize[k], now[k] + size[k]);
+		if (hi <= lo)
+			return;
+		a[k] = lo - old[k];
+		b[k] = lo - now[k];
+		n[k] = hi - lo;
+	}
+	GL_CopyImageSubDataFunc (from, target, 0, a[0] * each, a[1], a[2], to, target, 0, b[0] * each, b[1], b[2], n[0] * each, n[1], n[2]);
+}
+
+// between two frames: the new one is all there
+static void FPA_SeenForget (void);
+
+static void FPA_ApartTake (void)
+{
+	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light; byte *tracks, *looks, *flowers; fpaground_t ground; int shown; } old;
+	int		i, k, y, org[3], porg[3], x0, x1, y0, y1, n, m;
+	double	t = Sys_DoubleTime ();
+
+	if (fpa_new.doing != 3)
+		return;
+	FPA_TreadSend ();
+	for (k = 0; k < 3; k++)
+	{
+		old.org[k] = (int) floorf (fpa_gridorigin[k] / 8.f + 0.5f);
+		old.porg[k] = (int) floorf (fpa_probeorigin[k] / 32.f);
+		old.size[k] = fpa_gridsize[k];
+		old.psize[k] = fpa_probesize[k];
+	}
+	old.w = fpa_treadw; old.h = fpa_treadh; old.unit = fpa_treadunit;
+	old.probes = fpa_probetexture; old.tread = fpa_treadtexture; old.light = fpa_grasslight;
+	old.tracks = fpa_tread; old.looks = fpa_groundlook; old.flowers = fpa_flowerlook;
+	old.ground = fpa_ground; old.shown = fpa_grounddone.shown;
+	FPA_StateCopy (&fpa_other, 2);
+
+	for (k = 0; k < 3; k++)
+	{
+		org[k] = (int) floorf (fpa_gridorigin[k] / 8.f + 0.5f);
+		porg[k] = (int) floorf (fpa_probeorigin[k] / 32.f);
+	}
+	if (fpa_numgrasspatches && old.ground.q > fpa_ground.q)
+		FPA_GroundNow ();	// a quarter of a day has gone by meanwhile
+	FPA_Carry (old.probes, fpa_probetexture, GL_TEXTURE_3D, old.porg, porg, old.psize, fpa_probesize, 6);
+	for (i = 0; i < fpa_numprobes; i++)
+	{	// light there already is at rest
+		int		q[3] = {fpa_probelist[i] % fpa_probesize[0], fpa_probelist[i] / fpa_probesize[0] % fpa_probesize[1], fpa_probelist[i] / (fpa_probesize[0] * fpa_probesize[1])};
+		for (k = 0; k < 3; k++)
+			if (q[k] + porg[k] < old.porg[k] || q[k] + porg[k] >= old.porg[k] + old.psize[k])
+				break;
+		fpa_stirred[i] = k == 3 ? fpa_probeframe : fpa_probeframe + FPA_STIR_FRAMES;
+	}
+	x0 = q_max (old.org[0], org[0]); x1 = q_min (old.org[0] + old.size[0], org[0] + fpa_gridsize[0]);
+	y0 = q_max (old.org[1], org[1]); y1 = q_min (old.org[1] + old.size[1], org[1] + fpa_gridsize[1]);
+	if (x1 > x0 && y1 > y0)
+	{
+		int		a[3] = {old.org[0], old.org[1], 0}, b[3] = {org[0], org[1], 0}, sa[3] = {old.size[0], old.size[1], 1}, sb[3] = {fpa_gridsize[0], fpa_gridsize[1], 1};
+		if (fpa_numgrasspatches)
+			FPA_Carry (old.light, fpa_grasslight, GL_TEXTURE_2D, a, b, sa, sb, 1);
+		if (old.unit == fpa_treadunit && old.tracks && fpa_tread && old.w > 1 && fpa_treadw > 1)
+		{
+			m = 8 / fpa_treadunit;
+			for (k = 0; k < 2; k++)
+			{
+				a[k] *= m; b[k] *= m; sa[k] *= m; sb[k] *= m;
+			}
+			FPA_Carry (old.tread, fpa_treadtexture, GL_TEXTURE_2D, a, b, sa, sb, 1);
+			for (y = y0 * m; y < y1 * m; y++)
+				memcpy (fpa_tread + ((size_t) (y - b[1]) * fpa_treadw + x0 * m - b[0]) * 2, old.tracks + ((size_t) (y - a[1]) * old.w + x0 * m - a[0]) * 2, (x1 - x0) * m * 2);
+			fpa_treadused[0] = fpa_treadused[1] = 0;
+			fpa_treadused[2] = fpa_treadw; fpa_treadused[3] = fpa_treadh;
+		}
+		if (old.ground.sq && fpa_ground.sq && old.ground.q == fpa_ground.q && old.shown == fpa_grounddone.shown)
+		{	// what grows there, just as it stands
+			fpaground_t	*g = &fpa_ground;
+			g->table = old.ground.table; g->dryroll = old.ground.dryroll; g->greenroll = old.ground.greenroll; g->wet = old.ground.wet;
+			g->dead = old.ground.dead; g->fallen = old.ground.fallen; g->mild = old.ground.mild; g->melt = old.ground.melt;
+			n = x1 - x0;
+			for (y = y0; y < y1; y++)
+			{
+				size_t	from = (size_t) (y - old.org[1]) * old.size[0] + x0 - old.org[0], to = (size_t) (y - org[1]) * fpa_gridsize[0] + x0 - org[0];
+				size_t	of = (size_t) old.size[0] * old.size[1], on = (size_t) fpa_gridsize[0] * fpa_gridsize[1];
+				memcpy (g->sq + to, old.ground.sq + from, n * sizeof (*g->sq));
+				memcpy (g->soil + to, old.ground.soil + from, n * sizeof (*g->soil));
+				memcpy (g->bank + to * FPA_FLOWERS, old.ground.bank + from * FPA_FLOWERS, n * FPA_FLOWERS);
+				for (k = 0; k < 2; k++)
+				{
+					memcpy (fpa_groundlook + (to + k * on) * 4, old.looks + (from + k * of) * 4, n * 4);
+					memcpy (fpa_flowerlook + (to + k * on) * 4, old.flowers + (from + k * of) * 4, n * 4);
+				}
+			}
+		}
+		else if (fpa_kept[2] > fpa_kept[0] && fpa_kept[3] > fpa_kept[1])
+			fpa_groundstale = true;		// (the clock was set meanwhile) that part wasn't made
+	}
+	FPA_AirCarry (old.org, org, old.size);
+	FPA_StateCopy (&fpa_other, 2);
+	FPA_StateFree ();
+	FPA_StateCopy (&fpa_other, 2);
+	FPA_PropsTake (fpa_new.season);
+	fpa_calmdirty = true;
+	FPA_SeenForget ();
+	fpa_new.doing = 0;
+	fpa_new.taken = r_framecount;
+	for (i = 0; i < fpa_new.nummoved; i++)
+		FPA_LandRelight (fpa_new.moved[i][0], fpa_new.moved[i][1], fpa_new.moved[i][2], fpa_new.moved[i][3]);
+	Con_DPrintf ("FPA: the light moved to %.0f %.0f, %.1f s after it was begun, %.1f ms; the longest frame meanwhile %.1f ms\n", (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f, Sys_DoubleTime () - fpa_new.since, (Sys_DoubleTime () - t) * 1000.0, fpa_new.worst * 1000.f);
+}
+
+void FPA_BuildLightGrid (void)
+{
+	int		i;
+
+	FPA_ApartStop ();
 	FPA_LoadFixedLights ();
 	free (fpa_mapcells);
 	free (fpa_cells);
@@ -3158,82 +3794,24 @@ void FPA_BuildLightGrid (void)
 		float	low = 1e6f;
 		for (i = 0; i < (fpa_land.w + 1) * (fpa_land.h + 1); i++)
 			low = q_min (low, fpa_land.v[i][0]);
-		VectorSet (from, fpa_land.org[0] - 16.f, fpa_land.org[1] - 16.f, low - 56.f);
-		VectorSet (to, fpa_land.org[0] + fpa_land.w * 8 + 16.f, fpa_land.org[1] + fpa_land.h * 8 + 16.f, 656.f);
+		VectorSet (fpa_gridbox[0], fpa_land.org[0] - 16.f, fpa_land.org[1] - 16.f, low - 56.f);
+		VectorSet (fpa_gridbox[1], fpa_land.org[0] + fpa_land.w * 8 + 16.f, fpa_land.org[1] + fpa_land.h * 8 + 16.f, 656.f);
 	}
 	else
 	{
-		VectorCopy (cl.worldmodel->mins, from);
-		VectorCopy (cl.worldmodel->maxs, to);
+		VectorCopy (cl.worldmodel->mins, fpa_gridbox[0]);
+		VectorCopy (cl.worldmodel->maxs, fpa_gridbox[1]);
 	}
 	for (i = 0; i < 3; i++)
 	{
-		fpa_gridorigin[i] = floor (from[i] / FPA_GRID_CELL) * FPA_GRID_CELL;
-		requested[i] = (int) ceil ((to[i] - fpa_gridorigin[i]) / FPA_GRID_CELL);
-		fpa_gridsize[i] = CLAMP (1, requested[i], FPA_GRID_MAX);
-		if (requested[i] != fpa_gridsize[i])
-			clamped = true;
+		fpa_homebox[0][i] = floorf (fpa_gridbox[0][i] / fpa_gridcell) * fpa_gridcell;
+		fpa_homebox[1][i] = fpa_gridbox[1][i];
 	}
-	cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
-	for (z = 0, i = 0; z < fpa_gridsize[2]; z++)
-		for (y = 0; y < fpa_gridsize[1]; y++)
-			for (x = 0; x < fpa_gridsize[0]; x++, i += 4)
-			{
-				p[0] = fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL;
-				p[1] = fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL;
-				p[2] = fpa_gridorigin[2] + (z + 0.5f) * FPA_GRID_CELL;
-				leaf = Mod_PointInLeaf (p, cl.worldmodel);
-				if (fpa_land.on && (p[2] < fpa_land.highest || fpa_far) && p[2] < FPA_LandZ (p[0], p[1]))
-				{
-					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
-					cells[i+3] = 255;
-				}
-				else if (fpa_far && (z == fpa_gridsize[2] - 1 || x < 2 || y < 2 || x >= fpa_gridsize[0] - 2 || y >= fpa_gridsize[1] - 2))
-				{	// past the grid's edge there is only sky
-					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
-					cells[i+3] = FPA_SKY_ALPHA;
-				}
-				else if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
-				{
-					cells[i] = cells[i+1] = cells[i+2] = FPA_PLAIN_COLOR;
-					cells[i+3] = leaf->contents == CONTENTS_SKY ? FPA_SKY_ALPHA : 255;
-				}
-				else
-					cells[i] = cells[i+1] = cells[i+2] = cells[i+3] = 0;
-			}
-	i = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4;
-	whole = (byte *) malloc (i);	// before the partly filled cells are marked
-	memcpy (whole, cells, i);
-	FPA_LandColumns ();
-	FPA_BuildFine (cells);			// finds the doors, which stop the snow
-	FPA_BuildSnowField (whole);
-	free (whole);
-	FPA_PaintSurfaceColors (cells);
-	for (y = 0; y < fpa_gridsize[1] && fpa_landcells; y++)
-		for (x = 0; x < fpa_gridsize[0]; x++)
-			FPA_PaintLand (cells, x, y);
-	FPA_BuildOpenness (cells);
-	if (fpa_gridcell == 8)
-		FPA_BuildLeaps (cells);
-	if (!fpa_gridtexture)
-		glGenTextures (1, &fpa_gridtexture);
-	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
-	GL_ObjectLabelFunc (GL_TEXTURE, fpa_gridtexture, -1, "fpa light grid");
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-	GL_TexImage3DFunc (GL_TEXTURE_3D, 0, GL_RGBA8, fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], 0, GL_RGBA, GL_UNSIGNED_BYTE, cells);
-	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 0);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	fpa_mapcells = cells;
-	fpa_cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
-	memcpy (fpa_cells, cells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
-	FPA_BuildProbes ();
+	fpa_gridground = 0.f;
+	FPA_GridMake ();
+	for (i = 0; i < FPA_PARTS; i++)
+		FPA_SendPart (i);
 	FPA_KeepLevel ();
-	(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d of them partly filled, %d fixed lights\n",
-		requested[0], requested[1], requested[2], clamped ? "clamped to" : "built",
-		fpa_gridsize[0], fpa_gridsize[1], fpa_gridsize[2], fpa_numfine, fpa_numfixed);
 }
 
 /*
@@ -3721,8 +4299,10 @@ void FPA_SetFrameLightGrid (void)
 	int vx, vy, vw, vh;
 
 	FPA_SetupSky ();
+	FPA_ApartTake ();
 	FPA_LandFrame ();
 	FPA_FarFrame ();
+	FPA_TreesFrame ();
 	FPA_WaterFrame (r_framedata.fpaskyhorizon[3], fpa_ground.table);
 	FPA_SkyViewport (&vx, &vy, &vw, &vh);
 	r_framedata.fpaskyview[0] = (float) vx;
@@ -3730,22 +4310,7 @@ void FPA_SetFrameLightGrid (void)
 	r_framedata.fpaskyview[2] = fpa_light_keep.value && fpa_cells && !fpa_level.depth && cl.worldmodel
 		&& FPA_IsLevel (cl.worldmodel->name) ? FPA_HEIGHT : 0.f;
 	r_framedata.fpaskyview[3] = (float) FPA_SKY_PIXEL;
-	r_framedata.fpagrid[0] = fpa_gridorigin[0];
-	r_framedata.fpagrid[1] = fpa_gridorigin[1];
-	r_framedata.fpagrid[2] = fpa_gridorigin[2];
-	r_framedata.fpagrid[3] = FPA_GRID_CELL;
-	r_framedata.fpagridsize[0] = fpa_gridsize[0];
-	r_framedata.fpagridsize[1] = fpa_gridsize[1];
-	r_framedata.fpagridsize[2] = fpa_gridsize[2];
-	r_framedata.fpagridsize[3] = fpa_gridtexture && fpa_gridsize[0] && fpa_light_trace.value ? (fpa_numfine ? 2 : 1) : 0;
-	r_framedata.fpaprobe[0] = fpa_probeorigin[0];
-	r_framedata.fpaprobe[1] = fpa_probeorigin[1];
-	r_framedata.fpaprobe[2] = fpa_probeorigin[2];
-	r_framedata.fpaprobe[3] = FPA_PROBE_SPACING;
-	r_framedata.fpaprobesize[0] = fpa_probesize[0];
-	r_framedata.fpaprobesize[1] = fpa_probesize[1];
-	r_framedata.fpaprobesize[2] = fpa_probesize[2];
-	r_framedata.fpaprobesize[3] = r_framedata.fpagridsize[3] && fpa_probetexture && fpa_bounce.value > 0.f ? 1 : 0;
+	FPA_GridUniforms ();
 	r_framedata.fpabounce[0] = fpa_bounce.value;
 	r_framedata.fpabounce[1] = CLAMP (0.f, fpa_ao.value, 1.f);
 	if (fpa_gridtexture)
@@ -3889,7 +4454,8 @@ void R_PushDlights (void)
 
 	GL_EndGroup ();
 
-	FPA_UpdateProbes (); // fpa
+	FPA_ApartFrame (FPA_PlantSeason ()); // fpa
+	FPA_UpdateProbes ();
 	FPA_KeepUpdate (); // fpa
 }
 
@@ -5289,6 +5855,15 @@ typedef struct
 static struct { fpaseen_t *at; int n; } fpa_seen[FPA_SEEN_SETS];
 static cvar_t	fpa_hide = {"fpa_hide", "1", CVAR_NONE};	// leave out what is hidden (0 for comparing)
 #define FPA_SEEN_ROOM	16.f	// units: how much larger the box is
+
+// the numbers they are asked by mean other things now
+static void FPA_SeenForget (void)
+{
+	int		set;
+
+	for (set = 0; set < FPA_SEEN_SETS; set++)
+		memset (fpa_seen[set].at, 0, fpa_seen[set].n * sizeof (fpaseen_t));
+}
 
 qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi)
 {
@@ -6767,6 +7342,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_crust);
 	Cvar_RegisterVariable (&fpa_hail);
 	Cvar_RegisterVariable (&fpa_haillying);
+	Cvar_RegisterVariable (&fpa_treepics);
 	Cvar_RegisterVariable (&fpa_snowdepth);
 	Cvar_RegisterVariable (&fpa_ice);
 	Cvar_RegisterVariable (&fpa_driftfrom);

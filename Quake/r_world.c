@@ -717,6 +717,7 @@ void R_DrawBrushModels (entity_t **ents, int count)
 		if (ents[0] == &cl_entities[0])
 		{
 			FPA_DrawLand (2);
+			FPA_DrawTrees ();
 			FPA_DrawFar ();
 		}
 		R_DrawBrushModels_Real (ents, count, BP_ALPHATEST, translucent);

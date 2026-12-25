@@ -38,7 +38,8 @@ static struct
 } fpa_water;
 
 GLuint			fpa_watertexture;
-static GLuint	fpa_mirrortexture;	// what stands in it, for a quarter of the pixels
+static GLuint	fpa_mirrortexture;	// what stands in it, for one pixel of MIRROR_EVERY each way
+#define MIRROR_EVERY	(vid.height >= 1200 ? 3 : 2)
 static int		fpa_wateronw, fpa_wateronh;
 
 static void FPA_WaterRow (int y)
@@ -827,10 +828,10 @@ static GLuint FPA_MirrorBuffer (void)
 
 	if (!fbo)
 		GL_GenFramebuffersFunc (1, &fbo);
-	if (w != (vid.width + 1) / 2 || h != (vid.height + 1) / 2)
+	if (w != (vid.width + MIRROR_EVERY - 1) / MIRROR_EVERY || h != (vid.height + MIRROR_EVERY - 1) / MIRROR_EVERY)
 	{
-		w = (vid.width + 1) / 2;
-		h = (vid.height + 1) / 2;
+		w = (vid.width + MIRROR_EVERY - 1) / MIRROR_EVERY;
+		h = (vid.height + MIRROR_EVERY - 1) / MIRROR_EVERY;
 		GL_BindFramebufferFunc (GL_FRAMEBUFFER, fbo);
 		if (!fpa_mirrortexture)
 			glGenTextures (1, &fpa_mirrortexture);
@@ -936,18 +937,18 @@ void FPA_DrawWater (void)
 	FPA_LandBind ();
 	GL_BindNative (GL_TEXTURE26, GL_TEXTURE_2D, fpa_watertexture);
 	FPA_WaterLight (sent, n);
-	// first what stands in it, half as wide and high: a ray for each pixel is most of its cost
+	// first what stands in it, fewer pixels: a ray for each pixel is most of its cost
 	glGetIntegerv (GL_VIEWPORT, view);
 	glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &target);
 	GL_BindFramebufferFunc (GL_FRAMEBUFFER, FPA_MirrorBuffer ());
-	glViewport (0, 0, (view[2] + 1) / 2, (view[3] + 1) / 2);
+	glViewport (0, 0, (view[2] + MIRROR_EVERY - 1) / MIRROR_EVERY, (view[3] + MIRROR_EVERY - 1) / MIRROR_EVERY);
 	GL_ClearBufferfvFunc (GL_COLOR, 0, none);
 	GL_UseProgram (glprogs.fpa_mirror);
 	hide = !target || framebufs.scene.samples > 1 ? 0 : GL_NeedsSceneEffects () ? framebufs.scene.depth_stencil_tex : framebufs.composite.depth_stencil_tex;
 	if (hide)
 		GL_BindNative (GL_TEXTURE29, GL_TEXTURE_2D, hide);
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
-	GL_Uniform3iFunc (0, view[0], view[1], !hide ? 0 : gl_clipcontrol_able ? 1 : -1);
+	GL_Uniform4iFunc (0, view[0], view[1], !hide ? 0 : gl_clipcontrol_able ? 1 : -1, MIRROR_EVERY);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_NO_ZTEST | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	FPA_DrawPatches (sent, n, 1);
 	GL_BindFramebufferFunc (GL_FRAMEBUFFER, target);
@@ -956,7 +957,7 @@ void FPA_DrawWater (void)
 	GL_UseProgram (glprogs.fpa_water);
 	GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture);
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
-	GL_Uniform2fFunc (0, view[0], view[1]);
+	GL_Uniform3fFunc (0, view[0], view[1], MIRROR_EVERY);
 	GL_SetState (GLS_BLEND_ALPHA | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	FPA_DrawPatches (sent, n, 1);
 	GL_EndGroup ();

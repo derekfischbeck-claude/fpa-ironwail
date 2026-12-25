@@ -801,6 +801,8 @@ void FPA_DrawStill (int pass)
 					to[j] = CLAMP (lo[j], r_refdef.vieworg[j], hi[j]) - r_refdef.vieworg[j];
 				still[num].ent = ents[i];
 				still[num].dist = still[num].kind = VectorLength (to);
+				if (FPA_TreeFar (ents[i], still[num].dist))
+					continue;
 				for (j = num - 1; j >= 0; j--)
 					if (still[j].ent->model == ents[i]->model)
 					{	// (all of a kind before it agree)

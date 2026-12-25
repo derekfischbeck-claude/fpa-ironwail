@@ -176,6 +176,9 @@ extern	const char	*gl_version;
 	x(void,			GetActiveUniform, (GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name))\
 	x(void,			Uniform1i, (GLint location, GLint v0))\
 	x(void,			Uniform3i, (GLint location, GLint v0, GLint v1, GLint v2))\
+	x(void,			CopyImageSubData, (GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth))\
+	x(void,			MultiDrawArrays, (GLenum mode, const GLint *first, const GLsizei *count, GLsizei drawcount))\
+	x(void,			Uniform4i, (GLint location, GLint v0, GLint v1, GLint v2, GLint v3))\
 	x(void,			Uniform1f, (GLint location, GLfloat v0))\
 	x(void,			Uniform2f, (GLint location, GLfloat v0, GLfloat v1))\
 	x(void,			Uniform3f, (GLint location, GLfloat v0, GLfloat v1, GLfloat v2))\
@@ -189,6 +192,7 @@ extern	const char	*gl_version;
 	x(void,			GenFramebuffers, (GLsizei n, GLuint *framebuffers))\
 	x(void,			DeleteFramebuffers, (GLsizei n, const GLuint *framebuffers))\
 	x(void,			FramebufferTexture2D, (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level))\
+	x(void,			FramebufferTextureLayer, (GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer))\
 	x(GLenum,		CheckFramebufferStatus, (GLenum target))\
 	x(void,			BlitFramebuffer, (GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter))\
 	x(void,			DrawBuffers, (GLsizei n, const GLenum *bufs))\
@@ -493,6 +497,7 @@ extern cvar_t fpa_light_keep;
 extern cvar_t fpa_light_chunk;
 void FPA_UpdateProbes (void);
 void FPA_BuildLightGrid (void);
+void FPA_ApartStop (void);
 void FPA_SetFrameLightGrid (void);
 void FPA_SkyInit (void);			// fpa: gl_fpasky.c
 void FPA_SetupSky (void);
@@ -654,7 +659,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_weather;
 	GLuint		fpa_hail;
 	GLuint		fpa_snow;
-	GLuint		fpa_grass, fpa_grasslight, fpa_flowers, fpa_straw, fpa_strawlight, fpa_waterlight, fpa_box, fpa_far, fpa_farshade;
+	GLuint		fpa_grass, fpa_grasslight, fpa_flowers, fpa_straw, fpa_strawlight, fpa_waterlight, fpa_box, fpa_far, fpa_farshade, fpa_treepic, fpa_trees;
 	GLuint		fpa_stormbake[4];
 	GLuint		fpa_sky;
 	GLuint		fpa_skysun;

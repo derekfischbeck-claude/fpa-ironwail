@@ -200,6 +200,8 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 	float	r = q_min (FPA_FEET, -mins[0]), foot = mins[2], d[3], len, least, t0 = 0.f, t1 = 0.f, at[2], n[3], l;
 	int		i, k, steps;
 
+	if (fpa_far)
+		FPA_TrunkClip (start, mins, maxs, end, trace);
 	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? 40000.f : fpa_land.highest + 1.f))
 		return;
 	VectorSubtract (end, start, d);

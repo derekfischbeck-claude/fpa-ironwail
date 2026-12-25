@@ -55,6 +55,24 @@ float		FPA_FarZ (float x, float y);	// how high it is there
 float		FPA_FarWater (float x, float y);	// the lake or the sea over it, FPA_NO_LAND where it is dry
 void		FPA_FarFrame (void);
 void		FPA_DrawFar (void);
+void		FPA_FarShadeUse (void);		// the hills' shadows for the trees' program
+typedef struct { float thick, spruce, wet, size; } fpawood_t;	// how likely a tree is at a place, how much of the wood is spruce and pine, how wet it stands, how big they grow
+void		FPA_FarHold (const float *mins, const float *maxs);	// for a thread of its own: the land's heights between them kept by it; NULL lets them go
+qboolean	FPA_FarGrows (float x, float y);	// grass would grow there
+qboolean	FPA_FarWood (float x, float y, fpawood_t *w);	// false: no tree may stand there
+
+// fpa_trees.c: far trees, as flat pictures of themselves
+struct entity_s;
+void		FPA_TreesFrame (void);
+qboolean	FPA_TreeFar (const struct entity_s *e, float dist);
+void		FPA_DrawTrees (void);
+const char	*FPA_WoodName (int i);		// the woods' kinds, NULL after the last
+void		FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*tree) (const char *name, float x, float y, float z, float yaw, float size));	// every tree of the woods between them
+void		FPA_GrassLightUse (int unit);	// gl_rlight.c: the light on the ground round the player, for the wide land
+void		FPA_LightBox (vec3_t mins, vec3_t maxs);	// gl_rlight.c: the light's grid, where they are models and no pictures
+
+// fpa_link.c
+void		FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace);
 
 // digging, one stroke of the shovel after another: +fpa_dig held, or +attack with the shovel
 // equipped, which a tap of +fpa_dig does

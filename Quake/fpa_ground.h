@@ -28,6 +28,7 @@ typedef struct
 	const float	*top, *under;	// units above the ground: of what stands or hangs there, and its underside (a roof's)
 	const unsigned char *wood;	// how much leaf is overhead: 0-127 of trees that shed it, 128-255 of needles; or NULL
 	int			dry;			// the dry country's flowers, not Upper Michigan's
+	float		x, y;			// units: its first square, so that the ground's patches lie where they lay when another part of the land is worked out
 } fpaplace_t;
 
 enum { FPA_FESCUE, FPA_MEADOW, FPA_COCKSFOOT, FPA_FOG_GRASS, FPA_GRASSES };

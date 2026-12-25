@@ -672,9 +672,17 @@ NOISE_FUNCTIONS
 "\n"\
 "// fpa: true if the first solid cell from a along the unit direction dir is sky:\n"\
 "// the sky is open that way (the sun, the moon, rain falling)\n"\
+"// past the grid's edge, in a wide land: nothing is known to stand in the way there\n"\
+"bool FPA_Beyond(vec3 a)\n"\
+"{\n"\
+"	vec3 c = (a - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	return FPAGridSize.w == 3 && (any(lessThan(c, vec3(2., 2., 0.))) || any(greaterThan(c, vec3(FPAGridSize.xyz) - vec3(2., 2., 1.))));\n"\
+"}\n"\
 "bool FPA_SkyVisible(vec3 a, vec3 dir)\n"\
 "{\n"\
 "	FPA_Tint = vec3(1.);\n"\
+"	if (FPA_Beyond(a))\n"\
+"		return true;\n"\
 "	if (FPA_THIN != 0 && FPABoxCount.x > 0)\n"\
 "	{\n"\
 "		int which;\n"\
@@ -790,6 +798,9 @@ NOISE_FUNCTIONS
 "#endif\n"\
 "vec3 FPA_Bounce(vec3 p, vec3 n)\n"\
 "{\n"\
+"	vec3 in_grid = (p - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	if (FPAGridSize.w == 3 && (any(lessThan(in_grid.xy, vec2(2.))) || any(greaterThan(in_grid.xy, vec2(FPAGridSize.xy) - 2.))))\n"\
+"		return FPASkyLight.rgb * (0.6 + 0.4 * n.z) + FPASunColor.rgb * max(FPASun.z, 0.) * vec3(0.05, 0.05, 0.03);	// as the wide land is lit\n"\
 "	bool fine = FPA_THIN != 0 && FPAGridSize.w > 1;\n"\
 "	vec3 from = p + n * (fine ? 6. : FPAProbe.w * 0.5), g = (from - FPAProbe.xyz) / FPAProbe.w;\n"\
 "	ivec3 b = ivec3(floor(g));\n"\
@@ -1597,7 +1608,8 @@ DRAW_ELEMENTS_INDIRECT_COMMAND \
 "// the ground at a point of a column whose ground is about that high: a floor over the land is not the land\n"\
 "float FPA_GroundHigh(vec2 xy, float column)\n"\
 "{\n"\
-"	if (FPALand.z == 0.)\n"\
+"	vec2 g = (xy - FPALand.xy) / FPALand.z;\n"\
+"	if (FPALand.z == 0. || any(lessThan(g, vec2(0.))) || any(greaterThan(g, vec2(textureSize(FPALandTex, 0) - 1))))\n"\
 "		return column;\n"\
 "	float z = FPA_LandHigh(xy);\n"\
 "	return abs(z - column) < 12. ? z : column;\n"\
@@ -1960,9 +1972,11 @@ NOISE_FUNCTIONS
 "layout(binding=0) uniform sampler2DArray Heights;\n"
 "layout(binding=1) uniform sampler2DArray Map;	// the way to the nearest road, forest, fields; swamp, stone, hills\n"
 "layout(binding=2) uniform sampler2DArray Shades;\n"
+"layout(binding=9) uniform sampler2D FPAGrassLight;	// the light on the ground round the player: the sun's share, all else\n"
 "layout(location=0) uniform vec4 Fine;	// the fine land's box, drawn by itself\n"
 "layout(location=1) uniform vec4 Lake;\n"
 "layout(location=2) uniform vec4 Waters;\n"
+"layout(location=3) uniform vec4 Meadow;	// the grass round the player, on the whole: how brown, how much it covers, how dead\n"
 "layout(location=0) in vec3 in_pos;\n"
 "layout(location=1) flat in vec4 in_in;\n"
 "layout(location=2) flat in float in_ring;\n"
@@ -2010,7 +2024,13 @@ NOISE_FUNCTIONS
 "	float ground = At(Heights, xy, cell), level = inlake ? Waters.y : Waters.x;\n"
 "	// meadow: greener and rank where it lies low and damp, thin and straw-colored on the heights\n"
 "	float dry = clamp(0.24 + 0.5 * (wide - 0.5) + 0.5 * (field - 0.5) + 0.45 * (wider - 0.5) + 0.25 * (patch_ - 0.5) + 0.7 * rough + 0.2 * more.z, 0., 1.);\n"
+"	vec2 ingrid = (xy - FPAGrid.xy) / FPAGrid.w, edge = min(ingrid, vec2(FPAGridSize.xy) - ingrid);\n"
+"	float near_ = FPAGridSize.w == 3 ? smoothstep(2., 30., min(edge.x, edge.y)) : 0.;	// round the player its blades stand\n"
 "	vec3 col = mix(vec3(0.068, 0.078, 0.044), vec3(0.165, 0.138, 0.086), dry);\n"
+"	// elsewhere the same grass from afar: as green or as brown as the year has made it\n"
+"	vec3 blades = mix(vec3(0.185, 0.198, 0.115), vec3(0.285, 0.252, 0.170), clamp(Meadow.x + 0.9 * (dry - 0.45), 0., 1.));\n"
+"	blades = mix(blades, vec3(0.29, 0.255, 0.185), clamp(Meadow.z * 1.35, 0., 1.));\n"
+"	col = mix(col, blades, Meadow.y * (1. - 0.75 * near_ * (1. - smoothstep(350., 1100., distance(EyePos, in_pos)))));\n"
 "	// round the towns, strips of field: stubble, turned earth, green rye\n"
 "	if (there.w > 0.01)\n"
 "	{\n"
@@ -2055,6 +2075,14 @@ NOISE_FUNCTIONS
 "	vec3 sun = FPASunColor.rgb * max(dot(FPASun.xyz, front), 0.) + FPAMoonColor.rgb * max(dot(FPAMoon.xyz, front), 0.);\n"
 "	vec3 light = sun * lit + vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * front.z);\n"
 "	light += (FPASkyLight.rgb * (0.6 + 0.4 * front.z) + (FPASunColor.rgb * max(FPASun.z, 0.)) * vec3(0.05, 0.05, 0.03)) * FPABounce.x;\n"
+"	if (FPAGridSize.w == 3)\n"
+"	{	// near the player as the grass is lit: trees' shadows, torches\n"
+"		if (near_ > 0.)\n"
+"		{\n"
+"			vec4 l = textureLod(FPAGrassLight, ingrid / vec2(FPAGridSize.xy), 0.);\n"
+"			light = mix(light, FPASunColor.rgb * max(dot(FPASun.xyz, front), 0.) * lit * l.a + l.rgb + vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * front.z), near_);\n"
+"		}\n"
+"	}\n"
 "	light = min(light, 1.) * 2.;\n"
 "	light = mix(light, min(light, 0.6) + 0.35 * (1. - exp(-max(light - 0.6, 0.) / 0.35)), snow);\n"
 "	col = clamp(col * light, 0., 1.);\n"
@@ -2112,6 +2140,159 @@ static const char fpa_farshade_compute_shader[] =
 "		}\n"
 "	}\n"
 "	imageStore(Shades, ivec3(t, Ring), vec4(high));\n"
+"}\n";
+
+// fpa: a tree's picture from one side, and trees drawn as those (fpa_trees.c)
+static const char fpa_treepic_vertex_shader[] =
+"layout(location=0) in vec2 in_uv;\n"
+"layout(std430, binding=2) restrict readonly buffer BlendShapeBuffer\n"
+"{\n"
+"	uvec2 PackedPosNor[];\n"
+"};\n"
+"layout(location=0) uniform vec4 Scale;	// the model's, and its half width\n"
+"layout(location=1) uniform vec4 Origin;	// and whether near is 1\n"
+"layout(location=2) uniform vec4 Side;	// where it is seen from\n"
+"layout(location=3) uniform vec4 High;	// its lowest and highest\n"
+"layout(location=0) out vec2 out_uv;\n"
+"layout(location=1) out vec3 out_nrm;\n"
+"layout(location=2) out float out_near;\n"
+"void main()\n"
+"{\n"
+"	uvec2 data = PackedPosNor[gl_VertexID];\n"
+"	vec3 p = vec3((data.xxx >> uvec3(0, 8, 16)) & 255u) * Scale.xyz + Origin.xyz;\n"
+"	float near = dot(p.xy, Side.xy) / (Scale.w * 1.5);\n"
+"	out_uv = in_uv;\n"
+"	out_near = near * 0.5 + 0.5;\n"
+"	out_nrm = unpackSnorm4x8(data.y).xyz;\n"
+"	gl_Position = vec4(dot(p.xy, vec2(-Side.y, Side.x)) / Scale.w, 2. * (p.z - High.x) / (High.y - High.x) - 1., Origin.w > 0.5 ? 0.5 + 0.5 * near : -near, 1.);\n"
+"}\n";
+
+static const char fpa_treepic_fragment_shader[] =
+"layout(binding=0) uniform sampler2D Tex;\n"
+"layout(location=0) in vec2 in_uv;\n"
+"layout(location=1) in vec3 in_nrm;\n"
+"layout(location=2) in float in_near;\n"
+"layout(location=0) out vec4 out_color;\n"
+"layout(location=1) out vec4 out_face;	// how it faces, how near it is\n"
+"void main()\n"
+"{\n"
+"	vec4 c = textureLod(Tex, in_uv, 0.);\n"
+"	if (c.a < 0.666)\n"
+"		discard;\n"
+"	vec3 n = normalize(in_nrm);\n"
+"	out_color = vec4(sqrt(c.rgb), 1.);\n"
+"	out_face = vec4(n * 0.5 + 0.5, in_near);\n"
+"}\n";
+
+static const char fpa_trees_vertex_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+"struct Tree { vec4 at; vec4 box; };	// its foot, facing; picture, half width, height, how big\n"
+"layout(std430, binding=2) restrict readonly buffer FPATreeBuffer { Tree Trees[]; };\n"
+"layout(binding=2) uniform sampler2DArray Shades;\n"
+"layout(location=0) uniform int Wide;	// the wide land's own: their pictures are found by kind\n"
+"layout(location=1) uniform vec4 Kinds[16];\n"
+"layout(location=19) uniform int Hills;\n"
+"layout(location=20) uniform vec4 Mid[9];\n"
+"layout(location=30) uniform vec4 Models;	// in this box the wide land's trees are models\n"
+"layout(location=0) out vec3 out_uv;	// and how far between the two sides it is seen from\n"
+"layout(location=1) flat out ivec3 out_side;	// those, the picture\n"
+"layout(location=2) out vec3 out_pos;\n"
+"layout(location=3) out vec4 out_light;	// how much of the sun, the moon and the sky comes here; how far up it is\n"
+"layout(location=4) flat out vec2 out_turn;\n"
+"void main()\n"
+"{\n"
+"	int each = Wide == 2 ? 6 : 24, k = gl_VertexID % 6;	// two triangles, or eight, a tree\n"
+"	Tree t = Trees[gl_VertexID / each];\n"
+"	float layer = Wide != 0 ? Kinds[int(t.box.x)].x : t.box.x, up = float((gl_VertexID % each) / 6 + (k == 2 || k > 3 ? 1 : 0)) / (Wide == 2 ? 1. : 4.), side = k == 1 || k == 2 || k == 4 ? 1. : -1.;\n"
+"	vec2 to = EyePos.xy - t.at.xy;\n"
+"	float far = length(to);\n"
+"	vec3 way = vec3(to / max(far, 1.), 0.), right = vec3(-way.y, way.x, 0.);\n"
+"	float wide = t.box.y * t.box.w, high = t.box.z * t.box.w;\n"
+"	vec3 foot = t.at.xyz - vec3(0., 0., Wide != 0 ? 6. * t.box.w : 0.), p = foot + right * side * wide + vec3(0., 0., up * high);\n"
+"	float angle = (atan(way.y, way.x) - t.at.w) / 6.2831853 * 8., low = floor(angle);\n"
+"	out_uv = vec3(side * 0.5 + 0.5, up, angle - low);\n"
+"	out_side = ivec3(int(low) & 7, (int(low) + 1) & 7, int(layer));\n"
+"	out_turn = vec2(cos(t.at.w), sin(t.at.w));\n"
+"	out_pos = p - EyePos;\n"
+"	gl_Position = layer < 0. || (Wide != 0 && (far > 86000. || (all(greaterThan(t.at.xy, Models.xy)) && all(lessThan(t.at.xy, Models.zw))))) ? vec4(2., 2., 2., 0.) : ViewProj * vec4(p, 1.);\n"
+"	// its light, at a few places of it\n"
+"	vec3 at = foot + right * side * wide * 0.55 + vec3(0., 0., (0.12 + 0.8 * up) * high);\n"
+"	out_light = vec4(1., 1., 1., up);\n"
+"	vec3 in_grid = (at - FPAGrid.xyz) / FPAGrid.w;\n"
+"	if (FPASun.w != 0. && FPAGridSize.w != 0 && all(greaterThan(in_grid, vec3(1.))) && all(lessThan(in_grid, vec3(FPAGridSize.xyz) - 1.)))\n"
+"	{\n"
+"		vec3 out_ = at + way * wide * 0.35;\n"
+"		out_light.x = FPASun.z > 0. && FPA_SunVisible(out_ + FPASun.xyz * (9. + 0.35 * wide)) ? 1. : 0.;\n"
+"		out_light.y = FPAMoon.z > 0. && FPA_SkyVisible(out_ + FPAMoon.xyz * (9. + 0.35 * wide), FPAMoon.xyz) ? 1. : 0.;\n"
+"		out_light.z = 0.35 + 0.65 * FPA_SkyOpen(at + vec3(0., 0., 9.));\n"
+"	}\n"
+"	if (Hills != 0)\n"
+"		for (int i = 0; i < 9; i++)\n"
+"			if (all(lessThan(abs(at.xy / Mid[i].z - Mid[i].xy), vec2(70.))))\n"
+"			{\n"
+"				float shade = textureLod(Shades, vec3((at.xy / Mid[i].z + 0.5) / 160., float(i)), 0.).r;\n"
+"				out_light.x *= smoothstep(-6. - 0.4 * Mid[i].z, 6. + 0.4 * Mid[i].z, at.z - shade);\n"
+"				break;\n"
+"			}\n"
+"}\n";
+
+static const char fpa_trees_fragment_shader[] =
+FRAMEDATA_BUFFER
+NOISE_FUNCTIONS
+"layout(binding=0) uniform sampler2DArray Colors;\n"
+"layout(binding=1) uniform sampler2DArray Faces;\n"
+"layout(location=19) uniform int Hills;\n"
+"layout(location=0) in vec3 in_uv;\n"
+"layout(location=1) flat in ivec3 in_side;\n"
+"layout(location=2) in vec3 in_pos;\n"
+"layout(location=3) in vec4 in_light;\n"
+"layout(location=4) flat in vec2 in_turn;\n"
+"layout(location=0) out vec4 out_fragcolor;\n"
+"void main()\n"
+"{\n"
+"	// each dot is of the one side or the other, so it turns without a jump\n"
+"	vec2 dot_ = floor(in_uv.xy * 160.);\n"
+"	uvec2 die = uvec2(dot_) * uvec2(1597334677u, 3812015801u);\n"
+"	uint thrown = (die.x ^ die.y) * 2246822519u;\n"
+"	float dice = float((thrown ^ thrown >> 15) & 0xffffu) / 65535.;\n"
+"	int side = in_uv.z > 0.2 + 0.6 * dice ? in_side.y : in_side.x;\n"
+"	vec2 in_cell = clamp(in_uv.xy, 0.004, 0.996), px = vec2(length(dFdx(in_uv.xy)), length(dFdy(in_uv.xy))) * 160.;\n"
+"	float level = clamp(log2(max(px.x, px.y)) - 0.25, 0., 4.);\n"
+"	vec3 uv = vec3((vec2(side & 3, side >> 2) + in_cell) / vec2(4., 2.), float(in_side.z));\n"
+"	vec4 c = textureLod(Colors, uv, level);\n"
+"	if (c.a < 0.42)\n"
+"		discard;\n"
+"	vec3 color = c.rgb / c.a;\n"
+"	color *= color;\n"
+"	vec4 f = textureLod(Faces, uv, level) / vec4(vec3(c.a), 1.);\n"
+"	vec3 n = normalize(f.xyz * 2. - 1. + 1e-3);\n"
+"	n = normalize(vec3(n.x * in_turn.x - n.y * in_turn.y, n.x * in_turn.y + n.y * in_turn.x, n.z));\n"
+"	// where it is in the crown: the side to the sun and the top are lit, what lies deep or behind is dark\n"
+"	vec3 way = normalize(vec3(-in_pos.xy, 0.) + 1e-3), right = vec3(-way.y, way.x, 0.);\n"
+"	vec3 in_crown = right * (in_uv.x * 2. - 1.) + way * (f.w * 3. - 1.5) + vec3(0., 0., in_uv.y * 2. - 1.1);\n"
+"	float clump = 0.3 * (dice - 0.5);\n"
+"	if (level < 2.)\n"
+"	{	// clumps of leaves before one another\n"
+"		vec2 b = dot_ / 6., bi = floor(b), bf = smoothstep(0., 1., b - bi);\n"
+"		vec4 h4 = fract(sin(vec4(dot(bi, vec2(12.99, 78.23)), dot(bi + vec2(1., 0.), vec2(12.99, 78.23)), dot(bi + vec2(0., 1.), vec2(12.99, 78.23)), dot(bi + 1., vec2(12.99, 78.23)))) * 437.585);\n"
+"		clump += 1.3 * (mix(mix(h4.x, h4.y, bf.x), mix(h4.z, h4.w, bf.x), bf.y) - 0.5);\n"
+"	}\n"
+"	float own = smoothstep(-0.1, 0.95, dot(in_crown, FPASun.xyz) + clump), open = 0.13 + 0.8 * smoothstep(-0.7, 1.15, in_crown.z + 0.35 * length(in_crown.xy) + clump);\n"
+"	float ownm = smoothstep(-0.25, 0.95, dot(in_crown, FPAMoon.xyz) + clump);\n"
+"	// the trunk below the crown stands in the open, all but for a high sun\n"
+"	float trunk = (1. - smoothstep(0.1, 0.3, in_uv.y)) * (1. - smoothstep(0.25, 0.5, abs(in_uv.x * 2. - 1.)));\n"
+"	open = max(open, 0.6 * trunk);\n"
+"	own = max(own, trunk * (0.75 - 0.5 * max(FPASun.z, 0.)));\n"
+"	vec3 light = FPASunColor.rgb * max(dot(FPASun.xyz, n), 0.) * in_light.x * own\n"
+"		+ FPAMoonColor.rgb * max(dot(FPAMoon.xyz, n), 0.) * in_light.y * ownm\n"
+"		+ vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * n.z) * in_light.z * open\n"
+"		+ (FPASkyLight.rgb * (0.6 + 0.4 * n.z) + FPASunColor.rgb * max(FPASun.z, 0.) * vec3(0.05, 0.05, 0.03)) * FPABounce.x * open;\n"
+"	color = clamp(color * min(light, 1.) * 2., 0., 1.);\n"
+"	float away = length(in_pos), air = Hills != 0 ? 1. - exp(-pow(away / 28. / 9000., 1.15)) : 0.;\n"
+"	color = mix(color, mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.25), air);\n"
+"	out_fragcolor = vec4(ApplyFog(color, in_pos), 1.);\n"
+"	out_fragcolor.rgb += SUPPRESS_BANDING() * ScreenDither;\n"
 "}\n";
 
 // fpa: water on the land (fpa_water.c FPA_DrawWater)
@@ -2192,11 +2373,11 @@ FPA_LAND_READ
 "layout(binding=28) uniform sampler2D FPARippleTex;	// waves and foam round the player (fpa_water.c FPA_RippleStep)\n"
 "layout(location=4) uniform vec3 Ripples;	// where they begin, one over how wide they are; 0: none\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
-"// what stands in the water is worked out first, for a quarter of the pixels (FPA_MIRROR 1)\n"
+"// what stands in the water is worked out first, for one pixel of four, of nine on a high screen (FPA_MIRROR 1)\n"
 "#if FPA_MIRROR\n"
 "#else\n"
 "layout(binding=27) uniform sampler2D FPAMirrorTex;\n"
-"layout(location=0) uniform vec2 Corner;	// the picture's first pixel\n"
+"layout(location=0) uniform vec3 Corner;	// the picture's first pixel; the mirror has one of how many each way\n"
 "#endif\n"
 "float Hash(vec2 p)\n"
 "{\n"
@@ -2227,15 +2408,16 @@ FPA_LAND_READ
 "}\n"
 "#if FPA_MIRROR\n"
 "layout(binding=29) uniform sampler2D FPADepthTex;	// the scene's: water behind something needs no mirror\n"
-"layout(location=0) uniform ivec3 Hide;	// the picture's first pixel; 1 or -1: which way is nearer; 0 not to be looked at\n"
+"layout(location=0) uniform ivec4 Hide;	// the picture's first pixel; 1 or -1: which way is nearer; 0 not to be looked at; one of how many pixels each way\n"
 "#endif\n"
 "void main()\n"
 "{\n"
 "#if FPA_MIRROR\n"
 "	if (Hide.z != 0)\n"
 "	{\n"
-"		ivec2 c = ivec2(gl_FragCoord.xy) * 2 + Hide.xy;\n"
-"		vec4 z = vec4(texelFetch(FPADepthTex, c, 0).r, texelFetch(FPADepthTex, c + ivec2(1, 0), 0).r, texelFetch(FPADepthTex, c + ivec2(0, 1), 0).r, texelFetch(FPADepthTex, c + 1, 0).r);\n"
+"		ivec2 c = ivec2(gl_FragCoord.xy) * Hide.w + Hide.xy;\n"
+"		int o = Hide.w - 1;\n"
+"		vec4 z = vec4(texelFetch(FPADepthTex, c, 0).r, texelFetch(FPADepthTex, c + ivec2(o, 0), 0).r, texelFetch(FPADepthTex, c + ivec2(0, o), 0).r, texelFetch(FPADepthTex, c + o, 0).r);\n"
 "		float own = 2. * fwidth(gl_FragCoord.z);\n"
 "		if (Hide.z > 0 ? min(min(z.x, z.y), min(z.z, z.w)) > gl_FragCoord.z + own : max(max(z.x, z.y), max(z.z, z.w)) < gl_FragCoord.z - own)\n"
 "			discard;\n"
@@ -2296,11 +2478,11 @@ FPA_LAND_READ
 "	bool under = v.z > 0.;\n"
 "	float edge = max(dot(-v, n), 0.), bright = 0.03 + 0.97 * pow(1. - edge, 5.);\n"
 "#if !FPA_MIRROR\n"
-"	ivec2 at = ivec2(gl_FragCoord.xy - Corner) / 2;\n"
+"	ivec2 at = ivec2(gl_FragCoord.xy - Corner.xy) / int(Corner.z);\n"
 "	vec4 back = texelFetch(FPAMirrorTex, at, 0);\n"
 "	for (int i = 0; i < 4 && back.a == 0.; i++)	// at its edge: a neighbor's\n"
 "	{\n"
-"		ivec2 b = ivec2(gl_FragCoord.xy - Corner) / 2 + ivec2(i & 1, i >> 1) * 2 - 1;\n"
+"		ivec2 b = at + ivec2(i & 1, i >> 1) * 2 - 1;\n"
 "		vec4 c = texelFetch(FPAMirrorTex, b, 0);\n"
 "		if (c.a != 0.)\n"
 "			back = c;\n"
@@ -5355,8 +5537,9 @@ FPA_GRID_FUNCS
 "	if (!FPA_SkyVisible(from, normalize(vec3(0.02, 0.03, 1.))))\n"
 "	{\n"
 "		float open = 0.;\n"
-"		for (int i = 0; i < 48; i++)	// evenly over the half of the directions that point up\n"
+"		for (int k = 0; k < 48 && open < 0.2; k++)	// evenly over the half of the directions that point up; under a tree enough of them are soon found open\n"
 "		{\n"
+"			int i = k * 29 % 48;\n"
 "			float z = (float(i) + 0.5) / 48., a = float(i) * 2.3999632;\n"
 "			if (FPA_SkyVisible(from, vec3(sqrt(1. - z * z) * vec2(cos(a), sin(a)), z)))\n"
 "				open += 1. / 48.;\n"
@@ -6041,7 +6224,7 @@ FPA_OFF_WALL
 "	float any_ = 0.;\n"
 "	for (int i = 0; i < 9; i++)\n"
 "		any_ += texelFetch(FPAGrassTex, clamp(c + ivec2(i % 3, i / 3) - 1, ivec2(0), FPAGridSize.xy - 1), 0).r;\n"
-"	if (any_ == 0.)\n"
+"	if (any_ == 0. && FPAGridSize.w != 3)	// (it lights the wide land's ground too)\n"
 "		return;\n"
 "	vec3 p = vec3(FPAGrid.xy + (vec2(c) + 0.5) * FPAGrid.w, texelFetch(FPASnowTex, c, 0).b + 5.), n = vec3(0., 0., 1.);\n"
 "	p += FPA_OffWall(p.xy);\n"
@@ -6160,6 +6343,12 @@ FPA_BLADE_FUNCS
 "		return;\n"
 "	vec2 uv = (xy - FPAGrid.xy) / (FPAGrid.w * vec2(FPAGridSize.xy));\n"
 "	float wall = textureLod(FPASnowTex, uv, 0.).r;\n"
+"	if (FPAGridSize.w == 3)\n"
+"	{	// lower towards where the light's grid ends; and past the fine land on the wide land's slopes\n"
+"		vec2 edge = min(uv, 1. - uv) * vec2(FPAGridSize.xy);\n"
+"		stand *= smoothstep(2., 30., min(edge.x, edge.y));\n"
+"		col.b = textureLod(FPASnowTex, uv, 0.).b;\n"
+"	}\n"
 "\n"
 "	// as thick and as tall as the ground has let it grow (fpa_ground.c), shorter near the house,\n"
 "	// where people walk; a tuft is all one kind, the kinds' edges ragged\n"

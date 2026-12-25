@@ -645,6 +645,7 @@ not reinitialize anything.
 */
 void Host_ClearMemory (void)
 {
+	FPA_ApartStop ();	// fpa: it reads the map
 	R_ClearBoundingBoxes ();
 
 	if (cl.qcvm.extfuncs.CSQC_Shutdown)

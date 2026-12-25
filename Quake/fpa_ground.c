@@ -41,10 +41,10 @@ static float Roll (unsigned int a, unsigned int b)
 	return (Hash (a, b) >> 8) / 16777216.f;
 }
 
-// 0-1, in patches about one unit of x across (x and y 0 or more)
+// 0-1, in patches about one unit of x across
 static float Patches (float x, float y, unsigned int salt)
 {
-	int		i = (int) x, j = (int) y;
+	int		i = (int) floorf (x), j = (int) floorf (y);
 	float	u = x - i, v = y - j, a, b;
 	u = u * u * (3.f - 2.f * u);
 	v = v * v * (3.f - 2.f * v);
@@ -601,7 +601,7 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 	{
 		fpasoil_t	*o = &g->soil[i];
 		fpasquare_t	*s = &g->sq[i];
-		float		u = (i % at->w) * at->cell, v = (i / at->w) * at->cell, best = -9.f;
+		float		u = at->x + (i % at->w) * at->cell, v = at->y + (i / at->w) * at->cell, best = -9.f;
 
 		if (!at->grass[i])
 			continue;
