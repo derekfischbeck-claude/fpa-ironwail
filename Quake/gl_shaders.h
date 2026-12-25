@@ -1293,12 +1293,20 @@ NOISE_FUNCTIONS
 "		vec3 right = dot(tosun, tosun) > 1e-6 ? normalize(tosun) : normalize(cross(mt, vec3(0., 0., 1.)));\n"\
 "		vec3 up = cross(right, mt);\n"\
 "		vec2 q = vec2(dot(dt, right), dot(dt, up)) / 0.04;\n"\
-"		float edge = cos(6.2831853 * FPAMoon.w) * sqrt(max(0., 1. - q.y * q.y));\n"\
-"		bool lit = q.x > edge;\n"\
+"		float rim = sqrt(max(0., 1. - q.y * q.y)), edge = cos(6.2831853 * FPAMoon.w) * rim;\n"\
+"		// a crescent thinner than a sky pixel is drawn one wide and as much fainter,\n"\
+"		// an unbroken curve, not the odd pixel it happens to cross\n"\
+"		float px = max(1.4 * max(length(FPA_PixR), length(FPA_PixU)) / 0.04, 1e-4);\n"\
+"		bool lit = q.x > min(edge, rim - px);\n"\
+"		// lost in the sun's light when near it: never seen within 7 degrees even after\n"\
+"		// sunset (Danjon's limit), and by day not before it stands well clear\n"\
+"		float day = smoothstep(-0.12, 0.05, FPASun.z);\n"\
+"		float seen = clamp((rim - edge) / px, 0., 1.) * smoothstep(mix(7., 20., day), mix(14., 45., day), degrees(acos(clamp(dot(st, mt), -1., 1.))));\n"\
 "		vec2 g = floor(q * 6.) / 6.;\n"\
 "		float night = 1. - smoothstep(-0.2, -0.05, FPASun.z);\n"\
-"		vec3 face = lit ? vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)) : col + vec3(0.015, 0.02, 0.03) * night;\n"\
-"		col = face;\n"\
+"		col += vec3(0.015, 0.02, 0.03) * night;\n"\
+"		if (lit)\n"\
+"			col = mix(col, vec3(0.84, 0.83, 0.76) * (0.78 + 0.22 * FPA_Noise(g * 2.5 + 7.)), seen);\n"\
 "	}\n"\
 "\n"\
 "	// the sun (DESIGN.md \"The sun's disc\"): a disc 4.6 degrees across, the\n"\
