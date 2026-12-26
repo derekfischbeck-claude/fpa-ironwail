@@ -402,7 +402,6 @@ extern const float	r_avertexnormals[NUMVERTEXNORMALS][3];
 void Fog_ParseServerMessage (void);
 float *Fog_GetColor (void);
 float Fog_GetDensity (void);
-void Fog_EnableGFog (void);
 void Fog_DisableGFog (void);
 void Fog_SetupFrame (void);
 void Fog_NewMap (void);

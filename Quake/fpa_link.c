@@ -1138,12 +1138,18 @@ void FPA_PlantsLoad (const char *mapname)
 static int FPA_PropSkin (const fpaprop_t *p, int season)
 {
 	float		rain = r_framedata.fpaskyhorizon[3];
+	qboolean	stone = !strncmp (p->name, "stone_", 6);
 
 	if (fpa_snowdepth.value >= 3.f)
+	{	// no snow lies on a stone the water stands over
+		if (stone && p->ent.model && FPA_WaterZ (p->origin[0], p->origin[1])
+			> p->z + p->ent.model->maxs[2] * 0.7f * (p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f))
+			return p->look > 0 ? p->look : 1;
 		return 2;
+	}
 	if (p->look >= 0)
 		return p->look ? p->look : rain > 0.f;
-	return !strncmp (p->name, "stone_", 6) ? rain > 0.f : season;
+	return stone ? rain > 0.f : season;
 }
 
 static void FPA_PlantsDress (void)

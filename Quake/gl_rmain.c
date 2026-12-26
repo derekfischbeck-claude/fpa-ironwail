@@ -1922,8 +1922,6 @@ void R_RenderScene (void)
 
 	R_Clear ();
 
-	Fog_EnableGFog (); //johnfitz
-
 	S_ExtraUpdate (); // don't let sound get messed up if going slow
 
 	R_DrawEntitiesOnList (false); //johnfitz -- false means this is the pass for nonalpha entities

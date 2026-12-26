@@ -3417,6 +3417,38 @@ static void FPA_SendPart (int part)
 	}
 }
 
+// A roof thinner than a cell where it passes its middle, as thatch along a ridge, is one all the same,
+// or it snows in: what is only partly filled counts as solid where nothing lies over it and air under it
+static void FPA_ThinRoofs (const byte *cells, byte *whole)
+{
+	int		x, y, z, k, n = fpa_gridsize[0] * fpa_gridsize[1];
+
+	for (y = 0; y < fpa_gridsize[1]; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+		{
+			int		at = (y * fpa_gridsize[0] + x) * 4 + 3, top = -1, low = -1;
+			for (z = fpa_gridsize[2] - 1; z >= 0; z--)
+			{
+				if (whole[z * n * 4 + at] == FPA_SKY_ALPHA)
+					continue;
+				if (whole[z * n * 4 + at])
+					break;		// a roof already, or what stands on the ground
+				if (cells[z * n * 4 + at] == FPA_MIXED_ALPHA)
+				{
+					top = top < 0 ? z : top;
+					low = z;
+				}
+				else if (top >= 0 && low - z >= 4)
+				{
+					for (k = low; k <= top; k++)
+						if (cells[k * n * 4 + at] == FPA_MIXED_ALPHA)
+							whole[k * n * 4 + at] = 255;
+					break;
+				}
+			}
+		}
+}
+
 /*
 =============
 FPA_GridMake
@@ -3479,6 +3511,7 @@ static void FPA_GridMake (void)
 	memcpy (whole, cells, i);
 	FPA_LandColumns ();
 	FPA_BuildFine (cells);			// finds the doors, which stop the snow
+	FPA_ThinRoofs (cells, whole);
 	FPA_BuildSnowField (whole);
 	free (whole);
 	FPA_PaintSurfaceColors (cells);
