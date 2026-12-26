@@ -1987,6 +1987,8 @@ static THREAD_LOCAL fpaflowered_t	*fpa_flowered;
 static THREAD_LOCAL int			fpa_numflowered;
 cvar_t	fpa_garden = {"fpa_garden", "0", CVAR_NONE};	// testing: every wildflower in full flower north of you, in rows of nine by their numbers
 
+static void FPA_HomeForget (void);
+
 void FPA_GroundLine (const char *line)
 {
 	int				v[8];
@@ -1999,6 +2001,7 @@ void FPA_GroundLine (const char *line)
 		fpa_yearlong = v[0];
 		fpa_numquarters = 0;
 		fpa_groundstale = true;
+		FPA_HomeForget ();
 	}
 	else if (sscanf (line, "quarter %d %d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) == 8)
 	{
@@ -3503,6 +3506,8 @@ FPA_GridMake
 The grid of fpa_gridbox and all that goes with it, but for what the card has
 =============
 */
+static SDL_atomic_t	fpa_drop;	// the one being made isn't wanted any more
+
 static void FPA_GridMake (void)
 {
 	int		x, y, z, i, requested[3];
@@ -3521,7 +3526,7 @@ static void FPA_GridMake (void)
 	free (fpa_bare);
 	fpa_bare = (byte *) calloc (fpa_gridsize[0], fpa_gridsize[1]);
 	cells = (byte *) calloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2], 4);
-	for (y = 0; y < fpa_gridsize[1]; y++)
+	for (y = 0; y < fpa_gridsize[1] && !(fpa_apart && SDL_AtomicGet (&fpa_drop)); y++)
 		for (x = 0; x < fpa_gridsize[0]; x++)
 		{
 			vec3_t		lo = {fpa_gridorigin[0] + x * FPA_GRID_CELL, fpa_gridorigin[1] + y * FPA_GRID_CELL, fpa_gridorigin[2]};
@@ -3553,6 +3558,11 @@ static void FPA_GridMake (void)
 				cells[i+3] = what;
 			}
 		}
+	if (fpa_apart && SDL_AtomicGet (&fpa_drop))
+	{
+		free (cells);
+		return;
+	}
 	i = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4;
 	whole = (byte *) malloc (i);	// before the partly filled cells are marked
 	memcpy (whole, cells, i);
@@ -3561,6 +3571,11 @@ static void FPA_GridMake (void)
 	FPA_ThinRoofs (cells, whole);
 	FPA_BuildSnowField (whole);
 	free (whole);
+	if (fpa_apart && SDL_AtomicGet (&fpa_drop))
+	{
+		free (cells);
+		return;
+	}
 	FPA_PaintSurfaceColors (cells);
 	for (y = 0; y < fpa_gridsize[1] && fpa_landcells; y++)
 		for (x = 0; x < fpa_gridsize[0]; x++)
@@ -3589,6 +3604,10 @@ have got to, before they come to its edge; and so it is when the leaves come or 
 second or two, so another thread does it, with its own copy of everything the grid is made of
 (FPA_STATE). When it is done the card gets it a few megabytes a frame, and it takes the old one's
 place between two frames; the ground, the tracks and the light in what both hold carry over.
+
+The one the map's buildings are in is set aside when the player goes from it, not thrown away, and
+is there again in the frame they come back, by foot or by a leap (FPA_ApartHome): indoors one sees at
+once that there is no light yet, and it took some six seconds to make anew.
 =============
 */
 #define FPA_OWNED(X) \
@@ -3625,7 +3644,8 @@ static struct
 	int				doing;				// 0 nothing, 1 it is being made, 2 sent, 3 all there
 	int				part, row, lit;
 	int				piece, at;			// what is seen, or lit: which of its new boxes, how far in it
-	int				season;
+	int				season, wore;		// its leaves', and those of the one in use
+	qboolean		kept;				// it was set aside (FPA_ApartHome), not made
 	vec3_t			box[2];
 	float			ground;
 	int				moved[32][4], nummoved;	// land dug meanwhile
@@ -3634,10 +3654,40 @@ static struct
 	float			worst;				// the longest frame meanwhile, seconds
 } fpa_new;
 
+static fpastate_t	fpa_aside;			// the buildings' own, while the player is away from it
+static struct
+{
+	qboolean		there;
+	int				season;
+	int				moved[32][4], nummoved;	// land dug since
+} fpa_home;
+
 static void FPA_ApartDug (int x0, int y0, int x1, int y1)
 {
-	int		*m;
+	int		*m, i;
 
+	if (fpa_home.there)
+	{	// a hole dug stroke by stroke is one place
+		for (i = 0; i < fpa_home.nummoved; i++)
+		{
+			m = fpa_home.moved[i];
+			if (x0 <= m[2] + 1 && x1 >= m[0] - 1 && y0 <= m[3] + 1 && y1 >= m[1] - 1)
+				break;
+		}
+		if (i == (int) countof (fpa_home.moved))
+			FPA_HomeForget ();
+		else
+		{
+			m = fpa_home.moved[i];
+			if (i == fpa_home.nummoved)
+			{
+				fpa_home.nummoved++;
+				m[0] = x0; m[1] = y0; m[2] = x1; m[3] = y1;
+			}
+			m[0] = q_min (m[0], x0); m[1] = q_min (m[1], y0);
+			m[2] = q_max (m[2], x1); m[3] = q_max (m[3], y1);
+		}
+	}
 	if (!fpa_new.doing)
 		return;
 	if (fpa_new.nummoved == (int) countof (fpa_new.moved))
@@ -3676,6 +3726,17 @@ static void FPA_StateFree (void)
 #undef X
 }
 
+// what is set aside is of no more use
+static void FPA_HomeForget (void)
+{
+	if (!fpa_home.there)
+		return;
+	fpa_home.there = false;
+	FPA_StateCopy (&fpa_aside, 2);
+	FPA_StateFree ();
+	FPA_StateCopy (&fpa_aside, 2);
+}
+
 static int FPA_ApartMake (void *unused)
 {
 	int		k;
@@ -3705,7 +3766,7 @@ static int FPA_ApartMake (void *unused)
 	FPA_FarHold (fpa_gridbox[0], fpa_gridbox[1]);
 	FPA_PropsNext ();
 	FPA_GridMake ();
-	if (fpa_numgrasspatches)
+	if (fpa_numgrasspatches && !SDL_AtomicGet (&fpa_drop))
 		FPA_GroundNow ();
 	FPA_FarHold (NULL, NULL);
 	FPA_StateCopy (&fpa_other, 0);
@@ -3713,11 +3774,12 @@ static int FPA_ApartMake (void *unused)
 	return 0;
 }
 
-// a map is going: whatever is being made for it goes too
-void FPA_ApartStop (void)
+// whatever is being made goes
+static void FPA_ApartDrop (void)
 {
 	if (!fpa_new.doing)
 		return;
+	SDL_AtomicSet (&fpa_drop, 1);
 	if (fpa_new.thread)
 		SDL_WaitThread (fpa_new.thread, NULL);
 	fpa_new.thread = NULL;
@@ -3725,6 +3787,13 @@ void FPA_ApartStop (void)
 	FPA_StateFree ();
 	FPA_StateCopy (&fpa_other, 2);
 	fpa_new.doing = 0;
+}
+
+// a map is going: what belongs to it goes too
+void FPA_ApartStop (void)
+{
+	FPA_HomeForget ();
+	FPA_ApartDrop ();
 }
 
 static void FPA_GridUniforms (void)
@@ -3866,6 +3935,51 @@ static qboolean FPA_ApartWhere (void)
 	return true;
 }
 
+// is this place so many units or more inside that box, seen from above?
+static qboolean FPA_InBox (const float *v, vec3_t box[2], float in)
+{
+	return v[0] > box[0][0] + in && v[0] < box[1][0] - in && v[1] > box[0][1] + in && v[1] < box[1][1] - in;
+}
+
+// the player is back at the buildings, or on the way: their grid is there already
+static void FPA_ApartHome (int season)
+{
+	const float	*v = r_refdef.vieworg;
+	qboolean	leapt;
+
+	if (!fpa_home.there || cls.signon != SIGNONS)
+		return;
+	if (season != fpa_home.season)
+	{	// its leaves are last season's
+		FPA_HomeForget ();
+		return;
+	}
+	leapt = FPA_InBox (v, fpa_homebox, 256.f) && !FPA_InBox (v, fpa_gridbox, 256.f);
+	if (fpa_new.doing)
+	{
+		if (!leapt)
+			return;
+		SDL_AtomicSet (&fpa_drop, 1);
+		if (fpa_new.doing == 1 && !SDL_AtomicGet (&fpa_new.done))
+			return;		// in a moment
+		FPA_ApartDrop ();
+	}
+	if (!leapt && !(FPA_ApartWhere () && VectorCompare (fpa_new.box[0], fpa_homebox[0]) && VectorCompare (fpa_new.box[1], fpa_homebox[1])))
+		return;
+	VectorCopy (fpa_homebox[0], fpa_new.box[0]);
+	VectorCopy (fpa_homebox[1], fpa_new.box[1]);
+	FPA_PropsMake (fpa_new.box[0], fpa_new.box[1], season);
+	fpa_other = fpa_aside;
+	fpa_home.there = false;
+	memcpy (fpa_new.moved, fpa_home.moved, sizeof (fpa_new.moved));
+	fpa_new.nummoved = fpa_home.nummoved;
+	fpa_new.season = fpa_new.wore = season;
+	fpa_new.kept = true;
+	fpa_new.worst = 0.f;
+	fpa_new.since = fpa_new.step[0] = fpa_new.step[1] = fpa_new.step[2] = fpa_new.step[3] = Sys_DoubleTime ();
+	fpa_new.doing = 3;
+}
+
 void FPA_LightBox (vec3_t mins, vec3_t maxs)
 {
 	VectorCopy (fpa_gridbox[0], mins);
@@ -3956,18 +4070,26 @@ static void FPA_ApartFrame (int season, qboolean send)
 		if (!move && season == worn)
 			return;
 		fpa_new.since = Sys_DoubleTime ();
+		fpa_new.wore = worn;
 		worn = fpa_new.season = season;
+		fpa_new.kept = false;
 		fpa_new.nummoved = 0;
 		fpa_new.worst = 0.f;
 		FPA_PropsMake (fpa_new.box[0], fpa_new.box[1], season);
 		FPA_StateCopy (&fpa_other, 0);
 		SDL_AtomicSet (&fpa_new.done, 0);
+		SDL_AtomicSet (&fpa_drop, 0);
 		fpa_new.thread = SDL_CreateThread (FPA_ApartMake, "FPA grid", NULL);
 		fpa_new.doing = fpa_new.thread != NULL;
 		return;
 	}
 	if (fpa_new.doing == 1 && SDL_AtomicGet (&fpa_new.done))
 	{
+		if (SDL_AtomicGet (&fpa_drop))
+		{	// (FPA_ApartHome)
+			FPA_ApartDrop ();
+			return;
+		}
 		SDL_WaitThread (fpa_new.thread, NULL);
 		fpa_new.thread = NULL;
 		fpa_new.doing = 2;
@@ -4143,11 +4265,17 @@ static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, co
 // between two frames: the new one is all there
 static void FPA_SeenForget (void);
 
+static qboolean FPA_GridIsHome (void)
+{
+	return fpa_far && fpa_gridorigin[0] == fpa_homebox[0][0] && fpa_gridorigin[1] == fpa_homebox[0][1];
+}
+
 static void FPA_ApartTake (void)
 {
 	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light, kept; byte *tracks, *looks, *flowers, *lit; fpaground_t ground; int shown; qboolean snow; float depth; } old;
 	int		i, k, y, org[3], porg[3], x0, x1, y0, y1, n, m;
 	double	t = Sys_DoubleTime ();
+	qboolean	washome = FPA_GridIsHome (), ishome;
 
 	if (fpa_new.doing != 3)
 		return;
@@ -4165,6 +4293,7 @@ static void FPA_ApartTake (void)
 	old.ground = fpa_ground; old.shown = fpa_grounddone.shown;
 	old.snow = fpa_treadsnow; old.depth = fpa_treaddepth;
 	FPA_StateCopy (&fpa_other, 2);
+	ishome = FPA_GridIsHome ();
 
 	for (k = 0; k < 3; k++)
 	{
@@ -4182,6 +4311,8 @@ static void FPA_ApartTake (void)
 				break;
 		if (k == 3)
 			fpa_probelit[fpa_probelist[i]] = old.lit[q[0] + old.psize[0] * (q[1] + old.psize[1] * q[2])];
+		else if (fpa_new.kept)
+			fpa_probelit[fpa_probelist[i]] = 0;	// as it was when they left: worked out once more, as if it were new
 		fpa_stirred[i] = fpa_probeframe;
 	}
 	x0 = q_max (old.org[0], org[0]); x1 = q_min (old.org[0] + old.size[0], org[0] + fpa_gridsize[0]);
@@ -4231,10 +4362,24 @@ static void FPA_ApartTake (void)
 		else if (fpa_kept[2] > fpa_kept[0] && fpa_kept[3] > fpa_kept[1])
 			fpa_groundstale = true;		// (the clock was set meanwhile) that part wasn't made
 	}
+	else if (fpa_new.kept)
+		fpa_grassdark = true;
 	FPA_AirCarry (old.org, org, old.size);
-	FPA_StateCopy (&fpa_other, 2);
-	FPA_StateFree ();
-	FPA_StateCopy (&fpa_other, 2);
+	if (ishome)
+		FPA_HomeForget ();
+	if (washome && !ishome)
+	{
+		fpa_aside = fpa_other;
+		fpa_home.there = true;
+		fpa_home.season = fpa_new.wore;
+		fpa_home.nummoved = 0;
+	}
+	else
+	{
+		FPA_StateCopy (&fpa_other, 2);
+		FPA_StateFree ();
+		FPA_StateCopy (&fpa_other, 2);
+	}
 	FPA_PropsTake (fpa_new.season);
 	fpa_calmdirty = true;
 	FPA_SeenForget ();
@@ -4248,7 +4393,7 @@ static void FPA_ApartTake (void)
 	fpa_probesdark = true;
 	for (i = 0; i < fpa_new.nummoved; i++)
 		FPA_LandRelight (fpa_new.moved[i][0], fpa_new.moved[i][1], fpa_new.moved[i][2], fpa_new.moved[i][3]);
-	Con_DPrintf ("FPA: the light moved to %.0f %.0f, %.1f s after it was begun (made %.1f, sent %.1f, seen %.1f, lit %.1f), %.1f ms; the longest frame meanwhile %.1f ms; they are %.0f %.0f from its middle\n", (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f, Sys_DoubleTime () - fpa_new.since, fpa_new.step[0] - fpa_new.since, fpa_new.step[1] - fpa_new.step[0], fpa_new.step[2] - fpa_new.step[1], fpa_new.step[3] - fpa_new.step[2], (Sys_DoubleTime () - t) * 1000.0, fpa_new.worst * 1000.f, r_refdef.vieworg[0] - (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, r_refdef.vieworg[1] - (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f);
+	Con_DPrintf ("FPA: the light moved to %.0f %.0f%s, %.1f s after it was begun (made %.1f, sent %.1f, seen %.1f, lit %.1f), %.1f ms; the longest frame meanwhile %.1f ms; they are %.0f %.0f from its middle\n", (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f, fpa_new.kept ? " (set aside before)" : "", Sys_DoubleTime () - fpa_new.since, fpa_new.step[0] - fpa_new.since, fpa_new.step[1] - fpa_new.step[0], fpa_new.step[2] - fpa_new.step[1], fpa_new.step[3] - fpa_new.step[2], (Sys_DoubleTime () - t) * 1000.0, fpa_new.worst * 1000.f, r_refdef.vieworg[0] - (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, r_refdef.vieworg[1] - (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f);
 }
 
 void FPA_BuildLightGrid (void)
@@ -4780,6 +4925,7 @@ void FPA_SetFrameLightGrid (void)
 	int vx, vy, vw, vh;
 
 	FPA_SetupSky ();
+	FPA_ApartHome (FPA_PlantSeason ());
 	FPA_ApartTake ();
 	FPA_LandFrame ();
 	FPA_FarFrame ();
