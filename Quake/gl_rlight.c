@@ -7829,7 +7829,9 @@ void FPA_LightKept (void)
 	}
 	if (fpa_straw.squares && fpa_straw.lit && glprogs.fpa_strawlight)
 		FPA_LightStraw ();
+	GL_BeginGroup ("fpa next light window");
 	FPA_ApartFrame (FPA_PlantSeason (), true);
+	GL_EndGroup ();
 	if (fpa_grasstexture)
 		GL_BindNative (GL_TEXTURE7, GL_TEXTURE_2D, fpa_grasstexture);
 	if (fpa_snowtexture)

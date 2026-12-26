@@ -323,7 +323,7 @@ qboolean FPA_TreeFar (const entity_t *e, float dist)
 	int				kind;
 	float			size = ENTSCALE_DECODE (e->scale);
 
-	if (!fpa_treepics.value || !tree_colors || tree_num >= TREE_MAX || m->maxs[2] * size < 24.f || !(m->flags & MF_HOLEY)
+	if (!fpa_treepics.value || !tree_colors || tree_num >= TREE_MAX || m->maxs[2] * size < 24.f || !(m->flags & MF_HOLEY) || !strncmp (m->name, "progs/stone_", 12)
 		|| dist < q_max (420.f, m->maxs[2] * size * 960.f / TREE_SEEN))
 		return false;
 	kind = TreeKind (e->model, e->skinnum);
