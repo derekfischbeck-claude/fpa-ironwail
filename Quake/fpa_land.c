@@ -298,7 +298,7 @@ void FPA_LandWalk (edict_t *ent, qboolean wasonground)
 =============
 Digging
 
-A stroke of the shovel takes 24 liters of ground, a piece about 50 cm across and 15 cm deep, in
+A stroke of the shovel takes 36 liters of ground, a hole about a meter across and 12 cm deep, in
 real time by what the ground is (fpa_digspeed quickens it, for testing). The earth stays on the
 blade, to be carried about, till the player clicks again: then it is tossed where they look
 (user, 2026-12-25: "after dig player should choose where to drop dirt with another click"),
@@ -307,7 +307,7 @@ loose earth does; past that it slides.
 =============
 */
 #define DIG_LITERS		175.6f		// 8 liters in cubic units
-#define DIG_STROKE		3.f			// times that a stroke
+#define DIG_STROKE		4.5f		// times that a stroke (user, 2026-12-26: "a little more dirt each time"; tiers of tools will set it)
 #define DIG_CUT			0.34f		// where in a stroke the ground is cut, where it is carried, and the earth let go (shovel_blend.py)
 #define DIG_CARRY		(21.f / 32.f)
 #define DIG_THROW		0.82f
@@ -502,7 +502,7 @@ static qboolean FPA_DigAim (edict_t *ent)
 	if (v[0] > v[3] + 1.f)
 		secs = q_min (secs, 2.5f);
 	fpa_dig.takes = secs / q_max (fpa_digspeed.value, 0.01f);
-	fpa_dig.much = CLAMP (DIG_STROKE, 0.5f * DIG_STROKE / fpa_dig.takes, 12.f);		// faster than half a second: more at a time
+	fpa_dig.much = CLAMP (DIG_STROKE, 0.5f * DIG_STROKE / fpa_dig.takes, 18.f);		// faster than half a second: more at a time
 	fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
 	return true;
 }
@@ -634,7 +634,7 @@ void FPA_DigFrame (edict_t *ent)
 		if (!fpa_dig.cut && fpa_dig.t >= DIG_CUT)
 		{
 			fpa_dig.cut = true;
-			fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 11.5f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+			fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
 		}
 		if (fpa_dig.t >= DIG_CARRY)
 		{
