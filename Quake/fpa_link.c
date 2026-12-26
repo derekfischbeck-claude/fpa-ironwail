@@ -2517,8 +2517,9 @@ static void FPA_DrawRadar (void)
 	Draw_StringEx (x + m / 2 + dim * (cos (DEG2RAD (cl.viewangles[YAW])) > 0.f ? -4.5f : 0.5f), y + m / 2 - dim * 1.2f, dim, "Town");	// clear of the way looked
 	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (30 * 1.609f / 256) - dim * 1.2f, dim, "30 mi");
 	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (60 * 1.609f / 256) - dim * 1.2f, dim, "60 mi");
-	Draw_StringEx (x + m * (0.5f - 32 / 256.f) - dim * 2, y + m * (0.5f + 26 / 256.f), dim, "Lake");
-	Draw_StringEx (x + m * (0.5f + 45 / 256.f) - dim * 4.5f, y + m * (0.5f - 48 / 256.f), dim, "Mountains");
+	Draw_StringEx (x + m * (0.5f + 16 / 256.f) - dim * 2, y + m * (0.5f + 21 / 256.f) - dim / 2, dim, "Lake");	// where game/tools/worldmap.py has them
+	Draw_StringEx (x + m * (0.5f - 85 / 256.f) - dim * 1.5f, y + m * (0.5f + 45 / 256.f), dim, "Sea");
+	Draw_StringEx (x + m * (0.5f + 45 / 256.f) - dim * 4.5f, y + m * (0.5f - 85 / 256.f), dim, "Mountains");
 	{	// the player, and the way they look; the place looked at
 		float	yaw = DEG2RAD (cl.viewangles[YAW]), c = cos (yaw), n = sin (yaw), u = dim / 8;
 		float	px = x + m * (0.5f + r_refdef.vieworg[0] / 28000 / 256), py = y + m * (0.5f - r_refdef.vieworg[1] / 28000 / 256);
