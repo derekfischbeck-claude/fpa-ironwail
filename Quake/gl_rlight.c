@@ -171,6 +171,7 @@ static THREAD_LOCAL GLuint	fpa_gridtexture;
 static THREAD_LOCAL vec3_t	fpa_gridorigin;
 static THREAD_LOCAL float	fpa_gridground;		// how high its ground lies, on the whole
 static THREAD_LOCAL vec3_t	fpa_gridbox[2];		// what it was asked to hold: the map, or the fine land
+static THREAD_LOCAL GLuint	fpa_snowtexture;
 static THREAD_LOCAL int		fpa_gridsize[3];
 static THREAD_LOCAL byte		*fpa_mapcells;		// the map's own cells (rgba), without brush entities
 static THREAD_LOCAL byte		*fpa_cells;			// what is on the card: the map plus the brush entities shown
@@ -1110,6 +1111,8 @@ void FPA_LightSpots (void)
 	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 	GL_UseProgram (glprogs.fpa_spots);
 	FPA_BindSpots ();
+	if (fpa_snowtexture)
+		GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_snowtexture);
 	GL_BindBufferFunc (GL_DISPATCH_INDIRECT_BUFFER, fpa_spotbuffer);
 	GL_DispatchComputeIndirectFunc (0);
 	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
@@ -1572,7 +1575,6 @@ stands in the snow and from open sky: under a roof, the way the snow would
 blow in, round walls and shut doors, not through them.
 =============
 */
-static THREAD_LOCAL GLuint	fpa_snowtexture;
 static THREAD_LOCAL GLuint	fpa_rooftexture;	// how high the roof over each column is (its underside; far down where there is none): no rain or snow falls below it; the layers of leaf and branch over it, and their height (fpa_link.c FPA_Crowns)
 static THREAD_LOCAL float	*fpa_roofs;			// the same
 static THREAD_LOCAL float	*fpa_columns;		// what fpa_snowtexture holds
@@ -1619,8 +1621,8 @@ fpa: trodden snow
 How trodden the lying snow is everywhere on the map, a byte for each square unit: 0 as
 it fell, 255 cleared. The snow stands that much lower there, and thin snow wears through
 (gl_shaders.h, FPATreadTex). Each step leaves a print and packs the snow round it a
-little, so a way often walked lies flat; new snow fills it all in again. People keep the
-way to a door clear.
+little, so a way often walked lies flat; new snow fills it all in again. In town people
+keep the way to a door clear.
 With no snow, grass is pressed down by a step and springs back in a few seconds; what
 each step wears off it stays off, a trail in the end, until spring grows it back.
 Two bytes a unit: how trodden the snow is, or while there is none how pressed the grass;
@@ -1727,6 +1729,8 @@ static void FPA_TreadDoors (void)
 	int		i, k, n;
 	float	ways[64][5];
 
+	if (!FPA_IsLevel (cl.worldmodel->name))
+		return;		// at the farm nobody shovels: it lies up to the door till it is walked down (user, 2026-12-25)
 	for (i = 0; i < fpa_numboxes; i++)
 	{
 		float	p[2], across[2];
@@ -1741,7 +1745,7 @@ static void FPA_TreadDoors (void)
 		FPA_TreadWay (p, k ? 0.f : 1.f, k ? 1.f : 0.f, q_max (across[0], across[1]));
 		FPA_TreadWay (p, k ? 0.f : -1.f, k ? -1.f : 0.f, q_max (across[0], across[1]));
 	}
-	n = FPA_IsLevel (cl.worldmodel->name) ? FPA_ShopDoors (ways, 64) : 0;
+	n = FPA_ShopDoors (ways, 64);
 	for (i = 0; i < n; i++)
 		FPA_TreadWay (ways[i], ways[i][2], ways[i][3], ways[i][4]);
 }
@@ -3503,6 +3507,44 @@ static void FPA_GridUniforms (void)
 	r_framedata.fpaprobesize[3] = r_framedata.fpagridsize[3] && fpa_probetexture && fpa_bounce.value > 0.f ? 1 : 0;
 }
 
+/*
+=============
+FPA_GrassGrows
+
+Blades stand only on the light's grid, lower toward its edge, so when it moved a strip of them
+stood up in one frame, and another was gone (user, 2026-12-25). Now what isn't on the next grid
+too dies back while that one is made, and what wasn't on the last grows in after
+(gl_shaders.h FPA_STANDS).
+=============
+*/
+#define FPA_GROWS_IN	2.f		// seconds
+
+static float	fpa_otherbox[4], fpa_grown = 1.f;	// the grid before or after; how far past it the grass has grown, 0-1
+static qboolean	fpa_dying;
+
+static qboolean FPA_GrassOther (float x0, float y0, float x1, float y1)
+{	// (far from here, or the same: nothing to see)
+	const float	*v = r_refdef.vieworg, in = 30 * FPA_GRID_CELL;
+
+	if ((x0 == fpa_gridorigin[0] && y0 == fpa_gridorigin[1]) || v[0] < x0 + in || v[0] > x1 - in || v[1] < y0 + in || v[1] > y1 - in)
+		return false;
+	fpa_otherbox[0] = x0; fpa_otherbox[1] = y0; fpa_otherbox[2] = x1; fpa_otherbox[3] = y1;
+	return true;
+}
+
+static void FPA_GrassGrows (void)
+{
+	float	step = (float) host_frametime / FPA_GROWS_IN;
+
+	if (!fpa_new.doing)
+		fpa_dying = false;
+	else if (!fpa_dying && fpa_grown >= 1.f)
+		fpa_dying = FPA_GrassOther (floorf (fpa_new.box[0][0] / 8.f) * 8.f, floorf (fpa_new.box[0][1] / 8.f) * 8.f, fpa_new.box[1][0], fpa_new.box[1][1]);
+	fpa_grown = CLAMP (0.f, fpa_grown + (fpa_dying ? -step : step), 1.f);
+	r_framedata.fpaground[1] = fpa_grown;
+	memcpy (r_framedata.fpaother, fpa_otherbox, sizeof (fpa_otherbox));
+}
+
 // where it should lie: round the player, or as at first where that will do
 static qboolean FPA_ApartWhere (void)
 {
@@ -3677,7 +3719,7 @@ static void FPA_SeenForget (void);
 
 static void FPA_ApartTake (void)
 {
-	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light; byte *tracks, *looks, *flowers; fpaground_t ground; int shown; } old;
+	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light; byte *tracks, *looks, *flowers; fpaground_t ground; int shown; qboolean snow; float depth; } old;
 	int		i, k, y, org[3], porg[3], x0, x1, y0, y1, n, m;
 	double	t = Sys_DoubleTime ();
 
@@ -3695,6 +3737,7 @@ static void FPA_ApartTake (void)
 	old.probes = fpa_probetexture; old.tread = fpa_treadtexture; old.light = fpa_grasslight;
 	old.tracks = fpa_tread; old.looks = fpa_groundlook; old.flowers = fpa_flowerlook;
 	old.ground = fpa_ground; old.shown = fpa_grounddone.shown;
+	old.snow = fpa_treadsnow; old.depth = fpa_treaddepth;
 	FPA_StateCopy (&fpa_other, 2);
 
 	for (k = 0; k < 3; k++)
@@ -3732,6 +3775,7 @@ static void FPA_ApartTake (void)
 				memcpy (fpa_tread + ((size_t) (y - b[1]) * fpa_treadw + x0 * m - b[0]) * 2, old.tracks + ((size_t) (y - a[1]) * old.w + x0 * m - a[0]) * 2, (x1 - x0) * m * 2);
 			fpa_treadused[0] = fpa_treadused[1] = 0;
 			fpa_treadused[2] = fpa_treadw; fpa_treadused[3] = fpa_treadh;
+			fpa_treadsnow = old.snow; fpa_treaddepth = old.depth;	// or the prints would be taken for old and wiped
 		}
 		if (old.ground.sq && fpa_ground.sq && old.ground.q == fpa_ground.q && old.shown == fpa_grounddone.shown)
 		{	// what grows there, just as it stands
@@ -3763,6 +3807,11 @@ static void FPA_ApartTake (void)
 	FPA_PropsTake (fpa_new.season);
 	fpa_calmdirty = true;
 	FPA_SeenForget ();
+	if (FPA_GrassOther (old.org[0] * 8.f, old.org[1] * 8.f, (old.org[0] + old.size[0]) * 8.f, (old.org[1] + old.size[1]) * 8.f))
+		fpa_grown = fpa_dying ? fpa_grown : 0.f;
+	else
+		fpa_grown = 1.f;
+	fpa_dying = false;
 	fpa_new.doing = 0;
 	fpa_new.taken = r_framecount;
 	for (i = 0; i < fpa_new.nummoved; i++)
@@ -4311,6 +4360,7 @@ void FPA_SetFrameLightGrid (void)
 		&& FPA_IsLevel (cl.worldmodel->name) ? FPA_HEIGHT : 0.f;
 	r_framedata.fpaskyview[3] = (float) FPA_SKY_PIXEL;
 	FPA_GridUniforms ();
+	FPA_GrassGrows ();
 	r_framedata.fpabounce[0] = fpa_bounce.value;
 	r_framedata.fpabounce[1] = CLAMP (0.f, fpa_ao.value, 1.f);
 	if (fpa_gridtexture)
@@ -5738,29 +5788,35 @@ The lying snow raised where it is deep enough to show, and banked into drifts
 by the wind it fell in (the shader reads the ground, what stands in the snow
 and the open sky from FPA_BuildSnowField): rings of quads round the eye, fixed to the world,
 each twice as coarse and as wide as the one inside it, a strip for each row; past the
-last, 8192 units off, the snow lies flat.
+last, 8192 units off, the snow lies flat. Its light is worked out by the spot, as the world's
+(FPA_FindSpots), so its depth is drawn first (0), and its spots found (1), before it is (2).
 =============
 */
 #define FPA_SNOW_QUADS	128		// a side of each ring
 #define FPA_SNOW_QUAD	8.f		// units a quad of the nearest
 #define FPA_SNOW_RINGS	5
 
-void FPA_DrawSnow (void)
+void FPA_DrawSnow (int pass)
 {
+	static int	found;	// the frame its spots were
 	float depth = r_framedata.fpaclouds[3], a = DEG2RAD (fpa_driftfrom.value);
 	float posts[64 * 4];	// fpa: the props' posts, for their drifts
 	int n;
 
-	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow || !r_framedata.fpagridsize[3] || !fpa_snowtexture)
+	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow[0] || !r_framedata.fpagridsize[3] || !fpa_snowtexture)
 		return;
-	GL_BeginGroup ("fpa snow");
-	GL_UseProgram (glprogs.fpa_snow);
+	if (pass == 1)
+		found = r_framecount;
+	GL_BeginGroup (pass == 0 ? "fpa snow depth" : pass == 1 ? "fpa snow finds spots" : "fpa snow");
+	GL_UseProgram (glprogs.fpa_snow[pass == 0 ? 3 : pass == 1 ? 2 : found == r_framecount ? 1 : 0]);
+	if (pass > 0 && found == r_framecount)
+		FPA_BindSpots ();
 	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
-	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_snowtexture);
-	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_treadtexture);
+	GL_BindNative (GL_TEXTURE6, GL_TEXTURE_2D, fpa_treadtexture);
+	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_snowtexture);
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
-	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0) | (pass ? GLS_NO_ZWRITE : 0));
 	GL_Uniform4fFunc (0, sin (a), cos (a), CLAMP (0.f, fpa_driftstrength.value, 100.f) / 100.f, depth);
 	n = FPA_SnowPosts (r_refdef.vieworg, 640.f, posts, 64);
 	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, (float) n, (float) FPA_SNOW_RINGS);
@@ -5839,22 +5895,28 @@ FPA_Seen
 
 What is hidden isn't drawn (user, 2026-12-25: "if it's not seen at the sec, it's not rendered or
 something like that"). Each thing in view has its box tried against what is already drawn (walls,
-land, trees, grass), and the card's answer, a frame or two old, says whether to draw it now. What
-wasn't in view a moment ago is drawn till the answer comes, and the boxes are a little large, so
-what comes out from behind a wall is there in time.
+land, trees, grass), and the card's answer, a few frames old, says whether to draw it now. What
+wasn't in view a moment ago is drawn till the answer comes, and the boxes are a little large, more
+so as you move, so what comes out from behind a wall is there in time.
+
+The boxes write what is seen into a buffer of our own, copied out and read once its frame is done
+(GL_AcquireFrameResources waits for that anyway). Not occlusion queries: AMD's driver at times
+never answered one, and the game hung there (chat 79).
 =============
 */
+#define FPA_SEEN_ROOM	16.f	// units: how much larger the box is
+#define FPA_SEEN_MOST	8192	// asked of in one frame
+
 typedef struct
 {
 	vec3_t		lo, hi;
-	GLuint		query;
-	int			frame;				// last in view
-	qboolean	waiting, hidden, draw, ask;
+	int			frame, since;		// last in view; without a break from
+	qboolean	hidden, draw, ask;
 } fpaseen_t;
 
 static struct { fpaseen_t *at; int n; } fpa_seen[FPA_SEEN_SETS];
+static struct { int n, frame; struct { int set, i; } of[FPA_SEEN_MOST]; } fpa_asked[GL_FRAMES_IN_FLIGHT];
 static cvar_t	fpa_hide = {"fpa_hide", "1", CVAR_NONE};	// leave out what is hidden (0 for comparing)
-#define FPA_SEEN_ROOM	16.f	// units: how much larger the box is
 
 // the numbers they are asked by mean other things now
 static void FPA_SeenForget (void)
@@ -5863,16 +5925,30 @@ static void FPA_SeenForget (void)
 
 	for (set = 0; set < FPA_SEEN_SETS; set++)
 		memset (fpa_seen[set].at, 0, fpa_seen[set].n * sizeof (fpaseen_t));
+	for (set = 0; set < GL_FRAMES_IN_FLIGHT; set++)
+		fpa_asked[set].n = 0;
 }
 
 qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi)
 {
+	static vec3_t	was;
+	static float	moved;		// while an answer is on its way
+	static int		frame;
 	fpaseen_t	*s;
 	int			k;
+	float		room, dist = 0.f;
 	qboolean	in = true;
 
-	if (!fpa_hide.value || !glprogs.fpa_box || !FPA_SpotsOn ())
+	if (!fpa_hide.value || !glprogs.fpa_box || !gl_buffer_storage_able || !FPA_SpotsOn ())
 		return true;
+	if (frame != r_framecount)
+	{
+		vec3_t	d;
+		VectorSubtract (r_refdef.vieworg, was, d);
+		VectorCopy (r_refdef.vieworg, was);
+		moved = (GL_FRAMES_IN_FLIGHT + 1) * VectorLength (d);
+		frame = r_framecount;
+	}
 	if (i >= fpa_seen[set].n)
 	{
 		k = q_max (i + 1, fpa_seen[set].n * 2);
@@ -5883,60 +5959,99 @@ qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi)
 	s = &fpa_seen[set].at[i];
 	if (s->frame == r_framecount)
 		return s->draw;		// the same all through the frame
+	// the farther behind what hides it, the faster it comes out as you walk
+	for (k = 0; k < 3; k++)
+		dist = q_max (dist, fabsf ((lo[k] + hi[k]) * 0.5f - r_refdef.vieworg[k]));
+	room = FPA_SEEN_ROOM + q_min (moved * dist / 128.f, 512.f);
 	for (k = 0; k < 3; k++)
 	{
-		s->lo[k] = lo[k] - FPA_SEEN_ROOM;
-		s->hi[k] = hi[k] + FPA_SEEN_ROOM;
+		s->lo[k] = lo[k] - room;
+		s->hi[k] = hi[k] + room;
 		in &= r_refdef.vieworg[k] > s->lo[k] - 8.f && r_refdef.vieworg[k] < s->hi[k] + 8.f;
 	}
 	if (in || r_framecount - s->frame > 1)
+	{
 		s->hidden = false;
+		s->since = r_framecount;
+	}
 	// what is seen is asked about again now and then, what is hidden each frame
-	s->ask = !in && (s->hidden || (r_framecount + i) % 4 == 0 || r_framecount - s->frame > 1);
+	s->ask = !in && (s->hidden || (r_framecount + i) % 4 == 0 || s->since == r_framecount);
 	s->frame = r_framecount;
 	return s->draw = !s->hidden;
 }
 
 void FPA_AskSeen (void)
 {
-	int			set, i;
-	qboolean	begun = false;
+	static float	(*box)[2][4];
+	static GLuint	seen, back;
+	static GLuint	*answers;
+	static unsigned	serial = ~0u;
+	const GLsizeiptr	size = FPA_SEEN_MOST * sizeof (GLuint);
+	const GLuint	none = 0;
+	int				set, i, k, n = 0, slot = gl_frameserial % GL_FRAMES_IN_FLIGHT;
+	GLuint			buf;
+	GLbyte			*ofs;
+
+	if (!gl_buffer_storage_able || !glprogs.fpa_box || serial == gl_frameserial)
+		return;		// (a second view in one frame asks nothing)
+	serial = gl_frameserial;
+	if (!seen)
+	{
+		const GLbitfield	flags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+		box = (float (*)[2][4]) malloc (FPA_SEEN_MOST * sizeof (*box));
+		seen = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_DYNAMIC_COPY, "fpa what is seen", size, NULL);
+		GL_GenBuffersFunc (1, &back);
+		GL_BindBufferFunc (GL_COPY_WRITE_BUFFER, back);
+		GL_BufferStorageFunc (GL_COPY_WRITE_BUFFER, size * GL_FRAMES_IN_FLIGHT, NULL, flags | GL_CLIENT_STORAGE_BIT);
+		answers = (GLuint *) GL_MapBufferRangeFunc (GL_COPY_WRITE_BUFFER, 0, size * GL_FRAMES_IN_FLIGHT, flags);
+		if (!answers)
+			Sys_Error ("FPA_AskSeen: no room for the answers");
+	}
+
+	// what the frame that last had this place saw
+	for (k = 0; k < fpa_asked[slot].n; k++)
+	{
+		fpaseen_t	*s = &fpa_seen[fpa_asked[slot].of[k].set].at[fpa_asked[slot].of[k].i];
+		if (s->since <= fpa_asked[slot].frame)
+			s->hidden = !answers[slot * FPA_SEEN_MOST + k];
+	}
 
 	for (set = 0; set < FPA_SEEN_SETS; set++)
 		for (i = 0; i < fpa_seen[set].n; i++)
 		{
 			fpaseen_t	*s = &fpa_seen[set].at[i];
-			if (s->waiting)
-			{
-				GLuint	done = 0, any = 1;
-				GL_GetQueryObjectuivFunc (s->query, GL_QUERY_RESULT_AVAILABLE, &done);
-				if (!done)
-					continue;
-				GL_GetQueryObjectuivFunc (s->query, GL_QUERY_RESULT, &any);
-				s->waiting = false;
-				s->hidden = !any;
-			}
 			if (s->frame != r_framecount || !s->ask || R_CullBox (s->lo, s->hi))
 				continue;
-			if (!begun)
-			{
-				begun = true;
-				GL_BeginGroup ("fpa what is hidden");
-				GL_UseProgram (glprogs.fpa_box);
-				GL_SetState (GLS_BLEND_OPAQUE | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
-			}
-			if (!s->query)
-				GL_GenQueriesFunc (1, &s->query);
-			GL_Uniform3fvFunc (0, 1, s->lo);
-			GL_Uniform3fvFunc (1, 1, s->hi);
-			GL_BeginQueryFunc (GL_ANY_SAMPLES_PASSED, s->query);
-			glDrawArrays (GL_TRIANGLES, 0, 36);
-			GL_EndQueryFunc (GL_ANY_SAMPLES_PASSED);
-			s->waiting = true;
 			s->ask = false;
+			if (n == FPA_SEEN_MOST)
+			{
+				s->hidden = false;
+				continue;
+			}
+			VectorCopy (s->lo, box[n][0]);
+			VectorCopy (s->hi, box[n][1]);
+			fpa_asked[slot].of[n].set = set;
+			fpa_asked[slot].of[n++].i = i;
 		}
-	if (begun)
-		GL_EndGroup ();
+	fpa_asked[slot].n = n;
+	fpa_asked[slot].frame = r_framecount;
+	if (!n)
+		return;
+
+	GL_BeginGroup ("fpa what is hidden");
+	GL_BindBuffer (GL_SHADER_STORAGE_BUFFER, seen);
+	GL_ClearBufferSubDataFunc (GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0, n * sizeof (GLuint), GL_RED_INTEGER, GL_UNSIGNED_INT, &none);
+	GL_UseProgram (glprogs.fpa_box);
+	GL_SetState (GLS_BLEND_OPAQUE | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, box, n * sizeof (*box), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, n * sizeof (*box));
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 3, seen, 0, size);
+	GL_DrawArraysInstancedFunc (GL_TRIANGLES, 0, 36, n);
+	GL_MemoryBarrierFunc (GL_BUFFER_UPDATE_BARRIER_BIT);
+	GL_BindBufferFunc (GL_COPY_READ_BUFFER, seen);
+	GL_BindBufferFunc (GL_COPY_WRITE_BUFFER, back);
+	GL_CopyBufferSubDataFunc (GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, slot * size, n * sizeof (GLuint));
+	GL_EndGroup ();
 }
 
 /*

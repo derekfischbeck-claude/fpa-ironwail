@@ -328,6 +328,7 @@ NOISE_FUNCTIONS
 "	vec4	FPABox[48];\n"\
 "	vec4	FPARain[4];\n"\
 "	vec4	FPALand;\n"\
+"	vec4	FPAOther;\n"\
 "};\n"\
 "\n"\
 "// how much of a storm's rain falls at o, meters from the middle of it: all inside,\n"\
@@ -1591,6 +1592,16 @@ DRAW_ELEMENTS_INDIRECT_COMMAND \
 
 // fpa: the land's heights (fpa_land.c FPA_LandFrame), a texel for every corner of its squares:
 // the height, how it slopes along x and y; FPALand.z: units a square, 0 where a map has none
+// how tall the grass stands for the light's grid there, 0-1 (gl_rlight.c FPA_GrassGrows): lower
+// toward its edge, and toward the edge of the grid before or after it
+#define FPA_STANDS \
+"float FPA_Stands(vec2 xy)\n"\
+"{\n"\
+"	vec2 a = min(xy - FPAGrid.xy, FPAGrid.xy + FPAGrid.w * vec2(FPAGridSize.xy) - xy), b = min(xy - FPAOther.xy, FPAOther.zw - xy);\n"\
+"	vec2 e = smoothstep(2., 30., vec2(min(a.x, a.y), min(b.x, b.y)) / FPAGrid.w);\n"\
+"	return e.x * mix(e.y, 1., FPAGround.y);\n"\
+"}\n"\
+
 #define FPA_LAND_READ \
 "layout(binding=24) uniform sampler2D FPALandTex;\n"\
 "vec4 FPA_Land(vec2 xy)	// smoothly read\n"\
@@ -1790,13 +1801,13 @@ WORLD_VERTEX_BUFFER
 "	uint	FPASpotGroups[3];	// how the light pass is sent off\n"\
 "	uint	FPASpotCount;\n"\
 "	uvec2	FPASpotName[FPA_SPOTS_MAX];	// which spot, the frame last seen\n"\
-"	uint	FPASpotLight[FPA_SPOTS_MAX];	// 10 bits a color, square roots; bit 30 open above\n"\
+"	uint	FPASpotLight[FPA_SPOTS_MAX];	// 10 bits a color, square roots; bit 30 open above (on snow the bounce alone)\n"\
 "	uint	FPASpotList[FPA_SPOTS_MAX];\n"\
 "	FPASpot	FPASpots[FPA_SPOTS_MAX];\n"\
 "};\n"\
 
 // fpa: this pixel's spot, for the world, the land and the models that stand still (FPA_PROP 1,
-// 2 with leaves): from fpa_at, fpa_pos and fpa_front
+// 2 with leaves) and the snow (3): from fpa_at, fpa_pos and fpa_front
 #define FPA_FIND_SPOT \
 "#ifndef FPA_PROP\n"\
 "#define FPA_PROP 0\n"\
@@ -1814,8 +1825,8 @@ WORLD_VERTEX_BUFFER
 "#endif\n"\
 "		ivec3 c = ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level)));\n"\
 "		uvec3 k = uvec3(c + 16384), f = uvec3(ivec3(round(fpa_front * 32.)) + 32);\n"\
-"#if FPA_LAND\n"\
-"		uint way = 127u | level << 21;	// its slope is where it is\n"\
+"#if FPA_LAND || FPA_PROP == 3\n"\
+"		uint way = 127u | level << 21 | uint(FPA_PROP) << 28;	// its slope is where it is\n"\
 "#else\n"\
 "		uint way = f.x | f.y << 7 | f.z << 14 | level << 21 | uint(FPA_PROP) << 28;\n"\
 "#endif\n"\
@@ -1994,6 +2005,7 @@ NOISE_FUNCTIONS
 "	f = f * f * (3. - 2. * f);\n"
 "	return mix(mix(Hash(i), Hash(i + vec2(1., 0.)), f.x), mix(Hash(i + vec2(0., 1.)), Hash(i + 1.), f.x), f.y);\n"
 "}\n"
+FPA_STANDS
 "float At(sampler2DArray t, vec2 xy, float cell)\n"
 "{\n"
 "	return textureLod(t, vec3((xy / cell + 0.5) / float(FAR_N), in_ring), 0.).r;\n"
@@ -2024,8 +2036,7 @@ NOISE_FUNCTIONS
 "	float ground = At(Heights, xy, cell), level = inlake ? Waters.y : Waters.x;\n"
 "	// meadow: greener and rank where it lies low and damp, thin and straw-colored on the heights\n"
 "	float dry = clamp(0.24 + 0.5 * (wide - 0.5) + 0.5 * (field - 0.5) + 0.45 * (wider - 0.5) + 0.25 * (patch_ - 0.5) + 0.7 * rough + 0.2 * more.z, 0., 1.);\n"
-"	vec2 ingrid = (xy - FPAGrid.xy) / FPAGrid.w, edge = min(ingrid, vec2(FPAGridSize.xy) - ingrid);\n"
-"	float near_ = FPAGridSize.w == 3 ? smoothstep(2., 30., min(edge.x, edge.y)) : 0.;	// round the player its blades stand\n"
+"	float near_ = FPAGridSize.w == 3 ? FPA_Stands(xy) : 0.;	// round the player its blades stand\n"
 "	vec3 col = mix(vec3(0.068, 0.078, 0.044), vec3(0.165, 0.138, 0.086), dry);\n"
 "	// elsewhere the same grass from afar: as green or as brown as the year has made it\n"
 "	vec3 blades = mix(vec3(0.185, 0.198, 0.115), vec3(0.285, 0.252, 0.170), clamp(Meadow.x + 0.9 * (dry - 0.45), 0., 1.));\n"
@@ -2079,7 +2090,7 @@ NOISE_FUNCTIONS
 "	{	// near the player as the grass is lit: trees' shadows, torches\n"
 "		if (near_ > 0.)\n"
 "		{\n"
-"			vec4 l = textureLod(FPAGrassLight, ingrid / vec2(FPAGridSize.xy), 0.);\n"
+"			vec4 l = textureLod(FPAGrassLight, (xy - FPAGrid.xy) / (FPAGrid.w * vec2(FPAGridSize.xy)), 0.);\n"
 "			light = mix(light, FPASunColor.rgb * max(dot(FPASun.xyz, front), 0.) * lit * l.a + l.rgb + vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * front.z), near_);\n"
 "		}\n"
 "	}\n"
@@ -5206,6 +5217,21 @@ FPA_STORM_COMMON
 "}\n"
 "#endif\n";
 
+// what lies or grows at a wall's foot takes its light from here, not from in the wall: how far
+// to step from xy to be 14 units off it (wants FPASnowTex)
+#define FPA_OFF_WALL \
+"vec3 FPA_OffWall(vec2 xy)\n"\
+"{\n"\
+"	vec2 o = 1. / (FPAGrid.w * vec2(FPAGridSize.xy)), at = (xy - FPAGrid.xy) * o;\n"\
+"	float r = textureLod(FPASnowTex, at, 0.).r;\n"\
+"	if (r >= 14.)\n"\
+"		return vec3(0.);\n"\
+"	o *= FPAGrid.w;\n"\
+"	vec2 away = vec2(textureLod(FPASnowTex, at + vec2(o.x, 0.), 0.).r - textureLod(FPASnowTex, at - vec2(o.x, 0.), 0.).r,\n"\
+"		textureLod(FPASnowTex, at + vec2(0., o.y), 0.).r - textureLod(FPASnowTex, at - vec2(0., o.y), 0.).r);\n"\
+"	return length(away) > 0.1 ? vec3(normalize(away) * (14. - r), 0.) : vec3(0.);\n"\
+"}\n"\
+
 ////////////////////////////////////////////////////////////////
 //
 // fpa: light by the spot (gl_rlight.c FPA_LightSpots): each spot in view lit once, by the
@@ -5221,6 +5247,8 @@ FPA_PROBE_READ
 FPA_SPOTS_BUFFER
 "#define FPA_REMEMBER 1\n"
 FPA_REMEMBER_FUNCS
+"layout(binding=8) uniform sampler2D FPASnowTex;\n"
+FPA_OFF_WALL
 "layout(local_size_x=64) in;\n"
 "void main()\n"
 "{\n"
@@ -5249,6 +5277,19 @@ FPA_REMEMBER_FUNCS
 "	// a plant or a stone stands in the grid itself: light is looked for a little off, so it\n"
 "	// doesn't shade itself; and how much of the sky gets down to it is remembered too\n"
 "	uint prop = s.open >> 2 & 3u;\n"
+"	if (prop == 3u)\n"
+"	{	// lying snow: what it sees of the sun and the moon, and the bounce; its own shader adds them up by the pixel\n"
+"		if (max(FPASunColor.r, FPASunColor.g) > 0.002)\n"
+"			FPA_Sky(0u, p + n * 2., FPASun.xyz);\n"
+"		if (max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
+"			FPA_Sky(8u, p + n * 2., FPAMoon.xyz);\n"
+"		if (fpa_learned)\n"
+"			FPASpots[slot].sunmoon = fpa_since << 16 | fpa_sunmoon;\n"
+"		vec3 bounce = FPAProbeSize.w != 0 ? FPA_Bounce(p + FPA_OffWall(p.xy), normalize(n + vec3(0., 0., 1.))) * FPABounce.x : vec3(0.);	// more of the sky than of what stands beside: that is snow too\n"
+"		uvec3 b = uvec3(sqrt(clamp(bounce, 0., 1.)) * 1023. + 0.5);\n"
+"		FPASpotLight[slot] = b.r | b.g << 10 | b.b << 20;\n"
+"		return;\n"
+"	}\n"
 "	float own = prop == 0u ? 0. : prop == 1u ? 2. : 9.;\n"
 "\n"
 "	vec3 light = vec3(0.);\n"
@@ -5903,21 +5944,6 @@ FPA_KEEP_FACES
 //
 ////////////////////////////////////////////////////////////////
 
-// what lies or grows at a wall's foot takes its light from here, not from in the wall: how far
-// to step from xy to be 14 units off it (wants FPASnowTex)
-#define FPA_OFF_WALL \
-"vec3 FPA_OffWall(vec2 xy)\n"\
-"{\n"\
-"	vec2 o = 1. / (FPAGrid.w * vec2(FPAGridSize.xy)), at = (xy - FPAGrid.xy) * o;\n"\
-"	float r = textureLod(FPASnowTex, at, 0.).r;\n"\
-"	if (r >= 14.)\n"\
-"		return vec3(0.);\n"\
-"	o *= FPAGrid.w;\n"\
-"	vec2 away = vec2(textureLod(FPASnowTex, at + vec2(o.x, 0.), 0.).r - textureLod(FPASnowTex, at - vec2(o.x, 0.), 0.).r,\n"\
-"		textureLod(FPASnowTex, at + vec2(0., o.y), 0.).r - textureLod(FPASnowTex, at - vec2(0., o.y), 0.).r);\n"\
-"	return length(away) > 0.1 ? vec3(normalize(away) * (14. - r), 0.) : vec3(0.);\n"\
-"}\n"\
-
 static const char fpa_snow_vertex_shader[] =
 "layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c\n"
 FRAMEDATA_BUFFER
@@ -5929,7 +5955,7 @@ FPA_PROBE_READ
 "layout(location=0) uniform vec4 Params;		// toward where the drifting wind came from (xy), its strength 0-1, the snow's depth (cm)\n"
 "layout(location=1) uniform vec4 Params2;	// quads a side of each ring, units a quad of the nearest, posts, rings\n"
 "layout(location=2) uniform vec4 Posts[64];	// fpa: props' posts standing in the snow near the eye: x, y, radius, height (fpa_link.c FPA_SnowPosts)\n"
-"layout(binding=6) uniform sampler2D FPASnowTex;	// a column of the grid each (gl_rlight.c FPA_BuildSnowField): how far to what stands in the snow, how far to open sky, the ground's height, its kind\n"
+"layout(binding=8) uniform sampler2D FPASnowTex;	// a column of the grid each (gl_rlight.c FPA_BuildSnowField): how far to what stands in the snow, how far to open sky, the ground's height, its kind\n"
 "\n"
 "layout(location=0) out vec3 out_pos;\n"
 "layout(location=1) out vec3 out_nrm;\n"
@@ -5939,7 +5965,7 @@ FPA_PROBE_READ
 "layout(location=5) out vec3 out_dyn;	// the torches' and lanterns' light here (a shadow test each: too dear by the pixel)\n"
 "layout(location=6) out vec3 out_from;	// and where most of it comes from\n"
 FPA_OFF_WALL
-"layout(binding=8) uniform sampler2D FPATreadTex;	// how trodden, 0-1 (gl_rlight.c FPA_Tread)\n"
+"layout(binding=6) uniform sampler2D FPATreadTex;	// how trodden, 0-1 (gl_rlight.c FPA_Tread)\n"
 "\n"
 "// a point of the ground, and smooth noise from it\n"
 "float FPA_SnowHash(vec2 p)\n"
@@ -6020,6 +6046,7 @@ FPA_OFF_WALL
 "	return base + hum + h + rip;\n"
 "}\n"
 "\n"
+"invariant gl_Position;	// its depth is drawn first\n"
 "// Rings of quads round the eye, fixed to the world, each twice as coarse and as wide as the\n"
 "// one inside it, which it leaves out. Each instance is a row, a strip; each vertex stands at the snow's height over the\n"
 "// ground under it, fading in under a roof from the nearest open sky (about\n"
@@ -6065,9 +6092,11 @@ FPA_OFF_WALL
 "		float e = col.a > 1.5 && col.a < 2.5 ? 0.8 * FPA_Shape(1. - FPA_Field(xy).g / 56.) : 1.;\n"
 "		e *= fade;\n"
 "		h = FPA_SnowHeight(xy, base, depth, hmax, hbank, s) * e;\n"
+"#if FPA_SPOTS != 3\n"
 "		float hx = FPA_SnowHeight(xy + vec2(3., 0.), base, depth, hmax, hbank, s) * e;\n"
 "		float hy = FPA_SnowHeight(xy + vec2(0., 3.), base, depth, hmax, hbank, s) * e;\n"
 "		nrm = normalize(vec3(-(hx - h) / 3., -(hy - h) / 3., 1.));\n"
+"#endif\n"
 "		vec2 one = 1. / (FPAGrid.w * vec2(FPAGridSize.xy)), uv = (xy - FPAGrid.xy) * one;\n"
 "		float t = 0.;\n"
 "		for (int i = 0; i < 4; i++)\n"
@@ -6079,6 +6108,7 @@ FPA_OFF_WALL
 "		}\n"
 "		out_tread = vec2(h, t);\n"
 "		h *= 1. - t;\n"
+"#if FPA_SPOTS < 2\n"
 "		vec3 p = vec3(xy, gz + max(h, 0.) + 2.) + FPA_OffWall(xy);\n"
 "		float sum = 0.;\n"
 "		for (uint i = 0u; i < NumLights; i++)\n"
@@ -6095,6 +6125,7 @@ FPA_OFF_WALL
 "			sum += w;\n"
 "		}\n"
 "		out_from /= max(sum, 1e-4);\n"
+"#endif\n"
 "	}\n"
 "	out_pos = vec3(xy, gz + h);\n"
 "	out_nrm = nrm;\n"
@@ -6106,8 +6137,13 @@ static const char fpa_snow_fragment_shader[] =
 FRAMEDATA_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
+"#if FPA_SPOTS == 1 || FPA_SPOTS == 2	// its light by the spot: read; found. (3 its depth alone, 0 lit by the pixel)\n"
+FPA_SPOTS_BUFFER
+"layout(r32ui, binding=6) uniform restrict uimage2D FPASpotPic;	// each pixel's spot, its place in the table\n"
+"layout(early_fragment_tests) in;\n"
+"#endif\n"
 "\n"
-"layout(binding=6) uniform sampler2D FPASnowTex;\n"
+"layout(binding=8) uniform sampler2D FPASnowTex;\n"
 FPA_OFF_WALL
 "layout(location=0) in vec3 in_pos;\n"
 "layout(location=1) in vec3 in_nrm;\n"
@@ -6116,7 +6152,7 @@ FPA_OFF_WALL
 "layout(location=4) flat in vec4 in_hole;\n"
 "layout(location=5) in vec3 in_dyn;\n"
 "layout(location=6) in vec3 in_from;\n"
-"layout(binding=8) uniform sampler2D FPATreadTex;\n"
+"layout(binding=6) uniform sampler2D FPATreadTex;\n"
 "\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
 "\n"
@@ -6146,6 +6182,12 @@ FPA_OFF_WALL
 "	vec4 col = texelFetch(FPASnowTex, ivec2(floor((in_pos.xy - FPAGrid.xy) / FPAGrid.w)), 0);\n"
 "	if (col.a > 3.5 || (col.a > 1.5 && col.a < 2.5 && col.g > 60.))\n"
 "		discard;\n"
+"#if FPA_SPOTS == 2\n"
+"	#define FPA_PROP 3\n"
+"	vec3 fpa_at = in_pos, fpa_pos = in_pos, fpa_front = normalize(in_nrm), fpa_flat = fpa_front;\n"
+FPA_FIND_SPOT
+"#else\n"
+"#if FPA_SPOTS != 3\n"
 "	vec3 n = normalize(in_nrm);\n"
 "	vec2 g = in_pos.xy;\n"
 "	// footprints, by the snow's own grain: their sides catch the light, their floors lie in shade\n"
@@ -6169,19 +6211,29 @@ FPA_OFF_WALL
 "	vec3 snow = vec3(0.95, 0.96, 1.) * (0.72 + 0.28 * drift) * (0.86 + 0.14 * FPA_SnowHash(floor(g / 2.) + 17.));\n"
 "\n"
 "	vec3 total = vec3(0.);\n"
-"	vec3 p = in_pos + n * 2., out_ = FPA_OffWall(in_pos.xy);\n"
+"#if FPA_SPOTS == 1\n"
+"	uint slot = imageLoad(FPASpotPic, ivec2(gl_FragCoord.xy)).r, sky = FPASpots[slot].sunmoon, light = FPASpotLight[slot];\n"
+"	vec2 seen = vec2(uvec2(sky, sky >> 8) & 255u) / 254.;\n"
+"	vec3 sun = seen.x >= 1. ? vec3(1.) : seen.x * vec3(0.952, 1., 0.833), moon = seen.y >= 1. ? vec3(1.) : seen.y * vec3(0.952, 1., 0.833);	// FPA_Unpack\n"
+"	vec3 bounce = vec3(uvec3(light, light >> 10, light >> 20) & 1023u) / 1023.;\n"
+"	bounce *= bounce;\n"
+"#else\n"
+"	vec3 p = in_pos + n * 2.;\n"
+"	vec3 sun = max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p) ? FPA_Tint : vec3(0.);\n"
+"	vec3 moon = max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p, FPAMoon.xyz) ? FPA_Tint : vec3(0.);\n"
+"	vec3 bounce = FPAProbeSize.w != 0 ? FPA_Bounce(in_pos + FPA_OffWall(in_pos.xy), normalize(n + vec3(0., 0., 1.))) * FPABounce.x : vec3(0.);\n"
+"#endif\n"
 "	// light comes through snow: a print's far side is never quite in shade\n"
 "	float ds = mix(max(dot(FPASun.xyz, n), 0.), dot(FPASun.xyz, flat_), 0.45);\n"
-"	if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p))\n"
-"		total += FPASunColor.rgb * ds * FPA_Tint;\n"
+"	if (ds > 0.)\n"
+"		total += FPASunColor.rgb * ds * sun;\n"
 "	float dm = mix(max(dot(FPAMoon.xyz, n), 0.), dot(FPAMoon.xyz, flat_), 0.45);\n"
-"	if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p, FPAMoon.xyz))\n"
-"		total += FPAMoonColor.rgb * dm * FPA_Tint;\n"
+"	if (dm > 0.)\n"
+"		total += FPAMoonColor.rgb * dm * moon;\n"
 "	if (FPASunColor.w > 0.)\n"
 "		total += vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "	total = min(total, vec3(1.));\n"
-"	if (FPAProbeSize.w != 0)\n"
-"		total += max(min(FPA_Bounce(in_pos + out_, normalize(n + vec3(0., 0., 1.))) * FPABounce.x, 1. - total), 0.);	// more of the sky than of what stands beside: that is snow too\n"
+"	total += max(min(bounce, 1. - total), 0.);\n"
 "	// torches and lanterns, worked out at the corners: shaped here by the snow's own slope\n"
 "	if (in_dyn.r + in_dyn.g + in_dyn.b > 0.)\n"
 "	{\n"
@@ -6195,6 +6247,8 @@ FPA_OFF_WALL
 "	total *= 2. * (0.72 + 0.28 * n.z * n.z) * (1. - min(hollow, 0.6));\n"
 "	total = min(total, 0.6) + 0.35 * (1. - exp(-max(total - 0.6, 0.) / 0.35));\n"
 "	out_fragcolor = vec4(ApplyFog(snow * total, in_pos - EyePos), 1.);\n"
+"#endif\n"
+"#endif\n"
 "}\n";
 
 ////////////////////////////////////////////////////////////////
@@ -6304,6 +6358,7 @@ FPA_LAND_READ
 "layout(location=2) out vec2 out_grain;	// units up the blade, its number\n"
 "\n"
 FPA_WIND_AT
+FPA_STANDS
 FPA_BLADE_FUNCS
 "\n"
 "// Seven points a blade: two at its foot, two up it, two higher, its tip. Everything about it\n"
@@ -6345,8 +6400,7 @@ FPA_BLADE_FUNCS
 "	float wall = textureLod(FPASnowTex, uv, 0.).r;\n"
 "	if (FPAGridSize.w == 3)\n"
 "	{	// lower towards where the light's grid ends; and past the fine land on the wide land's slopes\n"
-"		vec2 edge = min(uv, 1. - uv) * vec2(FPAGridSize.xy);\n"
-"		stand *= smoothstep(2., 30., min(edge.x, edge.y));\n"
+"		stand *= FPA_Stands(xy);\n"
 "		col.b = textureLod(FPASnowTex, uv, 0.).b;\n"
 "	}\n"
 "\n"
@@ -6462,19 +6516,24 @@ FRAMEDATA_BUFFER
 // What is hidden isn't drawn (gl_rlight.c FPA_Seen): a box, asked of the depth already there
 static const char fpa_box_vertex_shader[] =
 FRAMEDATA_BUFFER
-"layout(location=0) uniform vec3 Lo;\n"
-"layout(location=1) uniform vec3 Hi;\n"
+"layout(std430, binding=2) restrict readonly buffer FPABoxBuffer { vec4 Boxes[]; };\n"
+"layout(location=0) flat out int out_which;\n"
 "void main()\n"
 "{\n"
 "	const int C[36] = int[36](0, 1, 3, 0, 3, 2, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 3, 7, 1, 7, 5);\n"
 "	int c = C[gl_VertexID];\n"
-"	gl_Position = ViewProj * vec4(mix(Lo, Hi, vec3(c & 1, c >> 1 & 1, c >> 2)), 1.);\n"
+"	gl_Position = ViewProj * vec4(mix(Boxes[gl_InstanceID * 2].xyz, Boxes[gl_InstanceID * 2 + 1].xyz, vec3(c & 1, c >> 1 & 1, c >> 2)), 1.);\n"
+"	out_which = gl_InstanceID;\n"
 "}\n";
 
 static const char fpa_box_fragment_shader[] =
 "layout(early_fragment_tests) in;\n"
+"layout(std430, binding=3) buffer FPASeenBuffer { uint Seen[]; };\n"
+"layout(location=0) flat in int in_which;\n"
 "void main()\n"
 "{\n"
+"	if (Seen[in_which] == 0u)\n"
+"		Seen[in_which] = 1u;\n"
 "}\n";
 
 // A straw roof (gl_rlight.c FPA_DrawStraw): the light at the corners of its squares, and the
@@ -6648,6 +6707,7 @@ FPA_LAND_READ
 "layout(location=2) out vec4 out_uv;	// in the sheet, or -1 and the color\n"
 "\n"
 FPA_WIND_AT
+FPA_STANDS
 FPA_BLADE_FUNCS
 "\n"
 "vec3 Foot;\n"
@@ -6693,6 +6753,10 @@ FPA_BLADE_FUNCS
 "	float dist = distance(Foot, EyePos);\n"
 "	High = k0.x * 28. * (0.75 + 0.45 * q.x) * (0.6 + 0.4 * root);\n"
 "	High = max(High, min(s.tall * 28. * (0.85 + 0.3 * q.y), k0.x * 28. * k0.w)) * grown;	// it reaches for the light through tall grass\n"
+"	if (FPAGridSize.w == 3)\n"
+"		High *= FPA_Stands(xy);\n"
+"	if (High < 0.5)\n"
+"		return;\n"
 "\n"
 "	// how it leans: its own way, and before the wind, in the gusts that bend the blades\n"
 "	float turn = q.z * 6.2831853;\n"

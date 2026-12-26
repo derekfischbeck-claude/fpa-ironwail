@@ -693,6 +693,8 @@ void R_DrawBrushModels (entity_t **ents, int count)
 			if (ents[0] == &cl_entities[0])
 				FPA_DrawStill (0);
 			if (ents[0] == &cl_entities[0])
+				FPA_DrawSnow (0);
+			if (ents[0] == &cl_entities[0])
 			{	// before the ground's light is worked out: what it hides needs none
 				glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 				FPA_DrawGrass ();
@@ -708,6 +710,7 @@ void R_DrawBrushModels (entity_t **ents, int count)
 				{
 					FPA_DrawLand (1);
 					FPA_DrawStill (1);
+					FPA_DrawSnow (1);
 				}
 				FPA_LightSpots ();
 			}

@@ -142,6 +142,7 @@ extern	const char	*gl_version;
 	x(void,			BindBufferRange, (GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size))\
 	x(void,			BufferData, (GLenum target, GLsizeiptr size, const GLvoid *data, GLenum usage))\
 	x(void,			BufferSubData, (GLenum target, GLintptr offset, GLsizeiptr size, const GLvoid *data))\
+	x(void,			CopyBufferSubData, (GLenum from, GLenum to, GLintptr fromofs, GLintptr toofs, GLsizeiptr size))\
 	x(GLvoid*,		MapBuffer, (GLenum target, GLenum access))\
 	x(GLboolean,	UnmapBuffer, (GLenum target))\
 	x(void*,		MapBufferRange, (GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access))\
@@ -469,7 +470,7 @@ typedef struct gpuframedata_s {
 	float	fpaskyview[4];		// fpa: the view's corner in its framebuffer (x, y), in town the height the sky starts at (0: no short cuts), the sky picture's pixel in screen pixels (w)
 	float	fpanight[4];		// fpa: toward the stars' zero hour (the equinox point, xyz); how bright the sky overhead is without the moon, nanolamberts (w)
 	float	fpanightb[4];		// fpa: the moon's light in the air (Krisciunas and Schaefer), the faintest star seen overhead (magnitude), a star's pixel in screen pixels, the moon's light 0-1
-	float	fpaground[4];		// fpa: x: no lying snow above this is trodden
+	float	fpaground[4];		// fpa: x: no lying snow above this is trodden; y: how far the grass has grown past fpaother, 0-1
 	int		fpakeep[4];			// fpa: kept light (gl_rlight.c FPA_KeepFrame): a chunk's texels a side (0 off), tiles across the atlas, the carried light's first tile, its reach in squares (-1 not kept)
 	int		fpakeepat[4];		// fpa: the carried light's square (x, y), the level's size in squares (z, w)
 	unsigned	fpakeepmask[4];	// fpa: which of Lights are kept: wall torches (x, y), the carried and the small moving lights (z, w)
@@ -482,6 +483,7 @@ typedef struct gpuframedata_s {
 	float	fpabox[48][4];			// fpa: each its middle, cosine; half its size, sine; its color
 	float	fparain[4][4];			// fpa: the storms' rain near by, two of them (gl_rlight.c FPA_SetRain): its middle on the ground from the eye (x, y, meters), how far it reaches (m), how thick it is (0 none); its seed
 	float	fpaland[4];				// fpa: the land's first corner (x, y), units a square (0: the map has none)
+	float	fpaother[4];			// fpa: the light's grid before this one, or the one being made: its corners (gl_rlight.c FPA_GrassGrows)
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
@@ -508,7 +510,7 @@ void FPA_CloudsAt (const char *s);
 void FPA_CloudsText (char *out, int size);
 void FPA_DrawWeather (void);
 qboolean FPA_UnderRoof (const vec3_t p);
-void FPA_DrawSnow (void);
+void FPA_DrawSnow (int pass);		// 0 its depth, 1 its spots of light found, 2 drawn
 void FPA_DrawGrass (void);
 void FPA_DrawStraw (void);
 enum {FPA_SEEN_GRASS, FPA_SEEN_PROPS, FPA_SEEN_WATER, FPA_SEEN_SETS};
@@ -658,7 +660,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_keepbounce;
 	GLuint		fpa_weather;
 	GLuint		fpa_hail;
-	GLuint		fpa_snow;
+	GLuint		fpa_snow[4];	// lit by the pixel, by the spot; finding its spots, its depth alone
 	GLuint		fpa_grass, fpa_grasslight, fpa_flowers, fpa_straw, fpa_strawlight, fpa_waterlight, fpa_box, fpa_far, fpa_farshade, fpa_treepic, fpa_trees;
 	GLuint		fpa_stormbake[4];
 	GLuint		fpa_sky;
@@ -763,6 +765,8 @@ void GL_Upload (GLenum target, const void *data, size_t numbytes, GLuint *outbuf
 void GL_ReserveDeviceMemory (GLenum target, size_t numbytes, GLuint *outbuf, size_t *outofs);
 void GL_AcquireFrameResources (void);
 void GL_ReleaseFrameResources (void);
+#define GL_FRAMES_IN_FLIGHT 3
+extern unsigned gl_frameserial;	// fpa
 void GL_AddGarbageBuffer (GLuint handle);
 
 qboolean GL_NeedsSceneEffects (void);

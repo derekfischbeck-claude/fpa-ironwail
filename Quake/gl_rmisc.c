@@ -764,7 +764,7 @@ void GL_ClearBufferBindings (void)
 ============================================================================
 */
 
-#define FRAMES_IN_FLIGHT 3
+#define FRAMES_IN_FLIGHT GL_FRAMES_IN_FLIGHT
 
 typedef enum
 {
@@ -785,6 +785,7 @@ typedef struct frameres_t
 
 static frameres_t	frameres[FRAMES_IN_FLIGHT];
 static int			frameres_idx = 0;
+unsigned			gl_frameserial = 0;	// fpa: frames sent off; when one begins, the card is done with that GL_FRAMES_IN_FLIGHT back
 static size_t		frameres_host_offset = 0;
 static size_t		frameres_device_offset = 0;
 static size_t		frameres_host_buffer_size = 1 * 1024 * 1024;
@@ -971,6 +972,7 @@ void GL_ReleaseFrameResources (void)
 	dev_stats.gpu_upload = frameres_host_offset;
 	dev_peakstats.gpu_upload = q_max (dev_peakstats.gpu_upload, dev_stats.gpu_upload);
 
+	gl_frameserial++;
 	if (++frameres_idx == countof (frameres))
 		frameres_idx = 0;
 
