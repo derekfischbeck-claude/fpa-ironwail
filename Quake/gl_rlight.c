@@ -1479,13 +1479,35 @@ Refreshes the next share of probes, lit by every light (not only those in
 view: a torch behind the player still bounces off the wall in front).
 =============
 */
-void FPA_UpdateProbes (void)
+static gpulight_t	fpa_probelights[MAX_DLIGHTS];
+static int			fpa_numprobelights;
+
+// lights the probes in the list, by the grid in use
+static void FPA_LightProbes (const int *list, int count)
 {
-	static gpulight_t	all[MAX_DLIGHTS];
-	int			i, n = 0, job[4], *list;
-	dlight_t	*l, *lit;
+	int			job[4] = {0, count, fpa_probeframe, fpa_numprobelights};
 	GLuint		buf;
 	GLbyte		*ofs;
+
+	GL_BeginGroup ("fpa light probes");
+	GL_UseProgram (glprogs.fpa_probes);
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, fpa_probelights, sizeof (fpa_probelights[0]) * q_max (job[3], 1), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, buf, (GLintptr) ofs, sizeof (fpa_probelights[0]) * q_max (job[3], 1));
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, list, sizeof (int) * count, &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 5, buf, (GLintptr) ofs, sizeof (int) * count);
+	GL_Upload (GL_UNIFORM_BUFFER, job, sizeof (job), &buf, &ofs);
+	GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (job));
+	GL_BindImageTextureFunc (1, fpa_probetexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
+	GL_DispatchComputeFunc ((count + 1) / 2, 1, 1);
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+	GL_EndGroup ();
+}
+
+void FPA_UpdateProbes (void)
+{
+	gpulight_t	*all = fpa_probelights;
+	int			i, n = 0, count, *list;
+	dlight_t	*l, *lit;
 	qboolean	rest = fpa_numfine && fpa_light_rest.value, newmap = fpa_numfine && fpa_seenold;
 
 	if (!fpa_probetexture || !fpa_gridsize[0] || !glprogs.fpa_probes || !r_framedata.fpaprobesize[3])
@@ -1534,33 +1556,17 @@ void FPA_UpdateProbes (void)
 	if (rest && FPA_HazeOn ())
 		FPA_KeepAir (newmap);
 	list = (int *) malloc (q_max (fpa_numprobes, 1) * sizeof (int));
-	for (i = job[1] = 0; i < fpa_numprobes; i++)
+	for (i = count = 0; i < fpa_numprobes; i++)
 		if (fpa_probeair[i] ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER * FPA_AIR_SLOWER) == 0
 			: rest && fpa_stirred[i] <= fpa_probeframe ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER) == 0 : FPA_RefreshNow (i))
-			list[job[1]++] = fpa_probelist[i];
-	if (!job[1])
+			list[count++] = fpa_probelist[i];
+	fpa_numprobelights = n;
+	if (count)
 	{
-		free (list);
-		return;
+		FPA_LightProbes (list, count);
+		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	}
-	job[0] = 0;
-	job[2] = fpa_probeframe;
-	job[3] = n;
-
-	GL_BeginGroup ("fpa light probes");
-	GL_UseProgram (glprogs.fpa_probes);
-	GL_Upload (GL_SHADER_STORAGE_BUFFER, all, sizeof (all[0]) * q_max (n, 1), &buf, &ofs);
-	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, buf, (GLintptr) ofs, sizeof (all[0]) * q_max (n, 1));
-	GL_Upload (GL_SHADER_STORAGE_BUFFER, list, sizeof (int) * job[1], &buf, &ofs);
-	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 5, buf, (GLintptr) ofs, sizeof (int) * job[1]);
 	free (list);
-	GL_Upload (GL_UNIFORM_BUFFER, job, sizeof (job), &buf, &ofs);
-	GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (job));
-	GL_BindImageTextureFunc (1, fpa_probetexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
-	GL_DispatchComputeFunc ((job[1] + 1) / 2, 1, 1);
-	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-	GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
-	GL_EndGroup ();
 }
 
 /*
@@ -3372,6 +3378,7 @@ place between two frames; the ground, the tracks and the light in what both hold
 #define FPA_STATE(X)	FPA_OWNED (X) FPA_ON_CARD (X) FPA_NUMBERS (X)
 
 #define FPA_SEEN_AT_ONCE	1		// layers of cells a frame (FPA_FindSeen)
+#define FPA_LIT_AT_ONCE		2048	// probes a frame, of the next grid's before it is in use
 #define FPA_SENT_AT_ONCE	(6 << 20)	// bytes a frame
 #define FPA_MOVE_AFTER	320.f		// units from its middle
 
@@ -3382,7 +3389,7 @@ static struct
 	SDL_Thread		*thread;
 	SDL_atomic_t	done;
 	int				doing;				// 0 nothing, 1 it is being made, 2 sent, 3 all there
-	int				part, row;
+	int				part, row, lit;
 	int				season;
 	vec3_t			box[2];
 	float			ground;
@@ -3668,6 +3675,14 @@ void FPA_ApartFrame (int season)
 	{	// which probes each place sees, a few layers a frame, as if it were the one in use
 		GLuint	buf;
 		GLbyte	*ofs;
+		int		old[3], size[3], *list;
+		FPA_StateCopy (&fpa_other, 2);
+		for (i = 0; i < 3; i++)
+		{
+			old[i] = (int) floorf (fpa_probeorigin[i] / 32.f);
+			size[i] = fpa_probesize[i];
+		}
+		FPA_StateCopy (&fpa_other, 2);
 		was[0] = r_framedata.fpaboxcount[0];
 		FPA_GridUniforms ();
 		r_framedata.fpaboxcount[0] = 0;
@@ -3675,13 +3690,38 @@ void FPA_ApartFrame (int season)
 		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 		GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
-		i = q_min (fpa_new.row + FPA_SEEN_AT_ONCE, fpa_gridsize[2]);
-		FPA_SeenLayers (fpa_new.row, i);
-		fpa_new.row = i;
-		if (i == fpa_gridsize[2])
+		if (fpa_new.row < fpa_gridsize[2])
 		{
-			fpa_seenold = false;
-			fpa_new.doing = 3;
+			i = q_min (fpa_new.row + FPA_SEEN_AT_ONCE, fpa_gridsize[2]);
+			FPA_SeenLayers (fpa_new.row, i);
+			fpa_new.row = i;
+			fpa_new.lit = 0;
+		}
+		else
+		{	// then the light of those that the one in use hasn't, or its ground would be black at first
+			int		k, count = 0;
+			list = (int *) malloc (FPA_LIT_AT_ONCE * sizeof (int));
+			for (; fpa_new.lit < fpa_numprobes && count < FPA_LIT_AT_ONCE; fpa_new.lit++)
+			{
+				int		id = fpa_probelist[fpa_new.lit], q[3] = {id % fpa_probesize[0], id / fpa_probesize[0] % fpa_probesize[1], id / (fpa_probesize[0] * fpa_probesize[1])};
+				for (k = 0; k < 3; k++)
+				{
+					i = q[k] + (int) floorf (fpa_probeorigin[k] / 32.f);
+					if (i < old[k] || i >= old[k] + size[k])
+						break;
+				}
+				if (k < 3)
+					list[count++] = id;
+			}
+			GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
+			if (count)
+				FPA_LightProbes (list, count);
+			free (list);
+			if (fpa_new.lit >= fpa_numprobes)
+			{
+				fpa_seenold = false;
+				fpa_new.doing = 3;
+			}
 		}
 		FPA_StateCopy (&fpa_other, 2);
 		FPA_GridUniforms ();
@@ -3690,6 +3730,7 @@ void FPA_ApartFrame (int season)
 		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 		GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+		GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
 		return;
 	}
 	FPA_StateCopy (&fpa_other, 2);
