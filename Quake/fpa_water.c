@@ -845,14 +845,17 @@ static GLuint FPA_MirrorBuffer (void)
 	return fbo;
 }
 
-// The light on the patches to be drawn, kept from frame to frame: a patch new to view at once,
-// the others an eighth a frame by day (the sun is slow), half of them after dark (a lamp isn't)
+// The light on the patches to be drawn, kept from frame to frame: a patch new to view at once, the
+// others once a round (gl_rlight.c FPA_LightClock), but where a torch reaches an eighth a frame, half of them after dark
 static void FPA_WaterLight (float (*sent)[4], int n)
 {
 	static GLuint	tex;
 	static int		tw, th, *lit;
+	static double	now_, *due;		// rounds; when each is to be lit again, or 0
 	static float	(*now)[4];
-	int				i, k, m = 0, wide = fpa_land.w / FPA_LAND_PATCH + 1, turn = r_framedata.fpasun[2] > 0.1f ? 8 : 2;
+	qboolean		dark = false;		// some of it has had none yet
+	float			share;
+	int				i, j, k, m = 0, wide = fpa_land.w / FPA_LAND_PATCH + 1, turn = r_framedata.fpasun[2] > 0.1f ? 8 : 2;
 	GLuint			buf;
 	GLbyte			*ofs;
 
@@ -869,16 +872,37 @@ static void FPA_WaterLight (float (*sent)[4], int n)
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		k = wide * (fpa_land.h / FPA_LAND_PATCH + 1);
 		lit = (int *) realloc (lit, k * sizeof (*lit));
+		due = (double *) realloc (due, k * sizeof (*due));
+		memset (due, 0, k * sizeof (*due));
 		now = (float (*)[4]) realloc (now, k * sizeof (*now));
 		for (i = 0; i < k; i++)
 			lit[i] = -1000;
 	}
 	GL_BindNative (GL_TEXTURE30, GL_TEXTURE_2D, tex);
+	share = FPA_LightShare (4);
+	now_ += share;
 	for (i = 0; i < n; i++)
 	{
+		qboolean	carried = false;
 		k = (int) (sent[i][1] / FPA_LAND_PATCH) * wide + (int) (sent[i][0] / FPA_LAND_PATCH);
-		if (r_framecount >= lit[k] && r_framecount - lit[k] <= turn && (r_framecount + k) % turn)
+		for (j = 0; j < (int) r_framedata.numlights; j++)
+		{
+			const gpulight_t	*l = &r_lightbuffer.lights[j];
+			const float			wide_ = FPA_LAND_PATCH * FPA_LAND_CELL * 0.5f;
+			if (fabsf (l->pos[0] - fpa_land.org[0] - sent[i][0] * FPA_LAND_CELL - wide_) < l->radius + wide_
+				&& fabsf (l->pos[1] - fpa_land.org[1] - sent[i][1] * FPA_LAND_CELL - wide_) < l->radius + wide_)
+			{
+				carried = l->minlight < 0.f;
+				break;
+			}
+		}
+		if (j < (int) r_framedata.numlights)
+			due[k] = carried ? 0. : 1e-9;	// a torch flickers on it: every turn, or every frame where it is the player's own
+		if (due[k] > 0. ? !share || now_ < due[k] : r_framecount >= lit[k] && r_framecount - lit[k] <= turn && (r_framecount + k) % turn)
 			continue;
+		if (j == (int) r_framedata.numlights)
+			due[k] = now_ + 0.5 + 0.5 * (rand () % 100) / 100.;
+		dark |= lit[k] < 0;
 		lit[k] = r_framecount;
 		memcpy (now[m++], sent[i], sizeof (*now));
 	}
@@ -889,7 +913,8 @@ static void FPA_WaterLight (float (*sent)[4], int n)
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, m * sizeof (*now));
 	GL_BindImageTextureFunc (0, tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
 	GL_DispatchComputeFunc (m, 1, 1);
-	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
+	if (dark)	// else the next frame reads it, and nothing waits (gl_rlight.c FPA_LightKept)
+		GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT);
 }
 
 void FPA_DrawWater (void)

@@ -493,11 +493,12 @@ extern cvar_t fpa_ao;
 extern cvar_t fpa_haze, fpa_glow;
 qboolean FPA_ThinWalls (void);
 qboolean FPA_HazeOn (void);
+float FPA_LightShare (int job);	// gl_rlight.c: how much of a round of it is to be looked at again this frame
 float FPA_SnowRise (void);	// view.c: units a crust of snow holds you up
 void FPA_DrawHaze (void);
 extern cvar_t fpa_light_keep;
 extern cvar_t fpa_light_chunk;
-void FPA_UpdateProbes (void);
+void FPA_LightKept (void);
 void FPA_BuildLightGrid (void);
 void FPA_ApartStop (void);
 void FPA_SetFrameLightGrid (void);
@@ -513,7 +514,7 @@ qboolean FPA_UnderRoof (const vec3_t p);
 void FPA_DrawSnow (int pass);		// 0 its depth, 1 its spots of light found, 2 drawn
 void FPA_DrawGrass (void);
 void FPA_DrawStraw (void);
-enum {FPA_SEEN_GRASS, FPA_SEEN_PROPS, FPA_SEEN_WATER, FPA_SEEN_SETS};
+enum {FPA_SEEN_GRASS, FPA_SEEN_PROPS, FPA_SEEN_WATER, FPA_SEEN_WOODS, FPA_SEEN_SETS};
 qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi);	// whether to draw number i of a set, that stands in that box
 void FPA_AskSeen (void);		// after what hides things is drawn
 void FPA_GroundLine (const char *line);	// the server's "ground" and "quarter" lines

@@ -414,7 +414,7 @@ void FPA_DrawTrees (void)
 			w = &woods[n];
 			VectorSet (lo, x * (float) WOOD_WIDE - 200.f, y * (float) WOOD_WIDE - 200.f, w->low - 20.f);
 			VectorSet (hi, lo[0] + WOOD_WIDE + 400.f, lo[1] + WOOD_WIDE + 400.f, w->high);
-			if (!w->made || !w->num || w->at[0] != x || w->at[1] != y || R_CullBox (lo, hi))
+			if (!w->made || !w->num || w->at[0] != x || w->at[1] != y || R_CullBox (lo, hi) || !FPA_Seen (FPA_SEEN_WOODS, n, lo, hi))
 				continue;
 			plain = far_ > 2 * WOOD_WIDE;
 			num = far_ > 14 * WOOD_WIDE ? (w->num + 1) / 2 : far_ > 8 * WOOD_WIDE ? (w->num * 3 + 3) / 4 : w->num;

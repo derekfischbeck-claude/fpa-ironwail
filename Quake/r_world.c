@@ -714,6 +714,8 @@ void R_DrawBrushModels (entity_t **ents, int count)
 				}
 				FPA_LightSpots ();
 			}
+			if (ents[0] == &cl_entities[0])
+				FPA_LightKept ();
 			glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 		}
 		R_DrawBrushModels_Real (ents, count, BP_SOLID, translucent);
