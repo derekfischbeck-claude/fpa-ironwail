@@ -1765,7 +1765,7 @@ WORLD_VERTEX_BUFFER
 "			FPA_Forget();\n"\
 "		v = FPA_Pack(which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir));\n"\
 "		fpa_sunmoon = fpa_sunmoon & ~(255u << which) | v << which;\n"\
-"		fpa_learned = true;\n"\
+"		fpa_learned = !FPA_Beyond(p);	// (off the grid all is taken for open sky: kept, a house would stay lit by it once the grid has come)\n"\
 "	}\n"\
 "	return FPA_Unpack(v);\n"\
 "#endif\n"\
@@ -1843,7 +1843,7 @@ WORLD_VERTEX_BUFFER
 "			return FPA_Blocked(light, p) ? vec3(0.) : FPA_Tint;\n"\
 "		v = FPA_FlameSeen(light, p);\n"\
 "		fpa_mem[half_] = fpa_mem[half_] & ~(255u << at) | v << at;\n"\
-"		fpa_learned = true;\n"\
+"		fpa_learned = !FPA_Beyond(p);	// (off the grid all is taken for open sky: kept, a house would stay lit by it once the grid has come)\n"\
 "	}\n"\
 "	return FPA_FlameNow(v, number);\n"\
 "#endif\n"\
@@ -5477,7 +5477,8 @@ FPA_OFF_WALL
 "			if (s.open >> 8 == 0u)\n"
 "			{\n"
 "				s.open |= 1u + uint(FPA_SkyOpen(p + n + vec3(0., 0., own)) * 254. + 0.5) << 8;\n"
-"				FPASpots[slot].open = s.open;\n"
+"				if (!FPA_Beyond(p))\n"
+"					FPASpots[slot].open = s.open;\n"
 "			}\n"
 "			open = float((s.open >> 8) - 1u) / 254.;\n"
 "		}\n"
@@ -5493,7 +5494,7 @@ FPA_OFF_WALL
 "			bounce *= mix(1., FPA_Openness(p, n), FPABounce.y);\n"
 "		light += bounce * FPABounce.x;\n"
 "	}\n"
-"	if (s.open == 2u && FPAClouds.w > 0.5 && n.z > 0.35)\n"
+"	if (s.open == 2u && FPAClouds.w > 0.5 && n.z > 0.35 && !FPA_Beyond(p))\n"
 "		FPASpots[slot].open = s.open = FPA_SkyVisible(p + n, vec3(0., 0., 1.)) ? 1u : 0u;	// for lying snow\n"
 "	if (fpa_roughly)\n"
 "		fpa_since = frame - 60u - (slot & 63u) + (slot >> 6 & 15u) & 0xffffu;	// looked at well in a moment\n"

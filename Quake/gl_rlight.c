@@ -3629,7 +3629,7 @@ static struct
 	vec3_t			box[2];
 	float			ground;
 	int				moved[32][4], nummoved;	// land dug meanwhile
-	double			since;
+	double			since, step[4];		// and when it was made, sent, seen and lit
 	int				taken;				// the frame the last one was taken in (FPA_ApartTake)
 	float			worst;				// the longest frame meanwhile, seconds
 } fpa_new;
@@ -3787,11 +3787,37 @@ static void FPA_GrassGrows (void)
 	memcpy (r_framedata.fpaother, fpa_otherbox, sizeof (fpa_otherbox));
 }
 
+static float	fpa_goes[2], fpa_onward[2];	// how fast the player has gone this last second or so; and these last three
+
+// walking on as they do, would they be off the one in use before the next is done?
+static qboolean FPA_ApartLate (void)
+{
+	int		i;
+
+	for (i = 0; i < 2; i++)
+		if (fabsf (r_refdef.vieworg[i] + fpa_onward[i] * 6.f - (fpa_gridbox[0][i] + fpa_gridbox[1][i]) * 0.5f) > 900.f)
+			return true;
+	return false;
+}
+
+// do they walk to where the map's buildings are, and get there before two more could be done? Then the next
+// one goes straight there: it takes some six seconds, and indoors one sees at once that there is no light yet
+static qboolean FPA_ApartHomeward (const float to[2])
+{
+	float	*v = r_refdef.vieworg, t;
+
+	if (fabsf (v[0] - to[0]) < 600.f && fabsf (v[1] - to[1]) < 600.f)
+		return false;
+	for (t = 1.f; t <= 13.f; t += 1.f)
+		if (fabsf (v[0] + fpa_goes[0] * t - to[0]) < 600.f && fabsf (v[1] + fpa_goes[1] * t - to[1]) < 600.f)
+			return true;
+	return false;
+}
+
 // where it should lie: round the player, or as at first where that will do
 static qboolean FPA_ApartWhere (void)
 {
 	float	at[2], to[2], p[2], *v = r_refdef.vieworg, low = 1e6f, high = -1e6f, x, y;
-	static float	goes[2];		// how fast they have gone this last second or so
 	int		i;
 	qboolean	home = true, near_ = true;
 
@@ -3805,14 +3831,15 @@ static qboolean FPA_ApartWhere (void)
 		at[i] = (fpa_gridbox[0][i] + fpa_gridbox[1][i]) * 0.5f;
 		to[i] = (fpa_homebox[0][i] + fpa_homebox[1][i]) * 0.5f;
 		// where they will be when it is done, as they go now; not so far that they'd be off it if they stopped
-		goes[i] += (cl.velocity[i] - goes[i]) * q_min ((float) host_frametime, 1.f);
-		p[i] = v[i] + CLAMP (-900.f, goes[i] * 4.f, 900.f);
+		p[i] = v[i] + CLAMP (-1000.f, fpa_goes[i] * 5.f, 1000.f);
 		home = home && fabsf (p[i] - to[i]) < FPA_MOVE_AFTER;
 		// only once they are that far off, and not on their way back: guessed from their speed alone,
 		// each step indoors made one 23 m away, and then the old one again
 		near_ = near_ && (fabsf (v[i] - at[i]) < FPA_MOVE_AFTER || fabsf (p[i] - at[i]) < FPA_MOVE_AFTER);
 	}
-	if (near_)
+	if (at[0] != to[0] || at[1] != to[1])
+		home = home || FPA_ApartHomeward (to);
+	if (near_ && !FPA_ApartLate ())
 		return false;
 	VectorCopy (fpa_homebox[0], fpa_new.box[0]);
 	VectorCopy (fpa_homebox[1], fpa_new.box[1]);
@@ -3912,6 +3939,11 @@ static void FPA_ApartFrame (int season, qboolean send)
 		worn = season;
 		return;
 	}
+	for (i = 0; i < 2 && !send; i++)
+	{
+		fpa_goes[i] += (cl.velocity[i] - fpa_goes[i]) * q_min ((float) host_frametime, 1.f);
+		fpa_onward[i] += (cl.velocity[i] - fpa_onward[i]) * q_min ((float) host_frametime / 3.f, 1.f);
+	}
 	if (send != (fpa_new.doing == 2))
 		return;
 	if (!fpa_new.doing)
@@ -3939,12 +3971,15 @@ static void FPA_ApartFrame (int season, qboolean send)
 		SDL_WaitThread (fpa_new.thread, NULL);
 		fpa_new.thread = NULL;
 		fpa_new.doing = 2;
+		fpa_new.step[0] = Sys_DoubleTime ();
 		fpa_new.part = fpa_new.row = fpa_new.piece = fpa_new.at = fpa_new.lit = 0;
 		Con_DPrintf ("FPA: a new light grid made in %.0f ms\n", (Sys_DoubleTime () - fpa_new.since) * 1000.0);
 	}
 	if (!send)
 		return;
 	fpa_new.worst = q_max (fpa_new.worst, (float) host_rawframetime);
+	if (FPA_ApartLate ())
+		much = 4;
 	for (i = 0; i < 2; i++)
 		if (r_refdef.vieworg[i] < fpa_gridbox[0][i] + 600.f || r_refdef.vieworg[i] > fpa_gridbox[1][i] - 600.f)
 			much = 4;
@@ -3983,6 +4018,7 @@ static void FPA_ApartFrame (int season, qboolean send)
 		num = FPA_NewBoxes (org, fpa_gridsize, oldorg, oldsize, box);
 		if (!fpa_new.row)
 		{	// only what the one in use hasn't: the rest is carried over
+			fpa_new.step[1] = Sys_DoubleTime ();
 			FPA_SeenTexture ();
 			FPA_Carry (oldseen, fpa_seentexture, GL_TEXTURE_3D, oldorg, org, oldsize, fpa_gridsize, 1, FPA_NEW_RIM);
 			fpa_new.row = 1;
@@ -4006,7 +4042,10 @@ static void FPA_ApartFrame (int season, qboolean send)
 				}
 			}
 			if (fpa_new.piece >= num)
+			{
 				fpa_new.row = 2;
+				fpa_new.step[2] = Sys_DoubleTime ();
+			}
 		}
 		else if (fpa_new.row == 2)
 		{	// then the light of those that the one in use hasn't, or its ground would be black at first; three times,
@@ -4036,6 +4075,7 @@ static void FPA_ApartFrame (int season, qboolean send)
 			{
 				fpa_seenold = false;
 				fpa_new.row = 3;
+				fpa_new.step[3] = Sys_DoubleTime ();
 				fpa_new.piece = fpa_new.at = 0;
 			}
 		}
@@ -4208,7 +4248,7 @@ static void FPA_ApartTake (void)
 	fpa_probesdark = true;
 	for (i = 0; i < fpa_new.nummoved; i++)
 		FPA_LandRelight (fpa_new.moved[i][0], fpa_new.moved[i][1], fpa_new.moved[i][2], fpa_new.moved[i][3]);
-	Con_DPrintf ("FPA: the light moved to %.0f %.0f, %.1f s after it was begun, %.1f ms; the longest frame meanwhile %.1f ms\n", (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f, Sys_DoubleTime () - fpa_new.since, (Sys_DoubleTime () - t) * 1000.0, fpa_new.worst * 1000.f);
+	Con_DPrintf ("FPA: the light moved to %.0f %.0f, %.1f s after it was begun (made %.1f, sent %.1f, seen %.1f, lit %.1f), %.1f ms; the longest frame meanwhile %.1f ms; they are %.0f %.0f from its middle\n", (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f, Sys_DoubleTime () - fpa_new.since, fpa_new.step[0] - fpa_new.since, fpa_new.step[1] - fpa_new.step[0], fpa_new.step[2] - fpa_new.step[1], fpa_new.step[3] - fpa_new.step[2], (Sys_DoubleTime () - t) * 1000.0, fpa_new.worst * 1000.f, r_refdef.vieworg[0] - (fpa_gridbox[0][0] + fpa_gridbox[1][0]) * 0.5f, r_refdef.vieworg[1] - (fpa_gridbox[0][1] + fpa_gridbox[1][1]) * 0.5f);
 }
 
 void FPA_BuildLightGrid (void)
