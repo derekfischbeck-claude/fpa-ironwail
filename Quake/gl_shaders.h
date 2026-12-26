@@ -693,7 +693,7 @@ NOISE_FUNCTIONS
 "	}\n"\
 "	// in town the sky is a flat lid: a ray that must leave the grid, or run out of steps,\n"\
 "	// before it gets that high never sees it (two cells and a few steps to spare)\n"\
-"	if (FPASkyView.z > a.z && dir.z > 0.)\n"\
+"	if (FPASkyView.z > max(a.z, 0.) && dir.z > 0.)	// (0: none, and land may lie below 0)\n"\
 "	{\n"\
 "		vec2 run = abs(dir.xy) * ((FPASkyView.z - a.z) / FPAGrid.w);\n"\
 "		vec2 at = (a.xy - FPAGrid.xy) / FPAGrid.w;\n"\
@@ -718,7 +718,7 @@ NOISE_FUNCTIONS
 "	{\n"\
 "		FPA_Step(g, pa, dir, stp, inv, cell, tmax, t);\n"\
 "		if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, FPAGridSize.xyz)))\n"\
-"			return false;\n"\
+"			return FPAGridSize.w == 3;	// in a wide land out over the ground at its rim: nothing known to stand in the way\n"\
 "		g = texelFetch(FPAGridTex, cell, 0);\n"\
 "		float s = g.a;\n"\
 "		if (s > 0.5)\n"\
@@ -1602,6 +1602,17 @@ DRAW_ELEMENTS_INDIRECT_COMMAND \
 "	return e.x * mix(e.y, 1., FPAGround.y);\n"\
 "}\n"\
 
+// how much of the lying snow's height stands at xy. Where the farm's own land (fine: its box) lies
+// past the light's grid none does (a house's floor may be there): it rises as the grass grows in.
+// The wide land has all of it, near and far (fpa_far_vertex_shader), so nothing changes as the grid moves
+#define FPA_SNOW_SHARE \
+FPA_STANDS \
+"float FPA_SnowShare(vec2 xy, vec4 fine)\n"\
+"{\n"\
+"	vec2 o = max(fine.xy - xy, xy - fine.zw);\n"\
+"	return mix(FPA_Stands(xy), 1., smoothstep(0., 128., max(o.x, o.y)));\n"\
+"}\n"\
+
 #define FPA_LAND_READ \
 "layout(binding=24) uniform sampler2D FPALandTex;\n"\
 "vec4 FPA_Land(vec2 xy)	// smoothly read\n"\
@@ -1947,11 +1958,13 @@ FRAMEDATA_BUFFER
 "	vec4 Patches[];	// each patch's first corner in its ring's squares, the ring; then the box the ring inside it fills\n"
 "};\n"
 "layout(binding=0) uniform sampler2DArray Heights;\n"
+"layout(location=0) uniform vec4 Fine;	// the fine land's box, drawn by itself\n"
 "layout(location=1) uniform vec4 Lake;	// its box\n"
 "layout(location=2) uniform vec4 Waters;	// how high the sea and the lake stand; the map's first corner and its width\n"
 "layout(location=0) out vec3 out_pos;\n"
 "layout(location=1) flat out vec4 out_in;\n"
 "layout(location=2) flat out float out_ring;\n"
+FPA_SNOW_SHARE
 "float High(ivec2 c, int ring)\n"
 "{\n"
 "	return texelFetch(Heights, ivec3((c % FAR_N + FAR_N) % FAR_N, ring), 0).r;\n"
@@ -1968,7 +1981,19 @@ FRAMEDATA_BUFFER
 "	if (w > 0. && odd != ivec2(0))\n"
 "		z = mix(z, 0.5 * (High(c - odd, ring) + High(c + odd, ring)), w);\n"
 "	bool lake = all(greaterThan(at, Lake.xy)) && all(lessThan(at, Lake.zw));\n"
-"	out_pos = vec3(at, max(z, lake ? Waters.y : Waters.x));	// the waters lie flat over it\n"
+"	float level = lake ? Waters.y : Waters.x, deep = FPAClouds.w * 0.28 * smoothstep(8., 15., FPAClouds.w);\n"
+"	if (deep > 0. && z > level)\n"
+"	{	// lying snow: as high as it stands round the player (fpa_snow_vertex_shader), which covers this there\n"
+"		float up = deep * smoothstep(0., 7., z - level);\n"
+"		if (FPAGridSize.w == 3)\n"
+"		{\n"
+"			vec2 a = min(at - FPAGrid.xy, FPAGrid.xy + FPAGrid.w * vec2(FPAGridSize.xy) - at);\n"
+"			float in_ = min(a.x, a.y);\n"
+"			up = (up * FPA_SnowShare(at, Fine) - 1.5 * smoothstep(0., 32., in_)) * (1. - smoothstep(64., 96., in_));\n"
+"		}\n"
+"		z += max(up, 0.);\n"
+"	}\n"
+"	out_pos = vec3(at, max(z, level));	// the waters lie flat over it\n"
 "	out_in = Patches[gl_InstanceID * 2 + 1];\n"
 "	out_ring = p.z;\n"
 "	gl_Position = ViewProj * vec4(out_pos, 1.);\n"
@@ -5472,7 +5497,7 @@ FPA_GRID_FUNCS
 "{\n"
 "	int lane = int(gl_LocalInvocationID.x), half_ = lane / RAYS, i = lane % RAYS;\n"
 "	int k = int(gl_WorkGroupID.x) * 2 + half_;\n"
-"	int idx = k < Job.y ? ProbeList[k] : 0;\n"
+"	int idx = k < Job.y ? ProbeList[k] & 0x3fffffff : 0;	// (the bit above: it has no light yet that is worth keeping)\n"
 "	ivec3 q = ivec3(idx % FPAProbeSize.x, (idx / FPAProbeSize.x) % FPAProbeSize.y, idx / (FPAProbeSize.x * FPAProbeSize.y));\n"
 "	vec3 pos = FPAProbe.xyz + vec3(q) * FPAProbe.w;\n"
 "	ivec3 cell = ivec3(floor((pos - FPAGrid.xyz) / FPAGrid.w));\n"
@@ -5498,6 +5523,8 @@ FPA_GRID_FUNCS
 "				FPA_ColorOf(hc) * (FPA_DirectAt(hit, nrm) + FPA_ProbeLight(hit, nrm));\n"
 "			L *= through;\n"
 "		}\n"
+"		else if (FPAGridSize.w == 3 && d.z > 0.)\n"
+"			L = FPASkyLight.rgb * FPA_Tint;	// far over a wide land and nothing met: the sky\n"
 "	}\n"
 "	RayDir[lane] = d;\n"
 "	RayLight[lane] = L;\n"
@@ -5513,7 +5540,7 @@ FPA_GRID_FUNCS
 "	k = int(gl_WorkGroupID.x) * 2 + half_;\n"
 "	if (k >= Job.y)\n"
 "		return;\n"
-"	idx = ProbeList[k];\n"
+"	idx = ProbeList[k] & 0x3fffffff;\n"
 "	ivec3 at = ivec3((idx % FPAProbeSize.x) * 6 + b, (idx / FPAProbeSize.x) % FPAProbeSize.y, idx / (FPAProbeSize.x * FPAProbeSize.y));\n"
 "	if (!Open[half_])\n"
 "	{\n"
@@ -5528,7 +5555,7 @@ FPA_GRID_FUNCS
 "	}\n"
 "	// blended into what the probe had, so it settles without flicker\n"
 "	vec4 old = imageLoad(FPAProbes, at);\n"
-"	imageStore(FPAProbes, at, vec4(mix(old.rgb, sum * (4. / float(RAYS)), old.a > 0.5 ? 0.2 : 1.0), 1.));\n"
+"	imageStore(FPAProbes, at, vec4(mix(old.rgb, sum * (4. / float(RAYS)), old.a > 0.5 && ProbeList[k] < 0x40000000 ? 0.2 : 1.0), 1.));\n"
 "}\n";
 
 ////////////////////////////////////////////////////////////////
@@ -6046,6 +6073,7 @@ FPA_OFF_WALL
 "	return base + hum + h + rip;\n"
 "}\n"
 "\n"
+FPA_SNOW_SHARE
 "invariant gl_Position;	// its depth is drawn first\n"
 "// Rings of quads round the eye, fixed to the world, each twice as coarse and as wide as the\n"
 "// one inside it, which it leaves out. Each instance is a row, a strip; each vertex stands at the snow's height over the\n"
@@ -6078,9 +6106,10 @@ FPA_OFF_WALL
 "\n"
 "	ivec2 c = ivec2(floor((xy - FPAGrid.xy) / FPAGrid.w));\n"
 "	vec4 col = vec4(0.);\n"
-"	if (all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, FPAGridSize.xy)))\n"
+"	bool in_grid = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, FPAGridSize.xy));\n"
+"	if (in_grid)\n"
 "		col = texelFetch(FPASnowTex, c, 0);\n"
-"	float h = -4., gz = col.a > 0.5 ? FPA_GroundHigh(xy, col.b) : EyePos.z - 46.;\n"
+"	float h = in_grid ? -4. : -1e4, gz = col.a > 0.5 ? FPA_GroundHigh(xy, col.b) : EyePos.z - 46.;\n"
 "	vec3 nrm = vec3(0., 0., 1.);\n"
 "	// nothing is worked out for what is out of view or under a finer ring\n"
 "	vec4 see = ViewProj * vec4(xy, gz, 1.);\n"
@@ -6102,9 +6131,30 @@ FPA_OFF_WALL
 "		for (int i = 0; i < 4; i++)\n"
 "			t += 0.25 * textureLod(FPATreadTex, uv + (vec2(i & 1, i >> 1) * 6. - 3.) * one, 0.).r;\n"
 "		if (FPALand.z != 0.)\n"
-"		{	// none on a stream, and it slopes down to its edge\n"
-"			float w = textureLod(FPAWaterTex, ((xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPAWaterTex, 0)), 0.).x;\n"
-"			h = w > gz - 0.3 ? -4. : h * smoothstep(0., 7., gz - w);\n"
+"		{\n"
+"			vec4 fine = vec4(FPALand.xy, FPALand.xy + vec2(textureSize(FPAWaterTex, 0) - 1) * FPALand.z);\n"
+"			if (FPAGridSize.w == 3)\n"
+"				h *= FPA_SnowShare(xy, fine);\n"
+"			if (all(greaterThanEqual(xy, fine.xy)) && all(lessThanEqual(xy, fine.zw)))\n"
+"			{	// none on a stream, and it slopes down to its edge\n"
+"				vec2 size = vec2(textureSize(FPAWaterTex, 0)), at_ = ((xy - FPALand.xy) / FPALand.z + 0.5) / size;\n"
+"				float w = textureLod(FPAWaterTex, at_, 0.).x, near_ = 0.;	// (on dry ground w is a little under it)\n"
+"				for (int i = 0; i < 9; i++)\n"
+"				{\n"
+"					float r = i == 0 ? 0. : i < 5 ? 8. : 20.;\n"
+"					vec2 o = i % 4 == 0 ? vec2(r, 0.) : i % 4 == 1 ? vec2(-r, 0.) : i % 4 == 2 ? vec2(0., r) : vec2(0., -r);\n"
+"					if (textureLod(FPAWaterTex, at_ + o / FPALand.z / size, 0.).y > 0.01)\n"
+"						near_ = max(near_, i < 5 ? 1. : 0.5);\n"
+"				}\n"
+"				h = near_ > 0. ? w > gz - 0.3 ? -4. : h * mix(1., smoothstep(0., 7., gz - w), near_) : h;\n"
+"			}\n"
+"		}\n"
+"		if (FPAGridSize.w == 3 && h > 0.)\n"
+"		{	// where the light's grid ends it is as even as the wide land's\n"
+"			vec2 a = min(xy - FPAGrid.xy, FPAGrid.xy + FPAGrid.w * vec2(FPAGridSize.xy) - xy);\n"
+"			float even = 1. - smoothstep(48., 240., min(a.x, a.y));\n"
+"			h = mix(h, min(h, base), even);\n"
+"			nrm = normalize(mix(nrm, vec3(0., 0., 1.), even));\n"
 "		}\n"
 "		out_tread = vec2(h, t);\n"
 "		h *= 1. - t;\n"

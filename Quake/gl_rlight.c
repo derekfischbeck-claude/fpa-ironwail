@@ -213,7 +213,7 @@ static void FPA_BuildOpenness (const byte *cells)
 	occ = (byte *) malloc (n);
 	tmp = (byte *) malloc (n);
 	for (i = 0; i < n; i++)
-		occ[i] = cells[i*4+3] == FPA_MIXED_ALPHA ? fpa_filled[i] : cells[i*4+3] == FPA_LEAF_ALPHA ? 0 : cells[i*4+3] ? 255 : 0;
+		occ[i] = cells[i*4+3] == FPA_MIXED_ALPHA ? fpa_filled[i] : cells[i*4+3] == FPA_LEAF_ALPHA || (fpa_far && cells[i*4+3] == FPA_SKY_ALPHA) ? 0 : cells[i*4+3] ? 255 : 0;
 
 	size[0] = sx; size[1] = sy; size[2] = sz;
 	step[0] = 1; step[1] = sx; step[2] = sx * sy;
@@ -227,13 +227,13 @@ static void FPA_BuildOpenness (const byte *cells)
 				for (x = 0; x < (axis == 0 ? 1 : sx); x++)
 				{
 					int start = x + y * sx + z * sx * sy;
-					for (j = 0; j < len; j++)	// outside the grid counts as solid
+					for (j = 0; j < len; j++)	// outside the grid counts as solid; in a wide land it goes on as at its rim
 					{
 						sum = 0;
 						for (k = -FPA_OCC_REACH; k <= FPA_OCC_REACH; k++)
 						{
 							i = j + k;
-							sum += (i < 0 || i >= len) ? 255 : src[start + i * stride];
+							sum += i >= 0 && i < len ? src[start + i * stride] : fpa_far ? src[start + (i < 0 ? 0 : len - 1) * stride] : 255;
 						}
 						dst[start + j * stride] = sum / (2 * FPA_OCC_REACH + 1);
 					}
@@ -1194,7 +1194,9 @@ static THREAD_LOCAL vec3_t	fpa_probeorigin;
 static THREAD_LOCAL int		fpa_probesize[3];
 static int		fpa_probeframe;
 static THREAD_LOCAL int		*fpa_probelist, fpa_numprobes;	// the probes in open space, by their number
-static THREAD_LOCAL byte		*fpa_probeair;	// by fpa_probelist's number: nothing near enough to take its light
+static THREAD_LOCAL byte		*fpa_probeair;	// by fpa_probelist's number: nothing near enough to take its light (1: but deep snow would be)
+static THREAD_LOCAL byte		*fpa_probelit;	// by the probe's own number: it has had light worked out. One that hasn't goes first, or deep snow, which stands up among those in the air, is black till their turn comes
+#define FPA_LIT_AT_ONCE	2048	// so many of those a frame
 #define FPA_AIR_SLOWER	12		// how many times less often those are refreshed: only what flies or falls is lit by them
 
 #define FPA_PROBE_FRAMES	10		// each probe is refreshed once in so many (at most 4096 a frame)
@@ -1226,6 +1228,8 @@ static void FPA_BuildProbes (void)
 	n = fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2];
 	fpa_probelist = (int *) realloc (fpa_probelist, n * sizeof (int));
 	fpa_probeair = (byte *) realloc (fpa_probeair, n);
+	free (fpa_probelit);
+	fpa_probelit = (byte *) calloc (n, 1);
 	for (i = fpa_numprobes = 0; i < n; i++)
 	{
 		int k, c[3], q[3] = {i % fpa_probesize[0], i / fpa_probesize[0] % fpa_probesize[1], i / (fpa_probesize[0] * fpa_probesize[1])};
@@ -1238,7 +1242,7 @@ static void FPA_BuildProbes (void)
 		if (k == 3 && (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2])) + 3] & ~(FPA_MIXED_ALPHA | FPA_LEAF_ALPHA)) == 0)
 		{
 			int		x, y, z, reach = (int) ceil (FPA_PROBE_SPACING / FPA_GRID_CELL) + 1;
-			fpa_probeair[fpa_numprobes] = fpa_numfine > 0;
+			fpa_probeair[fpa_numprobes] = fpa_numfine > 0 ? 2 : 0;
 			for (z = q_max (c[2] - reach, 0); z <= q_min (c[2] + reach, fpa_gridsize[2] - 1) && fpa_probeair[fpa_numprobes]; z++)
 				for (y = q_max (c[1] - reach, 0); y <= q_min (c[1] + reach, fpa_gridsize[1] - 1) && fpa_probeair[fpa_numprobes]; y++)
 					for (x = q_max (c[0] - reach, 0); x <= q_min (c[0] + reach, fpa_gridsize[0] - 1); x++)
@@ -1250,7 +1254,10 @@ static void FPA_BuildProbes (void)
 							break;
 						}
 					}
-			air += fpa_probeair[fpa_numprobes];
+			for (z = q_max (c[2] - reach - 6, 0); z < c[2] - reach && fpa_far && fpa_probeair[fpa_numprobes]; z++)
+				if (fpa_mapcells[4 * (c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * z)) + 3])
+					fpa_probeair[fpa_numprobes] = 1;
+			air += fpa_probeair[fpa_numprobes] > 0;
 			fpa_probelist[fpa_numprobes++] = i;
 		}
 	}
@@ -1367,6 +1374,9 @@ static void FPA_FindStirs (const gpulight_t *all, int n, qboolean newmap)
 	{
 		FPA_Stir (NULL, 0.f);
 		fpa_airstirred = fpa_probeframe + FPA_STIR_FRAMES;
+		for (i = 0; i < fpa_numprobes; i++)
+			if (fpa_probeair[i])
+				fpa_probelit[fpa_probelist[i]] = 0;		// their turn comes too seldom to follow it
 	}
 	for (i = 0; i < q_max (n, numwas); i++)
 	{
@@ -1422,7 +1432,7 @@ static void FPA_AirTexture (void)
 	glTexParameteri (GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
 }
 
-static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each);
+static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each, int rim);
 
 // the grid has moved from old to org, in cells: what lies in both keeps its haze
 static void FPA_AirCarry (const int *old, const int *org, const int *oldsize)
@@ -1435,7 +1445,7 @@ static void FPA_AirCarry (const int *old, const int *org, const int *oldsize)
 	fpa_airat = 0;
 	fpa_airfresh = fpa_probeframe + 128;
 	FPA_AirTexture ();
-	FPA_Carry (was, fpa_airtexture, GL_TEXTURE_3D, old, org, oldsize, fpa_gridsize, 1);
+	FPA_Carry (was, fpa_airtexture, GL_TEXTURE_3D, old, org, oldsize, fpa_gridsize, 1, 0);
 	GL_DeleteNativeTexture (was);
 }
 
@@ -1479,13 +1489,35 @@ Refreshes the next share of probes, lit by every light (not only those in
 view: a torch behind the player still bounces off the wall in front).
 =============
 */
-void FPA_UpdateProbes (void)
+static gpulight_t	fpa_probelights[MAX_DLIGHTS];
+static int			fpa_numprobelights;
+
+// lights the probes in the list, by the grid in use
+static void FPA_LightProbes (const int *list, int count)
 {
-	static gpulight_t	all[MAX_DLIGHTS];
-	int			i, n = 0, job[4], *list;
-	dlight_t	*l, *lit;
+	int			job[4] = {0, count, fpa_probeframe, fpa_numprobelights};
 	GLuint		buf;
 	GLbyte		*ofs;
+
+	GL_BeginGroup ("fpa light probes");
+	GL_UseProgram (glprogs.fpa_probes);
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, fpa_probelights, sizeof (fpa_probelights[0]) * q_max (job[3], 1), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, buf, (GLintptr) ofs, sizeof (fpa_probelights[0]) * q_max (job[3], 1));
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, list, sizeof (int) * count, &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 5, buf, (GLintptr) ofs, sizeof (int) * count);
+	GL_Upload (GL_UNIFORM_BUFFER, job, sizeof (job), &buf, &ofs);
+	GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (job));
+	GL_BindImageTextureFunc (1, fpa_probetexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
+	GL_DispatchComputeFunc ((count + 1) / 2, 1, 1);
+	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+	GL_EndGroup ();
+}
+
+void FPA_UpdateProbes (void)
+{
+	gpulight_t	*all = fpa_probelights;
+	int			i, n = 0, count, first = 0, *list;
+	dlight_t	*l, *lit;
 	qboolean	rest = fpa_numfine && fpa_light_rest.value, newmap = fpa_numfine && fpa_seenold;
 
 	if (!fpa_probetexture || !fpa_gridsize[0] || !glprogs.fpa_probes || !r_framedata.fpaprobesize[3])
@@ -1534,33 +1566,20 @@ void FPA_UpdateProbes (void)
 	if (rest && FPA_HazeOn ())
 		FPA_KeepAir (newmap);
 	list = (int *) malloc (q_max (fpa_numprobes, 1) * sizeof (int));
-	for (i = job[1] = 0; i < fpa_numprobes; i++)
-		if (fpa_probeair[i] ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER * FPA_AIR_SLOWER) == 0
+	for (i = count = 0; i < fpa_numprobes; i++)
+		if (!fpa_probelit[fpa_probelist[i]] ? first++ < FPA_LIT_AT_ONCE : fpa_probeair[i] > (r_framedata.fpaclouds[3] >= 8.f) ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER * FPA_AIR_SLOWER) == 0
 			: rest && fpa_stirred[i] <= fpa_probeframe ? (i + fpa_probeframe) % (FPA_PROBE_FRAMES * FPA_REST_SLOWER) == 0 : FPA_RefreshNow (i))
-			list[job[1]++] = fpa_probelist[i];
-	if (!job[1])
+		{
+			list[count++] = fpa_probelist[i] | (fpa_probelit[fpa_probelist[i]] ? 0 : 1 << 30);
+			fpa_probelit[fpa_probelist[i]] = 1;
+		}
+	fpa_numprobelights = n;
+	if (count)
 	{
-		free (list);
-		return;
+		FPA_LightProbes (list, count);
+		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	}
-	job[0] = 0;
-	job[2] = fpa_probeframe;
-	job[3] = n;
-
-	GL_BeginGroup ("fpa light probes");
-	GL_UseProgram (glprogs.fpa_probes);
-	GL_Upload (GL_SHADER_STORAGE_BUFFER, all, sizeof (all[0]) * q_max (n, 1), &buf, &ofs);
-	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, buf, (GLintptr) ofs, sizeof (all[0]) * q_max (n, 1));
-	GL_Upload (GL_SHADER_STORAGE_BUFFER, list, sizeof (int) * job[1], &buf, &ofs);
-	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 5, buf, (GLintptr) ofs, sizeof (int) * job[1]);
 	free (list);
-	GL_Upload (GL_UNIFORM_BUFFER, job, sizeof (job), &buf, &ofs);
-	GL_BindBufferRange (GL_UNIFORM_BUFFER, 1, buf, (GLintptr) ofs, sizeof (job));
-	GL_BindImageTextureFunc (1, fpa_probetexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
-	GL_DispatchComputeFunc ((job[1] + 1) / 2, 1, 1);
-	GL_MemoryBarrierFunc (GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-	GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
-	GL_EndGroup ();
 }
 
 /*
@@ -3356,7 +3375,7 @@ place between two frames; the ground, the tracks and the light in what both hold
 */
 #define FPA_OWNED(X) \
 	X (fpa_mapcells) X (fpa_cells) X (fpa_words) X (fpa_sparewords) X (fpa_landcells) X (fpa_bare) X (fpa_filled) \
-	X (fpa_occ) X (fpa_probelist) X (fpa_probeair) X (fpa_stirred) X (fpa_roofs) X (fpa_columns) \
+	X (fpa_occ) X (fpa_probelist) X (fpa_probeair) X (fpa_probelit) X (fpa_stirred) X (fpa_roofs) X (fpa_columns) \
 	X (fpa_tops) X (fpa_tread) X (fpa_grass) X (fpa_grasspatch) X (fpa_groundover) X (fpa_groundtop) \
 	X (fpa_groundunder) X (fpa_groundlook) X (fpa_flowerlook) X (fpa_flowered) X (fpa_groundmix) X (fpa_groundwood)
 #define FPA_ON_CARD(X) \
@@ -3382,7 +3401,7 @@ static struct
 	SDL_Thread		*thread;
 	SDL_atomic_t	done;
 	int				doing;				// 0 nothing, 1 it is being made, 2 sent, 3 all there
-	int				part, row;
+	int				part, row, lit;
 	int				season;
 	vec3_t			box[2];
 	float			ground;
@@ -3668,6 +3687,14 @@ void FPA_ApartFrame (int season)
 	{	// which probes each place sees, a few layers a frame, as if it were the one in use
 		GLuint	buf;
 		GLbyte	*ofs;
+		int		old[3], size[3], *list;
+		FPA_StateCopy (&fpa_other, 2);
+		for (i = 0; i < 3; i++)
+		{
+			old[i] = (int) floorf (fpa_probeorigin[i] / 32.f);
+			size[i] = fpa_probesize[i];
+		}
+		FPA_StateCopy (&fpa_other, 2);
 		was[0] = r_framedata.fpaboxcount[0];
 		FPA_GridUniforms ();
 		r_framedata.fpaboxcount[0] = 0;
@@ -3675,13 +3702,41 @@ void FPA_ApartFrame (int season)
 		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 		GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
-		i = q_min (fpa_new.row + FPA_SEEN_AT_ONCE, fpa_gridsize[2]);
-		FPA_SeenLayers (fpa_new.row, i);
-		fpa_new.row = i;
-		if (i == fpa_gridsize[2])
+		if (fpa_new.row < fpa_gridsize[2])
 		{
-			fpa_seenold = false;
-			fpa_new.doing = 3;
+			i = q_min (fpa_new.row + FPA_SEEN_AT_ONCE, fpa_gridsize[2]);
+			FPA_SeenLayers (fpa_new.row, i);
+			fpa_new.row = i;
+			fpa_new.lit = 0;
+		}
+		else
+		{	// then the light of those that the one in use hasn't, or its ground would be black at first
+			int		k, count = 0;
+			list = (int *) malloc (FPA_LIT_AT_ONCE * sizeof (int));
+			for (; fpa_new.lit < fpa_numprobes && count < FPA_LIT_AT_ONCE; fpa_new.lit++)
+			{
+				int		id = fpa_probelist[fpa_new.lit], q[3] = {id % fpa_probesize[0], id / fpa_probesize[0] % fpa_probesize[1], id / (fpa_probesize[0] * fpa_probesize[1])};
+				for (k = 0; k < 3; k++)
+				{
+					i = q[k] + (int) floorf (fpa_probeorigin[k] / 32.f);
+					if (i < old[k] + 1 || i >= old[k] + size[k] - 1)
+						break;
+				}
+				if (k < 3)
+				{
+					fpa_probelit[id] = 1;
+					list[count++] = id | 1 << 30;
+				}
+			}
+			GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
+			if (count)
+				FPA_LightProbes (list, count);
+			free (list);
+			if (fpa_new.lit >= fpa_numprobes)
+			{
+				fpa_seenold = false;
+				fpa_new.doing = 3;
+			}
 		}
 		FPA_StateCopy (&fpa_other, 2);
 		FPA_GridUniforms ();
@@ -3690,13 +3745,14 @@ void FPA_ApartFrame (int season)
 		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 		GL_BindNative (GL_TEXTURE3, GL_TEXTURE_3D, fpa_gridtexture);
 		GL_BindNative (GL_TEXTURE13, GL_TEXTURE_2D, fpa_finetexture);
+		GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
 		return;
 	}
 	FPA_StateCopy (&fpa_other, 2);
 }
 
-// the part of a texture that lies in both grids, from the old one's: org and size in texels
-static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each)
+// the part of a texture that lies in both grids, from the old one's: org and size in texels; rim: so many round the old one's edge left out
+static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each, int rim)
 {
 	int		k, a[3], b[3], n[3];
 
@@ -3704,7 +3760,7 @@ static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, co
 		return;
 	for (k = 0; k < 3; k++)
 	{
-		int		lo = q_max (old[k], now[k]), hi = q_min (old[k] + oldsize[k], now[k] + size[k]);
+		int		lo = q_max (old[k] + rim, now[k]), hi = q_min (old[k] + oldsize[k] - rim, now[k] + size[k]);
 		if (hi <= lo)
 			return;
 		a[k] = lo - old[k];
@@ -3719,7 +3775,7 @@ static void FPA_SeenForget (void);
 
 static void FPA_ApartTake (void)
 {
-	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light; byte *tracks, *looks, *flowers; fpaground_t ground; int shown; qboolean snow; float depth; } old;
+	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light; byte *tracks, *looks, *flowers, *lit; fpaground_t ground; int shown; qboolean snow; float depth; } old;
 	int		i, k, y, org[3], porg[3], x0, x1, y0, y1, n, m;
 	double	t = Sys_DoubleTime ();
 
@@ -3735,7 +3791,7 @@ static void FPA_ApartTake (void)
 	}
 	old.w = fpa_treadw; old.h = fpa_treadh; old.unit = fpa_treadunit;
 	old.probes = fpa_probetexture; old.tread = fpa_treadtexture; old.light = fpa_grasslight;
-	old.tracks = fpa_tread; old.looks = fpa_groundlook; old.flowers = fpa_flowerlook;
+	old.tracks = fpa_tread; old.looks = fpa_groundlook; old.flowers = fpa_flowerlook; old.lit = fpa_probelit;
 	old.ground = fpa_ground; old.shown = fpa_grounddone.shown;
 	old.snow = fpa_treadsnow; old.depth = fpa_treaddepth;
 	FPA_StateCopy (&fpa_other, 2);
@@ -3747,13 +3803,15 @@ static void FPA_ApartTake (void)
 	}
 	if (fpa_numgrasspatches && old.ground.q > fpa_ground.q)
 		FPA_GroundNow ();	// a quarter of a day has gone by meanwhile
-	FPA_Carry (old.probes, fpa_probetexture, GL_TEXTURE_3D, old.porg, porg, old.psize, fpa_probesize, 6);
+	FPA_Carry (old.probes, fpa_probetexture, GL_TEXTURE_3D, old.porg, porg, old.psize, fpa_probesize, 6, 1);	// (those on its rim stood in what it took for sky: no light)
 	for (i = 0; i < fpa_numprobes; i++)
 	{	// light there already is at rest
 		int		q[3] = {fpa_probelist[i] % fpa_probesize[0], fpa_probelist[i] / fpa_probesize[0] % fpa_probesize[1], fpa_probelist[i] / (fpa_probesize[0] * fpa_probesize[1])};
 		for (k = 0; k < 3; k++)
-			if (q[k] + porg[k] < old.porg[k] || q[k] + porg[k] >= old.porg[k] + old.psize[k])
+			if ((q[k] += porg[k] - old.porg[k]) < 1 || q[k] >= old.psize[k] - 1)
 				break;
+		if (k == 3)
+			fpa_probelit[fpa_probelist[i]] = old.lit[q[0] + old.psize[0] * (q[1] + old.psize[1] * q[2])];
 		fpa_stirred[i] = k == 3 ? fpa_probeframe : fpa_probeframe + FPA_STIR_FRAMES;
 	}
 	x0 = q_max (old.org[0], org[0]); x1 = q_min (old.org[0] + old.size[0], org[0] + fpa_gridsize[0]);
@@ -3762,7 +3820,7 @@ static void FPA_ApartTake (void)
 	{
 		int		a[3] = {old.org[0], old.org[1], 0}, b[3] = {org[0], org[1], 0}, sa[3] = {old.size[0], old.size[1], 1}, sb[3] = {fpa_gridsize[0], fpa_gridsize[1], 1};
 		if (fpa_numgrasspatches)
-			FPA_Carry (old.light, fpa_grasslight, GL_TEXTURE_2D, a, b, sa, sb, 1);
+			FPA_Carry (old.light, fpa_grasslight, GL_TEXTURE_2D, a, b, sa, sb, 1, 0);
 		if (old.unit == fpa_treadunit && old.tracks && fpa_tread && old.w > 1 && fpa_treadw > 1)
 		{
 			m = 8 / fpa_treadunit;
@@ -3770,7 +3828,7 @@ static void FPA_ApartTake (void)
 			{
 				a[k] *= m; b[k] *= m; sa[k] *= m; sb[k] *= m;
 			}
-			FPA_Carry (old.tread, fpa_treadtexture, GL_TEXTURE_2D, a, b, sa, sb, 1);
+			FPA_Carry (old.tread, fpa_treadtexture, GL_TEXTURE_2D, a, b, sa, sb, 1, 0);
 			for (y = y0 * m; y < y1 * m; y++)
 				memcpy (fpa_tread + ((size_t) (y - b[1]) * fpa_treadw + x0 * m - b[0]) * 2, old.tracks + ((size_t) (y - a[1]) * old.w + x0 * m - a[0]) * 2, (x1 - x0) * m * 2);
 			fpa_treadused[0] = fpa_treadused[1] = 0;
@@ -5948,6 +6006,8 @@ qboolean FPA_Seen (int set, int i, const vec3_t lo, const vec3_t hi)
 		VectorCopy (r_refdef.vieworg, was);
 		moved = (GL_FRAMES_IN_FLIGHT + 1) * VectorLength (d);
 		frame = r_framecount;
+		if (VectorLength (d) > 128.f)	// a leap (Phase Door): what was hidden from there says nothing here
+			FPA_SeenForget ();
 	}
 	if (i >= fpa_seen[set].n)
 	{
