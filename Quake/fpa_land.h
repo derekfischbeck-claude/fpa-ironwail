@@ -72,6 +72,8 @@ void		FPA_GrassLightUse (int unit);	// gl_rlight.c: the light on the ground roun
 void		FPA_LightBox (vec3_t mins, vec3_t maxs);	// gl_rlight.c: the light's grid, where they are models and no pictures
 
 // fpa_link.c
+void		FPA_StonesNear (float x0, float y0, float x1, float y1);
+float		FPA_StoneZ (float x, float y);
 void		FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace);
 
 // digging, one stroke of the shovel after another: +fpa_dig held, or +attack with the shovel

@@ -934,7 +934,7 @@ loaded
 */
 static byte *FPA_ModelFile (const char *name)
 {
-	static struct { char name[32]; byte *file; } files[128];
+	static struct { char name[32]; byte *file; } files[512];
 	static int	num;
 	int			i;
 	char		path[64];
@@ -1096,6 +1096,8 @@ throws a tree's shadow, and what the grid shows, a pond's mirror, has them. A tr
 by a brush in the map.
 =============
 */
+static void FPA_StonesLoad (void);
+
 void FPA_PlantsLoad (const char *mapname)
 {
 	char		path[MAX_QPATH], *buf;
@@ -1131,6 +1133,7 @@ void FPA_PlantsLoad (const char *mapname)
 		FPA_ModelFile (fpa_props[n].name);
 	for (n = 0; fpa_far && FPA_WoodName (n); n++)
 		FPA_ModelFile (FPA_WoodName (n));
+	FPA_StonesLoad ();
 }
 
 // the skin each wears now. Plants: 0 summer, 1 autumn, 2 under snow, 5 spring, 6 bare winter;
@@ -1271,6 +1274,169 @@ void FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, co
 		trace->plane.normal[side] = end[side] > start[side] ? -1.f : 1.f;
 		trace->plane.dist = DotProduct (trace->endpos, trace->plane.normal);
 	}
+}
+
+/*
+=============
+Stones in their true shape
+
+Every stone of the map's own is ground to walk, climb and stand on as it looks: the top of its
+model, found once for each kind at points FPA_StoneShape sets out, is higher land where it lies
+(fpa_land.c FPA_FootUnder). So what holds for the land holds for it: up to 45 degrees one walks, a ledge
+as high as a step is stepped on, a steeper side is a wall. Under an overhang it is solid too.
+=============
+*/
+#define FPA_MAX_STONES	512
+typedef struct
+{
+	char		name[32];
+	int			w, h;
+	float		org[2], cell, reach;	// of the model's own space; how far it goes from its middle
+	float		*top;					// w * h, FPA_NOSTONE where there is none
+} fpastone_t;
+typedef struct { const fpastone_t *shape; float at[3], c, s, reach; } fpalies_t;	// one that lies there: c and s turn and shrink a place into the model's space
+
+#define FPA_NOSTONE		-1e6f
+static fpalies_t		fpa_stones[FPA_MAX_STONES];
+static const fpalies_t	*fpa_stonesnear[FPA_MAX_STONES];
+static int				fpa_numstones, fpa_numstonesnear;
+
+static const fpastone_t *FPA_StoneShape (const char *name)
+{
+	static fpastone_t	shapes[128];
+	static int			num;
+	fpastone_t			*f;
+	int					i, j, k, x, y;
+	byte				*buf;
+	mdl_t				*m;
+	dtriangle_t			*tri;
+	trivertx_t			*v;
+	float				lo[2], hi[2];
+
+	for (i = 0; i < num; i++)
+		if (!strcmp (shapes[i].name, name))
+			return &shapes[i];
+	buf = FPA_ModelFile (name);
+	if (!buf || num == (int) countof (shapes))
+		return NULL;
+	f = &shapes[num++];
+	q_strlcpy (f->name, name, sizeof (f->name));
+	m = (mdl_t *) buf;
+	tri = (dtriangle_t *) ((stvert_t *) (buf + sizeof (*m) + m->numskins * (m->skinwidth * m->skinheight + 4)) + m->numverts);	// our own models: single skins, single frames
+	v = (trivertx_t *) ((byte *) (tri + m->numtris) + 4 + sizeof (daliasframe_t));
+	for (k = 0; k < 2; k++)
+	{
+		lo[k] = 1e6f;
+		hi[k] = -1e6f;
+		for (i = 0; i < m->numverts; i++)
+		{
+			lo[k] = q_min (lo[k], v[i].v[k] * m->scale[k] + m->scale_origin[k]);
+			hi[k] = q_max (hi[k], v[i].v[k] * m->scale[k] + m->scale_origin[k]);
+		}
+		f->org[k] = lo[k];
+	}
+	f->cell = CLAMP (0.5f, q_max (hi[0] - lo[0], hi[1] - lo[1]) / 80.f, 2.f);
+	f->w = (int) ((hi[0] - lo[0]) / f->cell) + 2;
+	f->h = (int) ((hi[1] - lo[1]) / f->cell) + 2;
+	f->reach = sqrtf (q_max (lo[0] * lo[0], hi[0] * hi[0]) + q_max (lo[1] * lo[1], hi[1] * hi[1]));
+	f->top = (float *) malloc (f->w * f->h * sizeof (float));
+	for (i = 0; i < f->w * f->h; i++)
+		f->top[i] = FPA_NOSTONE;
+	for (i = 0; i < m->numtris; i++)
+	{	// the grid's points that lie in it, seen from above
+		float	q[3][3], area, a, b;
+		int		box[4];
+		for (j = 0; j < 3; j++)
+			for (k = 0; k < 3; k++)
+				q[j][k] = v[tri[i].vertindex[j]].v[k] * m->scale[k] + m->scale_origin[k] - (k < 2 ? f->org[k] : 0.f);
+		area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+		if (fabsf (area) < 1e-6f)
+			continue;
+		for (k = 0; k < 2; k++)
+		{
+			box[k] = (int) (q_min (q_min (q[0][k], q[1][k]), q[2][k]) / f->cell);
+			box[k + 2] = (int) (q_max (q_max (q[0][k], q[1][k]), q[2][k]) / f->cell) + 1;
+		}
+		for (y = box[1]; y <= q_min (box[3], f->h - 1); y++)
+			for (x = box[0]; x <= q_min (box[2], f->w - 1); x++)
+			{
+				float	px = x * f->cell - q[0][0], py = y * f->cell - q[0][1], z;
+				a = (px * (q[2][1] - q[0][1]) - py * (q[2][0] - q[0][0])) / area;
+				b = (py * (q[1][0] - q[0][0]) - px * (q[1][1] - q[0][1])) / area;
+				if (a < -0.001f || b < -0.001f || a + b > 1.001f)
+					continue;
+				z = q[0][2] + a * (q[1][2] - q[0][2]) + b * (q[2][2] - q[0][2]);
+				f->top[y * f->w + x] = q_max (f->top[y * f->w + x], z);
+			}
+	}
+	return f;
+}
+
+static void FPA_StonesLoad (void)
+{
+	int			i;
+
+	fpa_numstones = fpa_numstonesnear = 0;
+	for (i = 0; i < fpa_numown && fpa_numstones < FPA_MAX_STONES; i++)
+	{
+		const fpaprop_t	*p = &fpa_props[i];
+		fpalies_t		*l = &fpa_stones[fpa_numstones];
+		float			big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f;
+		if (strncmp (p->name, "stone_", 6) || !(l->shape = FPA_StoneShape (p->name)))
+			continue;
+		l->at[0] = p->origin[0];
+		l->at[1] = p->origin[1];
+		l->at[2] = p->z;
+		l->c = cos (DEG2RAD (p->yaw)) / big;
+		l->s = sin (DEG2RAD (p->yaw)) / big;
+		l->reach = l->shape->reach * big;
+		fpa_numstones++;
+	}
+}
+
+// those that reach into the box are the ones FPA_StoneZ asks, till the next call
+void FPA_StonesNear (float x0, float y0, float x1, float y1)
+{
+	int			i;
+
+	fpa_numstonesnear = 0;
+	for (i = 0; i < fpa_numstones && fpa_planted; i++)
+	{
+		const fpalies_t	*l = &fpa_stones[i];
+		if (l->at[0] + l->reach > x0 && l->at[0] - l->reach < x1 && l->at[1] + l->reach > y0 && l->at[1] - l->reach < y1)
+			fpa_stonesnear[fpa_numstonesnear++] = l;
+	}
+}
+
+// the highest stone over a place, FPA_NOSTONE if none lies there
+float FPA_StoneZ (float x, float y)
+{
+	float		best = FPA_NOSTONE;
+	int			i, j;
+
+	for (i = 0; i < fpa_numstonesnear; i++)
+	{
+		const fpalies_t		*l = fpa_stonesnear[i];
+		const fpastone_t	*f = l->shape;
+		float	dx = x - l->at[0], dy = y - l->at[1], u = (dx * l->c + dy * l->s - f->org[0]) / f->cell, w = (dy * l->c - dx * l->s - f->org[1]) / f->cell, z = 0.f;
+		int		a = (int) floorf (u), b = (int) floorf (w);
+		if (a < 0 || b < 0 || a >= f->w - 1 || b >= f->h - 1)
+			continue;
+		u -= a;
+		w -= b;
+		for (j = 0; j < 4; j++)
+		{
+			float	t = f->top[(b + (j >> 1)) * f->w + a + (j & 1)];
+			if (t == FPA_NOSTONE)
+				break;
+			z += t * (j & 1 ? u : 1.f - u) * (j >> 1 ? w : 1.f - w);
+		}
+		if (j < 4)		// its rim: the nearest point's
+			z = f->top[(b + (w > 0.5f)) * f->w + a + (u > 0.5f)];
+		if (z != FPA_NOSTONE)
+			best = q_max (best, l->at[2] + z / sqrtf (l->c * l->c + l->s * l->s));
+	}
+	return best;
 }
 
 /*

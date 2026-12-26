@@ -195,6 +195,21 @@ float FPA_LandUnder (float x, float y, float r)
 	return z;
 }
 
+// what bears a foot there: the land, and the stones that lie on it (FPA_StonesNear first)
+static float FPA_FootUnder (float x, float y, float r)
+{
+	static const float	ring[9][2] = {{0, 0}, {1, 0}, {0.7071f, 0.7071f}, {0, 1}, {-0.7071f, 0.7071f}, {-1, 0}, {-0.7071f, -0.7071f}, {0, -1}, {0.7071f, -0.7071f}};
+	float	z = FPA_LandUnder (x, y, r);
+	int		i;
+
+	for (i = 0; i < (r > 0.f ? 9 : 1); i++)
+	{
+		float	a = FPA_StoneZ (x + ring[i][0] * r, y + ring[i][1] * r);
+		z = q_max (z, a);
+	}
+	return z;
+}
+
 void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace)
 {
 	float	r = q_min (FPA_FEET, -mins[0]), foot = mins[2], d[3], len, least, t0 = 0.f, t1 = 0.f, at[2], n[3], l;
@@ -202,16 +217,17 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 
 	if (fpa_far)
 		FPA_TrunkClip (start, mins, maxs, end, trace);
-	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? 40000.f : fpa_land.highest + 1.f))
+	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? 40000.f : fpa_land.highest + 200.f))	// (a stone may lie on the highest land)
 		return;
+	FPA_StonesNear (q_min (start[0], end[0]) - r - 1.f, q_min (start[1], end[1]) - r - 1.f, q_max (start[0], end[0]) + r + 1.f, q_max (start[1], end[1]) + r + 1.f);
 	VectorSubtract (end, start, d);
 	len = sqrt (d[0] * d[0] + d[1] * d[1]);
-	least = q_min (start[2] + foot - FPA_LandUnder (start[0], start[1], r), FPA_LAND_EPS) - 0.004f;
+	least = q_min (start[2] + foot - FPA_FootUnder (start[0], start[1], r), FPA_LAND_EPS) - 0.004f;
 	steps = CLAMP (1, (int) ceil (len * trace->fraction / 3.f), 8192);
 	for (i = 1; i <= steps; i++, t0 = t1)
 	{
 		t1 = trace->fraction * i / steps;
-		if (start[2] + d[2] * t1 + foot - FPA_LandUnder (start[0] + d[0] * t1, start[1] + d[1] * t1, r) < least)
+		if (start[2] + d[2] * t1 + foot - FPA_FootUnder (start[0] + d[0] * t1, start[1] + d[1] * t1, r) < least)
 			break;
 	}
 	if (i > steps)
@@ -219,7 +235,7 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 	for (k = 0; k < 14; k++)
 	{
 		float	t = (t0 + t1) * 0.5f;
-		if (start[2] + d[2] * t + foot - FPA_LandUnder (start[0] + d[0] * t, start[1] + d[1] * t, r) < least)
+		if (start[2] + d[2] * t + foot - FPA_FootUnder (start[0] + d[0] * t, start[1] + d[1] * t, r) < least)
 			t1 = t;
 		else
 			t0 = t;
@@ -230,8 +246,8 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 	// how it slopes just past where it was met
 	for (k = 0; k < 2; k++)
 		at[k] = trace->endpos[k] + (len > 0.f ? d[k] / len * 0.5f : 0.f);
-	n[0] = FPA_LandUnder (at[0] - 0.5f, at[1], r) - FPA_LandUnder (at[0] + 0.5f, at[1], r);
-	n[1] = FPA_LandUnder (at[0], at[1] - 0.5f, r) - FPA_LandUnder (at[0], at[1] + 0.5f, r);
+	n[0] = FPA_FootUnder (at[0] - 0.5f, at[1], r) - FPA_FootUnder (at[0] + 0.5f, at[1], r);
+	n[1] = FPA_FootUnder (at[0], at[1] - 0.5f, r) - FPA_FootUnder (at[0], at[1] + 0.5f, r);
 	n[2] = 1.f;
 	l = sqrt (n[0] * n[0] + n[1] * n[1] + 1.f);
 	if (l > 1.f / 0.7f && fabs (d[2]) < len && l > 1.f)
@@ -254,8 +270,10 @@ rise; and one that earth has been thrown over stands on top of it.
 */
 void FPA_LandWalk (edict_t *ent, qboolean wasonground)
 {
-	float	z = FPA_LandUnder (ent->v.origin[0], ent->v.origin[1], q_min (FPA_FEET, -ent->v.mins[0])) + FPA_LAND_EPS, foot = ent->v.origin[2] + ent->v.mins[2];
+	float	z, foot = ent->v.origin[2] + ent->v.mins[2];
 
+	FPA_StonesNear (ent->v.origin[0] - FPA_FEET, ent->v.origin[1] - FPA_FEET, ent->v.origin[0] + FPA_FEET, ent->v.origin[1] + FPA_FEET);
+	z = FPA_FootUnder (ent->v.origin[0], ent->v.origin[1], q_min (FPA_FEET, -ent->v.mins[0])) + FPA_LAND_EPS;
 	if (z < -1e5f)
 		return;
 	if (foot < z && foot > z - 64.f)
