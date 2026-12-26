@@ -41,6 +41,7 @@ int			FPA_LandMat (float x, float y);	// what shows there most: -1 turf, else FP
 void		FPA_LandChanged (int x0, int y0, int x1, int y1);	// corners whose height or ground was changed
 void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace);	// world.c: the land in the way of a move
 void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a walking body has moved
+void		FPA_DrawClods (void);			// fpa_link.c FPA_AddThings: the earth thrown, and what lies and sticks
 void		FPA_LandFrame (void);			// gl_rlight.c: what changed goes to the card and into the light
 void		FPA_LandBind (void);
 void		FPA_DrawPatches (const float (*patches)[4], int n, int each);	// patches of squares, by their first corners, each of them so many vec4s; the program places them
@@ -74,6 +75,7 @@ void		FPA_LightBox (vec3_t mins, vec3_t maxs);	// gl_rlight.c: the light's grid,
 // fpa_link.c
 void		FPA_StonesNear (float x0, float y0, float x1, float y1);
 float		FPA_StoneZ (float x, float y);
+void		FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace);	// the trunks and fences in the way of something small
 void		FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace);
 
 // digging, one stroke of the shovel after another: +fpa_dig held, or +attack with the shovel

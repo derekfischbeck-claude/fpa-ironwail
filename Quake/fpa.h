@@ -43,6 +43,7 @@ qboolean	FPA_PanelKey (int key);		// keys.c: a key pressed while it is open; tru
 void		FPA_DrawRing (void);		// gl_screen.c, with the crosshair: the energy ring
 void		FPA_UseFire (void);	// E at a fixed light (the farmhouse's hearth): puts it out or lights it
 float		FPA_FireAt (const vec3_t at);	// how high the fixed light there burns, 0-1; 1 if there is none
+qboolean	FPA_FireEarth (const vec3_t at, float scoops);	// earth thrown there: true if it fell on a burning fire, and damped it
 float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon in view, -1 at rest
 qboolean	FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend);	// a monster model's pose
 int			FPA_Lights (float (*out)[8], int max, qboolean steady);	// gl_rlight.c: the lights standing in the level, nearest first, as gpulight_t: place, radius, color, falloff

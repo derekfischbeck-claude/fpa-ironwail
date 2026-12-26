@@ -56,6 +56,7 @@ FPA_LandLoad
 (floats, row by row from the south), then every corner's four bytes of ground
 =============
 */
+static void FPA_ClodsClear (void);
 void FPA_LandLoad (const char *mapname, qboolean fresh)
 {
 	char	name[MAX_QPATH];
@@ -67,6 +68,7 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 	free (fpa_land.v);
 	free (fpa_land.mat);
 	memset (&fpa_land, 0, sizeof (fpa_land));
+	FPA_ClodsClear ();
 	q_strlcpy (fpa_land.name, mapname, sizeof (fpa_land.name));
 	COM_StripExtension (mapname, name, sizeof (name));
 	COM_AddExtension (name, ".land", sizeof (name));
@@ -302,7 +304,7 @@ A stroke of the shovel takes 36 liters of ground, a hole about a meter across an
 real time by what the ground is (fpa_digspeed quickens it, for testing). The earth stays on the
 blade, to be carried about, till the player clicks again: then it is tossed where they look
 (user, 2026-12-25: "after dig player should choose where to drop dirt with another click"),
-never less nor more than was taken. A cut bank stands steeply, thrown earth lies at the slope
+never less nor more than was taken, and lands on whatever is there ("Thrown earth" below). A cut bank stands steeply, thrown earth lies at the slope
 loose earth does; past that it slides.
 =============
 */
@@ -329,12 +331,14 @@ static struct
 {
 	qboolean	on, cut, thrown, inhand;
 	qboolean	loaded, spent;		// earth on the blade, waiting; this press of the button has done its work
-	float		flies;				// seconds till the thrown earth lands
+	float		wet;				// the earth on the blade, 0-1
 	float		t, takes, much;		// through the stroke 0-1; seconds; liters over 8
 	float		at[2], dist, got;	// where; how far from the eye; cubic units on the blade
 	byte		mat[4];				// of what
 	string_t	was;				// what was in the hands
 } fpa_dig;
+
+static float	fpa_soaked;			// the ground, by the rain, 0-1
 
 static void FPA_DigDown_f (void)
 {
@@ -507,58 +511,448 @@ static qboolean FPA_DigAim (edict_t *ent)
 	return true;
 }
 
-// where the earth on the blade is to go: the ground looked at, or as near before it as can be
-static qboolean FPA_DropAim (edict_t *ent)
+/*
+=============
+Thrown earth
+
+What leaves the shovel is so many clods, each a body of its own that holds its share of the load
+and flies, falls and lands by itself, on whatever is there (user, 2026-12-26: "should be able to
+throw dirt anywhere"). On open land it joins the land. On a floor or a stone it lies, and what
+lands by it joins it in a heap. On a wall, a tree or a ceiling dry earth breaks off and falls;
+of wet earth a part sticks, by how wet it is, and of that some holds, some slides down and some
+lets go after a while. On a fire it damps it (gl_rlight.c FPA_FireEarth). Nothing is lost: the
+volumes always add up to what was dug.
+=============
+*/
+#define FPA_MAX_CLODS	512
+#define CLOD_GRAVITY	275.f		// 28 units a meter
+#define CLOD_WET		0.4f		// from here on it looks wet and sticks well
+#define CLOD_LUMP		130.f		// cubic units; more is drawn as a heap
+
+typedef struct
 {
-	vec3_t	eye, end, fwd, right, up, p, q;
+	entity_t	ent;
+	enum {CLOD_NONE, CLOD_FLIES, CLOD_LIES, CLOD_STICKS} is;
+	vec3_t		pos, vel, n;		// n: out of what bears it
+	float		vol, shown;			// cubic units; as drawn, which follows
+	float		wet, age;
+	float		slides, holds;		// how fast it slides down; seconds till it lets go, 0 never
+	float		slid;				// how far since it last left some behind
+	int			shape;
+	byte		mat[4];
+	qboolean	burnt, sunk;		// has fallen on a fire; into water
+	edict_t		*on;				// what it sticks to, the world or a door, and where that was
+	float		onat;
+} fpaclod_t;
+static fpaclod_t	fpa_clods[FPA_MAX_CLODS];
+static struct {float x, y, vol, mat[3], age;} fpa_pile;	// come down on the land, and not yet part of it
+#define RND()	(rand () / (float) RAND_MAX)
+
+static fpaclod_t *FPA_NewClod (const fpaclod_t *like)
+{
+	static int	next;
+	int			i;
+	fpaclod_t	*c = NULL;
+
+	for (i = 0; i < FPA_MAX_CLODS && !c; i++)
+		if (!fpa_clods[i].is)
+			c = &fpa_clods[i];
+	if (!c)		// all in use: the one that has been there longest
+		c = &fpa_clods[next++ % FPA_MAX_CLODS];
+	if (like)
+		*c = *like;
+	else
+		memset (c, 0, sizeof (*c));
+	c->shape = rand () & 3;
+	c->age = 0.f;
+	return c;
+}
+
+static void FPA_ClodsClear (void)
+{
+	memset (fpa_clods, 0, sizeof (fpa_clods));
+	memset (&fpa_pile, 0, sizeof (fpa_pile));
+}
+
+static void FPA_PileLay (void)
+{
+	byte	mat[4] = {0, 0, 0, 0};
+	int		i;
+
+	if (fpa_pile.vol > 0.f)
+	{
+		for (i = 0; i < 3; i++)
+			mat[i] = (byte) (fpa_pile.mat[i] / fpa_pile.vol + 0.5f);
+		FPA_LandHeap (fpa_pile.x, fpa_pile.y, q_max (10.f, 15.f * cbrtf (fpa_pile.vol / DIG_LITERS)), fpa_pile.vol, mat);
+	}
+	memset (&fpa_pile, 0, sizeof (fpa_pile));
+}
+
+static void FPA_ClodToLand (fpaclod_t *c)
+{
+	float	all = fpa_pile.vol + c->vol;
+	int		i;
+
+	if (fpa_pile.vol > 0.f && fabsf (c->pos[0] - fpa_pile.x) + fabsf (c->pos[1] - fpa_pile.y) > 36.f)
+	{
+		FPA_PileLay ();
+		all = c->vol;
+	}
+	fpa_pile.x += (c->pos[0] - fpa_pile.x) * c->vol / all;
+	fpa_pile.y += (c->pos[1] - fpa_pile.y) * c->vol / all;
+	for (i = 0; i < 3; i++)
+		fpa_pile.mat[i] += c->mat[i] * c->vol;
+	fpa_pile.vol = all;
+	c->is = CLOD_NONE;
+}
+
+static float FPA_HeapSize (const fpaclod_t *c)		// its half width
+{
+	return cbrtf (c->shown / (c->is == CLOD_STICKS ? 0.75f : c->is == CLOD_LIES && c->shown > CLOD_LUMP ? 0.95f : 2.5f));
+}
+
+static void FPA_ClodLies (fpaclod_t *c, const vec3_t n)
+{
+	int		i, k;
+
+	VectorCopy (n, c->n);
+	VectorCopy (vec3_origin, c->vel);
+	c->is = CLOD_LIES;
+	for (i = 0; i < FPA_MAX_CLODS; i++)
+	{
+		fpaclod_t	*h = &fpa_clods[i];
+		float		dx = c->pos[0] - h->pos[0], dy = c->pos[1] - h->pos[1], reach;
+		if (h == c || h->is != CLOD_LIES || h->vol > 3000.f || fabsf (c->pos[2] - h->pos[2]) > 2.f || DotProduct (n, h->n) < 0.98f)
+			continue;
+		reach = 1.1f * cbrtf ((h->vol + c->vol) / 0.95f);
+		if (dx * dx + dy * dy > reach * reach)
+			continue;
+		h->pos[0] += dx * c->vol / (h->vol + c->vol);
+		h->pos[1] += dy * c->vol / (h->vol + c->vol);
+		h->wet += (c->wet - h->wet) * c->vol / (h->vol + c->vol);
+		for (k = 0; k < 4; k++)
+			h->mat[k] = (byte) (h->mat[k] + (c->mat[k] - h->mat[k]) * c->vol / (h->vol + c->vol) + 0.5f);
+		h->vol += c->vol;
+		c->is = CLOD_NONE;
+		return;
+	}
+}
+
+static qboolean FPA_OnLand (const vec3_t at)
+{
+	float	z = FPA_LandZ (at[0], at[1]);
+	return z != FPA_NO_LAND && fabsf (at[2] - z) < 1.5f;
+}
+
+// changes when it moves or turns
+static float FPA_MoverAt (const edict_t *e)
+{
+	return e->v.origin[0] + 1.3f * e->v.origin[1] + 1.7f * e->v.origin[2] + e->v.angles[0] + 1.3f * e->v.angles[1];
+}
+
+static trace_t FPA_ClodMove (vec3_t from, vec3_t to, edict_t *ent)
+{
+	trace_t	trace = SV_Move (from, vec3_origin, vec3_origin, to, MOVE_NOMONSTERS, ent);
+	FPA_StemClip (from, to, &trace);
+	return trace;
+}
+
+// it struck something: true if it goes on moving
+static qboolean FPA_ClodStrikes (fpaclod_t *c, const trace_t *trace, edict_t *ent)
+{
+	const float	*n = trace->plane.normal;
+	float		into = DotProduct (c->vel, n), sticks, r;
+	fpaclod_t	*s;
+	vec3_t		dust;
+	int			i;
+
+	VectorMA (trace->endpos, 0.3f, n, c->pos);
+	if (FPA_OnLand (trace->endpos))
+	{
+		FPA_ClodToLand (c);
+		return false;
+	}
+	VectorScale (n, 20.f, dust);
+	if (into < -60.f)
+		R_FPAParticles (c->pos, dust, 25.f, 5, pt_clod);
+	if (n[2] >= 0.6f)
+	{
+		if ((into > -40.f && VectorLength (c->vel) < 60.f) || c->wet >= CLOD_WET || c->age > 5.f)
+		{
+			float	reach = 0.6f * FPA_HeapSize (c);
+			for (i = 0; i < 4 && c->age < 5.f; i++)
+			{	// on a narrow ledge it topples off
+				vec3_t	from = {c->pos[0] + (i == 0 ? reach : i == 1 ? -reach : 0.f), c->pos[1] + (i == 2 ? reach : i == 3 ? -reach : 0.f), c->pos[2] + 1.f}, to;
+				VectorCopy (from, to);
+				to[2] -= 2.f + 2.f * reach;
+				if (FPA_ClodMove (from, to, ent).fraction < 1.f)
+					continue;
+				VectorSet (c->vel, (from[0] - c->pos[0]) / reach * 30.f, (from[1] - c->pos[1]) / reach * 30.f, 10.f);
+				return true;
+			}
+			VectorCopy (trace->endpos, c->pos);
+			FPA_ClodLies (c, n);
+			return false;
+		}
+		for (i = 0; i < 3; i++)
+			c->vel[i] = (c->vel[i] - n[i] * into) * 0.45f - n[i] * into * 0.18f;
+		return true;
+	}
+	sticks = c->wet < 0.25f ? 0.f : CLAMP (0.f, 1.1f * c->wet - 0.15f + 0.5f * (RND () - 0.5f), 1.f) * (n[2] < -0.6f ? 0.6f : 1.f);
+	if (sticks * c->vol > 8.f)
+	{
+		if ((1.f - sticks) * c->vol < 8.f)
+			sticks = 1.f;
+		s = sticks < 1.f ? FPA_NewClod (c) : c;
+		s->is = CLOD_STICKS;
+		s->vol = s->shown = c->vol * sticks;
+		VectorCopy (trace->endpos, s->pos);
+		VectorCopy (n, s->n);
+		s->on = trace->ent;
+		s->onat = FPA_MoverAt (s->on);
+		s->slides = s->holds = s->slid = 0.f;
+		r = RND ();
+		if (n[2] < -0.6f || r > 0.75f)
+			s->holds = 0.5f + 6.f * RND () * RND ();
+		else if (r > 0.35f)
+			s->slides = (6.f + 16.f * RND ()) * c->wet;
+		if (s == c)
+			return false;
+		c->vol -= s->vol;
+		c->shown = c->vol;
+	}
+	for (i = 0; i < 3; i++)		// what is left drops off it
+		c->vel[i] = (c->vel[i] - n[i] * into) * 0.4f + n[i] * (8.f + 14.f * RND ());
+	return true;
+}
+
+static void FPA_ClodFlies (fpaclod_t *c, edict_t *ent, float dt)
+{
+	vec3_t	to;
 	trace_t	trace;
-	float	d, yaw = DEG2RAD (ent->v.v_angle[1]), z;
+	float	water;
+
+	c->vel[2] -= CLOD_GRAVITY * dt;
+	VectorMA (c->pos, dt, c->vel, to);
+	trace = FPA_ClodMove (c->pos, to, ent);
+	if (trace.startsolid || c->age > 12.f)
+	{	// wedged in somewhere
+		FPA_ClodToLand (c);
+		return;
+	}
+	if (!c->burnt && FPA_FireEarth (trace.endpos, c->vol / (DIG_LITERS * DIG_STROKE)))
+	{
+		c->burnt = true;		// and it stops there, in the wood
+		c->vel[0] *= 0.45f;
+		c->vel[1] *= 0.45f;
+	}
+	water = FPA_WaterZ (to[0], to[1]);
+	if (!c->sunk && water != FPA_NO_LAND && to[2] < water && c->pos[2] >= water)
+	{
+		vec3_t	up = {0.f, 0.f, 70.f};
+		R_FPAParticles (c->pos, up, 40.f, 10, pt_drop);
+		VectorScale (c->vel, 0.25f, c->vel);
+		c->sunk = true;
+		c->wet = 1.f;
+	}
+	if (trace.fraction < 1.f)
+		FPA_ClodStrikes (c, &trace, ent);
+	else
+		VectorCopy (to, c->pos);
+}
+
+static void FPA_ClodSticks (fpaclod_t *c, edict_t *ent, float dt)
+{
+	vec3_t		down, from, to;
+	trace_t		trace;
+	fpaclod_t	*s;
+	int			i;
+
+	if (c->on->free || fabsf (FPA_MoverAt (c->on) - c->onat) > 0.5f)
+	{	// a door swung: it is shaken off
+		c->is = CLOD_FLIES;
+		VectorMA (c->pos, 3.f, c->n, c->pos);
+		VectorScale (c->n, 20.f, c->vel);
+		return;
+	}
+	if (c->holds > 0.f && (c->holds -= dt) <= 0.f)
+	{	// most of it lets go
+		s = FPA_NewClod (c);
+		s->is = CLOD_FLIES;
+		s->vol = s->shown = c->vol * 0.7f;
+		VectorMA (c->pos, 2.f, c->n, s->pos);
+		VectorScale (c->n, 5.f, s->vel);
+		c->vol -= s->vol;
+		c->holds = 0.f;
+		return;
+	}
+	if (c->slides < 0.6f)
+		return;
+	for (i = 0; i < 3; i++)
+		down[i] = (i == 2 ? -1.f : 0.f) + c->n[2] * c->n[i];
+	VectorNormalize (down);
+	VectorMA (c->pos, 1.f, c->n, from);
+	VectorMA (from, c->slides * dt, down, to);
+	trace = FPA_ClodMove (from, to, ent);
+	if (trace.fraction < 1.f)
+	{	// down at the wall's foot
+		VectorCopy (trace.endpos, c->pos);
+		if (FPA_OnLand (trace.endpos))
+			FPA_ClodToLand (c);
+		else if (trace.plane.normal[2] >= 0.6f)
+			FPA_ClodLies (c, trace.plane.normal);
+		else
+			c->slides = 0.f;
+		return;
+	}
+	VectorMA (to, -4.f, c->n, from);
+	trace = FPA_ClodMove (to, from, ent);
+	if (trace.fraction == 1.f || trace.startsolid)
+	{	// nothing behind it any more
+		c->is = CLOD_FLIES;
+		VectorCopy (to, c->pos);
+		VectorScale (down, c->slides, c->vel);
+		return;
+	}
+	VectorCopy (trace.endpos, c->pos);
+	c->slid += c->slides * dt;
+	c->slides *= 1.f - 0.45f * dt;
+	if (c->slid > 0.9f * FPA_HeapSize (c) && c->vol > 25.f)
+	{	// some stays behind on its way
+		s = FPA_NewClod (c);
+		s->slides = s->slid = 0.f;
+		s->vol = s->shown = c->vol * 0.12f;
+		c->vol -= s->vol;
+		c->slid = 0.f;
+	}
+}
+
+static void FPA_ClodsFrame (edict_t *ent)
+{
+	float	dt = q_min ((float) host_frametime, 0.1f), t, step;
+	int		i;
+
+	for (i = 0; i < FPA_MAX_CLODS; i++)
+	{
+		fpaclod_t	*c = &fpa_clods[i];
+		if (!c->is)
+			continue;
+		c->age += dt;
+		c->shown += (c->vol - c->shown) * q_min (1.f, 10.f * dt);
+		for (t = dt; t > 0.f && c->is == CLOD_FLIES; t -= step)
+			FPA_ClodFlies (c, ent, step = q_min (t, 0.02f));
+		if (c->is == CLOD_STICKS)
+			FPA_ClodSticks (c, ent, dt);
+	}
+	if (fpa_pile.vol > 0.f && (fpa_pile.age += dt) > 0.2f)
+		FPA_PileLay ();
+}
+
+void FPA_DrawClods (void)
+{
+	qmodel_t	*mod;
+	int			i;
+
+	if (!fpa_land.on || !(mod = Mod_ForName ("progs/clod.mdl", false)))
+		return;
+	for (i = 0; i < FPA_MAX_CLODS && cl_numvisedicts < MAX_VISEDICTS; i++)
+	{
+		fpaclod_t	*c = &fpa_clods[i];
+		entity_t	*e = &c->ent;
+		float		r;
+		qboolean	lump;
+		if (!c->is)
+			continue;
+		r = FPA_HeapSize (c);
+		lump = c->is == CLOD_FLIES || (c->is == CLOD_LIES && c->shown <= CLOD_LUMP);
+		e->model = mod;
+		e->frame = c->shape + (lump ? 0 : c->is == CLOD_LIES ? 4 : 8);
+		e->skinnum = (c->mat[FPA_SAND] > q_max (c->mat[FPA_EARTH], c->mat[FPA_STONY]) ? 2 : c->mat[FPA_STONY] > c->mat[FPA_EARTH] ? 4 : 0) + (c->wet >= CLOD_WET);
+		e->scale = CLAMP (1, (int) (ENTSCALE_DEFAULT * r + 0.5f), 255);
+		VectorCopy (c->pos, e->origin);
+		if (lump)
+		{
+			if (c->is == CLOD_LIES)
+				VectorMA (c->pos, 0.45f * r, c->n, e->origin);
+			else
+			{
+				e->angles[0] = c->age * 300.f * (c->shape - 1.5f);
+				e->angles[1] = i * 77.f;
+			}
+		}
+		else
+		{	// its foot on what bears it
+			e->angles[0] = -RAD2DEG (acos (CLAMP (-1.f, c->n[2], 1.f)));
+			e->angles[1] = fabsf (c->n[2]) > 0.999f ? i * 77.f : RAD2DEG (atan2 (c->n[1], c->n[0]));
+		}
+		cl_visedicts[cl_numvisedicts++] = e;
+	}
+}
+
+// how wet the ground is where it is dug, 0-1: by the rain, water near by, and how deep one digs
+static float FPA_DugWet (void)
+{
+	int		i, k = (int) ((fpa_dig.at[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
+	float	*v = fpa_land.v[k * (fpa_land.w + 1) + (int) ((fpa_dig.at[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f)];
+	float	wet = q_max (0.1f, 0.9f * fpa_soaked) + 0.35f * CLAMP (0.f, (v[3] - v[0] - 6.f) / 20.f, 1.f);
+
+	for (i = 0; i < 9; i++)
+	{
+		float	water = FPA_WaterZ (fpa_dig.at[0] + (i % 3 - 1) * 40.f, fpa_dig.at[1] + (i / 3 - 1) * 40.f);
+		if (water != FPA_NO_LAND && water > v[0] - 14.f)
+			wet = 0.95f;
+	}
+	return q_min (wet, 1.f);
+}
+
+// the load leaves the blade for what the player looks at, or as far that way as it will go
+static void FPA_DigToss (edict_t *ent)
+{
+	vec3_t	eye, from, to, vel, fwd, right, up;
+	trace_t	trace;
+	float	d, t, all = 0.f, part[40], yaw = DEG2RAD (ent->v.v_angle[1]);
+	int		i, k, n = CLAMP (6, (int) (3.2f * fpa_dig.much), 40);
 
 	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
 	AngleVectors (ent->v.v_angle, fwd, right, up);
-	VectorMA (eye, DIG_FAR, fwd, end);
-	trace = SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent);
-	d = sqrt ((trace.endpos[0] - eye[0]) * (trace.endpos[0] - eye[0]) + (trace.endpos[1] - eye[1]) * (trace.endpos[1] - eye[1]));
-	// not on one's own feet; from the eye there, then down: nothing in between
-	for (d = q_max (d, 36.f); d >= 36.f; d -= 8.f)
-	{
-		p[0] = eye[0] + cos (yaw) * d;
-		p[1] = eye[1] + sin (yaw) * d;
-		p[2] = q_max (eye[2] + (trace.endpos[2] - eye[2]) * 0.5f, FPA_LandZ (p[0], p[1]) + 6.f);
-		if (SV_Move (eye, vec3_origin, vec3_origin, p, MOVE_NOMONSTERS, ent).fraction < 1.f)
-			continue;
-		VectorCopy (p, q);
-		q[2] -= 400.f;
-		z = FPA_LandZ (p[0], p[1]);
-		if (z == FPA_NO_LAND || fabs (SV_Move (p, vec3_origin, vec3_origin, q, MOVE_NOMONSTERS, ent).endpos[2] - z) > 1.5f)
-			continue;
-		fpa_dig.at[0] = p[0];
-		fpa_dig.at[1] = p[1];
-		return true;
+	VectorMA (eye, DIG_FAR, fwd, to);
+	trace = SV_Move (eye, vec3_origin, vec3_origin, to, MOVE_NOMONSTERS, ent);
+	VectorCopy (trace.endpos, to);
+	if (FPA_OnLand (to) && (to[0] - eye[0]) * (to[0] - eye[0]) + (to[1] - eye[1]) * (to[1] - eye[1]) < 36.f * 36.f)
+	{	// not on one's own feet
+		to[0] = eye[0] + cos (yaw) * 36.f;
+		to[1] = eye[1] + sin (yaw) * 36.f;
 	}
-	return false;
-}
-
-static void FPA_DigToss (edict_t *ent)
-{
-	vec3_t	from, vel, fwd, right, up;
-	int		i;
-
-	AngleVectors (ent->v.v_angle, fwd, right, up);
 	for (i = 0; i < 3; i++)
-		from[i] = ent->v.origin[i] + ent->v.view_ofs[i] + fwd[i] * 34.f + right[i] * 2.f - up[i] * 4.f;
-	vel[0] = fpa_dig.at[0] - from[0];
-	vel[1] = fpa_dig.at[1] - from[1];
-	fpa_dig.flies = CLAMP (0.2f, sqrt (vel[0] * vel[0] + vel[1] * vel[1]) / 170.f, 0.6f);
-	vel[0] /= fpa_dig.flies;
-	vel[1] /= fpa_dig.flies;
-	vel[2] = (FPA_LandZ (fpa_dig.at[0], fpa_dig.at[1]) - from[2]) / fpa_dig.flies + 137.5f * fpa_dig.flies;
-	R_FPAParticles (from, vel, 16.f, 160, pt_clod);
-}
-
-static void FPA_DigLay (void)
-{
-	FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 15.f * cbrtf (fpa_dig.much), fpa_dig.got, fpa_dig.mat);
+		from[i] = eye[i] + fwd[i] * 34.f + right[i] * 2.f - up[i] * 4.f;
+	trace = SV_Move (eye, vec3_origin, vec3_origin, from, MOVE_NOMONSTERS, ent);
+	if (trace.fraction < 1.f)
+		VectorMA (trace.endpos, -6.f, fwd, from);
+	VectorSubtract (to, from, vel);
+	d = VectorLength (vel);
+	t = CLAMP (0.12f, d / 230.f, 0.7f);
+	VectorScale (vel, 1.f / t, vel);
+	vel[2] += 0.5f * CLOD_GRAVITY * t;
+	for (i = 0; i < n; i++)
+		all += part[i] = 0.4f + 1.2f * RND ();
+	for (i = 0; i < n; i++)
+	{
+		fpaclod_t	*c = FPA_NewClod (NULL);
+		vec3_t		at;
+		c->is = CLOD_FLIES;
+		c->vol = c->shown = fpa_dig.got * part[i] / all;
+		c->wet = fpa_dig.wet;
+		memcpy (c->mat, fpa_dig.mat, 4);
+		for (k = 0; k < 3; k++)
+		{
+			at[k] = from[k] + 8.f * (RND () - 0.5f);
+			c->vel[k] = vel[k] + (0.16f * d / t + 10.f) * (RND () - 0.5f);
+		}
+		VectorCopy (from, c->pos);
+		if (SV_Move (from, vec3_origin, vec3_origin, at, MOVE_NOMONSTERS, ent).fraction == 1.f)
+			VectorCopy (at, c->pos);
+	}
+	R_FPAParticles (from, vel, 18.f, (int) (55.f * fpa_dig.much), pt_clod);		// and its crumbs
 	fpa_dig.got = 0.f;
 }
 
@@ -573,11 +967,14 @@ void FPA_DigFrame (edict_t *ent)
 		fpa_shovelswing = -1.f;
 		return;
 	}
+	// it soaks in seconds and dries slowly, as the straw does (gl_rlight.c)
+	fpa_soaked += CLAMP (-1.f, r_framedata.fpaskyhorizon[3] - fpa_soaked, 1.f) * q_min ((float) host_frametime * (r_framedata.fpaskyhorizon[3] > 0.f ? 0.2f : 0.005f), 1.f);
+	FPA_ClodsFrame (ent);
 	if (fpa_digkey)
 		fpa_digheld += host_frametime;
 	if (ent->v.health <= 0.f && fpa_dig.got > 0.f)
 	{	// a dead hand lets it fall
-		FPA_DigLay ();
+		FPA_DigToss (ent);
 		fpa_dig.on = fpa_dig.loaded = false;
 	}
 	// one press, one deed: dig, or let the earth go
@@ -624,8 +1021,6 @@ void FPA_DigFrame (edict_t *ent)
 		if (!press || fpa_dig.spent)
 			return;
 		fpa_dig.spent = true;
-		if (!FPA_DropAim (ent))
-			return;
 		fpa_dig.loaded = false;
 	}
 	if (fpa_dig.t < DIG_CARRY)
@@ -634,6 +1029,7 @@ void FPA_DigFrame (edict_t *ent)
 		if (!fpa_dig.cut && fpa_dig.t >= DIG_CUT)
 		{
 			fpa_dig.cut = true;
+			fpa_dig.wet = FPA_DugWet ();
 			fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
 		}
 		if (fpa_dig.t >= DIG_CARRY)
@@ -650,9 +1046,7 @@ void FPA_DigFrame (edict_t *ent)
 		if (fpa_dig.got > 0.f)
 			FPA_DigToss (ent);
 	}
-	else if (fpa_dig.thrown && fpa_dig.got > 0.f && (fpa_dig.flies -= host_frametime) <= 0.f)
-		FPA_DigLay ();
-	if (fpa_dig.t >= 1.f && fpa_dig.got <= 0.f)
+	if (fpa_dig.t >= 1.f)
 		fpa_dig.on = false;
 }
 

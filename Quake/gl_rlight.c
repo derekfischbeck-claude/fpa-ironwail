@@ -257,6 +257,7 @@ typedef struct {
 	int			night;		// lit at dusk and put out in the morning: 1, and 2 or 3 as it last was (2 day)
 	float	burn;			// how high it burns, 1 full; out, its embers fade below FPA_EMBERS
 	float	smoke;
+	float	choke;			// how much of it lies under thrown earth, 0-1: it burns that much lower, and eats its way out
 } fpafixedlight_t;
 static fpafixedlight_t	fpa_fixed[FPA_MAX_FIXED];
 static int				fpa_numfixed;
@@ -273,6 +274,40 @@ float FPA_FireAt (const vec3_t at)
 			return fpa_fixed[i].burn;
 	}
 	return 1.f;
+}
+
+/*
+Earth thrown on a fire (user, 2026-12-26: "one scoop partially puts out a normal sized fire, but
+it grows back in a few mins, but 2-3 scoops of dirt extinguish the fire"): a scoop that falls on
+it whole takes FPA_CHOKE of it, which it wins back in FPA_CHOKE_BACK seconds; past FPA_CHOKE_OUT
+it is out, till it is lit again.
+*/
+#define FPA_CHOKE		0.45f
+#define FPA_CHOKE_BACK	180.f
+#define FPA_CHOKE_OUT	0.8f
+
+qboolean FPA_FireEarth (const vec3_t at, float scoops)
+{
+	int		i;
+	vec3_t	up = {0.f, 0.f, 30.f};
+	for (i = 0; i < fpa_numfixed; i++)
+	{
+		fpafixedlight_t	*l = &fpa_fixed[i];
+		vec3_t	d;
+		VectorSubtract (at, l->origin, d);
+		if (l->burn <= 0.f || d[0] * d[0] + d[1] * d[1] > 24.f * 24.f || d[2] < -26.f || d[2] > 14.f)
+			continue;
+		l->choke += FPA_CHOKE * scoops;
+		if (l->choke >= FPA_CHOKE_OUT)
+		{
+			l->out = true;
+			l->choke = FPA_CHOKE;		// lit again, it starts low
+		}
+		R_FPAParticles (at, up, 12.f, 2, pt_smoke);
+		R_FPAParticles (at, up, 40.f, 2, pt_spark);
+		return true;
+	}
+	return false;
 }
 
 void FPA_UseFire (void)
@@ -317,9 +352,13 @@ static void FPA_BurnFixed (void)
 				l->out = now == 2;
 			l->night = now;
 		}
+		l->choke = q_max (0.f, l->choke - dt * FPA_CHOKE / FPA_CHOKE_BACK);
 		if (!l->out)
 		{
-			l->burn = q_min (1.f, l->burn + dt * (l->burn < 0.3f ? 0.25f : 0.5f));
+			if (l->burn > 1.f - l->choke)
+				l->burn = q_max (1.f - l->choke, l->burn - dt * 0.9f);
+			else
+				l->burn = q_min (1.f - l->choke, l->burn + dt * (l->burn < 0.3f ? 0.25f : 0.5f));
 			continue;
 		}
 		if (l->burn <= 0.f)
@@ -3156,6 +3195,7 @@ static void FPA_SendWords (int at, int n)
 }
 
 static void FPA_ApartDug (int x0, int y0, int x1, int y1);
+static void FPA_GridUniforms (void);
 
 // corners x0..x1, y0..y1 of the land have moved
 void FPA_LandRelight (int x0, int y0, int x1, int y1)
@@ -3296,6 +3336,13 @@ void FPA_LandRelight (int x0, int y0, int x1, int y1)
 	// which probes are seen from there (FPA_FindSeen)
 	if (fpa_seentexture && !fpa_seenold)
 	{
+		GLuint	buf;
+		GLbyte	*ofs;
+		// by where the grid is now: this frame's own numbers aren't sent yet, and the last one's grid may have lain
+		// elsewhere (open air was then taken for a room's, and hung full of haze)
+		FPA_GridUniforms ();
+		GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
+		GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr) ofs, sizeof (r_framedata));
 		GL_UseProgram (glprogs.fpa_seen);
 		GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
 		for (z = q_max (box[2] - 2, 0); z <= q_min (box[5] + 2, nz - 1); z++)

@@ -717,6 +717,7 @@ void FPA_AddThings (void)
 		FPA_PlantsDress ();
 		FPA_DrawProps ();
 	}
+	FPA_DrawClods ();
 	if (fpa_sock == INVALID_SOCKET || cls.signon != SIGNONS || !cl.worldmodel || !FPA_IsLevel (cl.worldmodel->name)
 		|| fpa_builtserial != fpa_level.serial)
 		return;
@@ -1437,6 +1438,137 @@ float FPA_StoneZ (float x, float y)
 			best = q_max (best, l->at[2] + z / sqrtf (l->c * l->c + l->s * l->s));
 	}
 	return best;
+}
+
+/*
+=============
+FPA_StemClip
+
+Trunks and fences in their true shape, for something small that flies (fpa_land.c "Thrown earth"):
+the triangles of the model itself, a tree's only those round its stem (its .posts file), so
+that what is thrown goes through the leaves.
+=============
+*/
+typedef struct { char name[32]; int num; float (*tri)[3][3]; float reach, high; } fpastem_t;
+
+static const fpastem_t *FPA_StemShape (const char *name)
+{
+	static fpastem_t	stems[256];
+	static int			num;
+	fpastem_t			*f;
+	int					i, j, k;
+	char				path[64], *posts;
+	byte				*buf;
+	mdl_t				*m;
+	dtriangle_t			*tri;
+	trivertx_t			*v;
+	float				x = 0.f, y = 0.f, r = 1e6f, h = 1e6f;
+
+	for (i = 0; i < num; i++)
+		if (!strcmp (stems[i].name, name))
+			return &stems[i];
+	if (num == (int) countof (stems))
+		return NULL;
+	f = &stems[num++];
+	q_strlcpy (f->name, name, sizeof (f->name));
+	buf = FPA_ModelFile (name);
+	if (!buf)
+		return f;
+	if (strncmp (name, "fence", 5))
+	{
+		q_snprintf (path, sizeof (path), "progs/%s.posts", name);
+		posts = (char *) COM_LoadMallocFile (path, NULL);
+		if (!posts || sscanf (posts, "%f %f %f %f", &x, &y, &r, &h) != 4 || r < 1.5f)
+			r = 0.f;
+		free (posts);
+		if (!r)
+			return f;
+	}
+	m = (mdl_t *) buf;
+	tri = (dtriangle_t *) ((stvert_t *) (buf + sizeof (*m) + m->numskins * (m->skinwidth * m->skinheight + 4)) + m->numverts);
+	v = (trivertx_t *) ((byte *) (tri + m->numtris) + 4 + sizeof (daliasframe_t));
+	f->tri = (float (*)[3][3]) malloc (m->numtris * sizeof (*f->tri));
+	for (i = 0; i < m->numtris; i++)
+	{
+		float	(*q)[3] = f->tri[f->num];
+		for (j = 0; j < 3; j++)
+		{
+			float	wide;
+			for (k = 0; k < 3; k++)
+				q[j][k] = v[tri[i].vertindex[j]].v[k] * m->scale[k] + m->scale_origin[k];
+			wide = r * 1.3f + 1.f + 0.1f * q_max (q[j][2], 0.f);		// (it may lean)
+			if (q[j][2] > h || (q[j][0] - x) * (q[j][0] - x) + (q[j][1] - y) * (q[j][1] - y) > wide * wide)
+				break;
+		}
+		if (j < 3)
+			continue;
+		for (j = 0; j < 3; j++)
+		{
+			f->reach = q_max (f->reach, sqrtf (q[j][0] * q[j][0] + q[j][1] * q[j][1]));
+			f->high = q_max (f->high, q[j][2]);
+		}
+		f->num++;
+	}
+	return f;
+}
+
+void FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace)
+{
+	int			i, j, k;
+
+	for (i = 0; i < fpa_numprops && fpa_planted; i++)
+	{
+		const fpaprop_t	*p = &fpa_props[i];
+		const fpastem_t	*f;
+		float	big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw));
+		float	dx = start[0] - p->origin[0], dy = start[1] - p->origin[1], best = 1.f;
+		vec3_t	a, b, d, n = {0.f, 0.f, 0.f};
+		if (dx * dx + dy * dy > 250.f * 250.f || !strncmp (p->name, "stone_", 6) || !(f = FPA_StemShape (p->name)) || !f->num)
+			continue;
+		if (dx * dx + dy * dy > (f->reach * big + 20.f) * (f->reach * big + 20.f) || start[2] > p->z + f->high * big + 20.f)
+			continue;		// (a step is never longer than that)
+		a[0] = (dx * c + dy * s) / big;
+		a[1] = (dy * c - dx * s) / big;
+		a[2] = (start[2] - p->z) / big;
+		dx = end[0] - p->origin[0];
+		dy = end[1] - p->origin[1];
+		b[0] = (dx * c + dy * s) / big;
+		b[1] = (dy * c - dx * s) / big;
+		b[2] = (end[2] - p->z) / big;
+		VectorSubtract (b, a, d);
+		for (j = 0; j < f->num; j++)
+		{	// Moller and Trumbore's
+			vec3_t	e1, e2, h, q, t;
+			float	det, u, w, at;
+			VectorSubtract (f->tri[j][1], f->tri[j][0], e1);
+			VectorSubtract (f->tri[j][2], f->tri[j][0], e2);
+			CrossProduct (d, e2, h);
+			det = DotProduct (e1, h);
+			if (fabsf (det) < 1e-9f)
+				continue;
+			VectorSubtract (a, f->tri[j][0], t);
+			u = DotProduct (t, h) / det;
+			CrossProduct (t, e1, q);
+			w = DotProduct (d, q) / det;
+			at = DotProduct (e2, q) / det;
+			if (u < 0.f || w < 0.f || u + w > 1.f || at < 0.f || at >= best)
+				continue;
+			best = at;
+			CrossProduct (e1, e2, n);
+			if (DotProduct (n, d) > 0.f)
+				VectorInverse (n);
+		}
+		if (best >= 1.f || best >= trace->fraction)
+			continue;
+		VectorNormalize (n);
+		trace->fraction = best;
+		trace->ent = qcvm->edicts;
+		for (k = 0; k < 3; k++)
+			trace->endpos[k] = start[k] + (end[k] - start[k]) * best;
+		trace->plane.normal[0] = n[0] * c - n[1] * s;
+		trace->plane.normal[1] = n[1] * c + n[0] * s;
+		trace->plane.normal[2] = n[2];
+	}
 }
 
 /*
@@ -3210,7 +3342,13 @@ static void FPA_SyncFlames (void)
 	{
 		ent = EDICT_NUM (i);
 		if (!ent->free && !strcmp (PR_GetString (ent->v.classname), "fpa_flame"))
-			ent->v.modelindex = FPA_FireAt (ent->v.origin) > 0.3f ? SV_ModelIndex ("progs/flame.mdl") : 0;
+		{
+			float	burn = FPA_FireAt (ent->v.origin);
+			eval_t	*size = GetEdictFieldValueByName (ent, "scale");
+			ent->v.modelindex = burn > 0.3f ? SV_ModelIndex ("progs/flame.mdl") : 0;
+			if (size)
+				size->_float = 0.2f + 0.8f * burn;		// (a fire earth was thrown on burns low)
+		}
 	}
 }
 
