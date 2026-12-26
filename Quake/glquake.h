@@ -47,7 +47,8 @@ texture_t *R_TextureAnimation (texture_t *base, int frame);
 
 typedef enum {
 	pt_static, pt_grav, pt_slowgrav, pt_fire, pt_explode, pt_explode2, pt_blob, pt_blob2,
-	pt_spark, pt_chip, pt_clod, pt_drop, pt_smoke		// fpa: a smashed torch, thrown earth, splashed water, a fire put out (R_FPAParticles)
+	pt_spark, pt_chip, pt_drop, pt_smoke,	// fpa: a smashed torch, splashed water, a fire put out (R_FPAParticles)
+	pt_grain, pt_mud, pt_dust, pt_lain		// fpa: thrown earth, dry and wet, its dust, and what of it has come to rest (R_FPAEarth)
 } ptype_t;
 
 // !!! if this is changed, it must be changed in d_ifacea.h too !!!
@@ -62,9 +63,13 @@ typedef struct particle_s
 	float		die;
 	vec3_t		vel;
 	float		ramp;
+	float		size, open;		// fpa: of earth; whether the sky is over it
+	vec3_t		was;			// fpa: where it was last seen not to have struck anything
 } particle_t;
 
 void R_FPAParticles (const vec3_t org, const vec3_t vel, float spread, int count, int kind);
+particle_t *R_FPAEarth (const vec3_t org, const vec3_t vel, float spread, int kind, const byte *mat, float open);
+void R_FPAEarthFrame (float (*move) (vec3_t from, vec3_t to, vec3_t at, vec3_t n), float (*open) (const vec3_t at));
 
 
 //====================================================

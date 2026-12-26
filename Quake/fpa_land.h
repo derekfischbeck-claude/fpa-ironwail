@@ -41,7 +41,8 @@ int			FPA_LandMat (float x, float y);	// what shows there most: -1 turf, else FP
 void		FPA_LandChanged (int x0, int y0, int x1, int y1);	// corners whose height or ground was changed
 void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace);	// world.c: the land in the way of a move
 void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a walking body has moved
-void		FPA_DrawClods (void);			// fpa_link.c FPA_AddThings: the earth thrown, and what lies and sticks
+void		FPA_DrawClods (void);
+int			FPA_IsClod (const struct entity_s *e);	// 2 one that has come to rest			// fpa_link.c FPA_AddThings: the earth thrown, and what lies and sticks
 void		FPA_LandFrame (void);			// gl_rlight.c: what changed goes to the card and into the light
 void		FPA_LandBind (void);
 void		FPA_DrawPatches (const float (*patches)[4], int n, int each);	// patches of squares, by their first corners, each of them so many vec4s; the program places them

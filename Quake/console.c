@@ -1044,6 +1044,8 @@ void Con_Scroll (int lines)
 }
 
 
+static SDL_mutex	*con_safe;		// fpa: for Con_SafePrintf
+
 /*
 ================
 Con_Init
@@ -1051,6 +1053,7 @@ Con_Init
 */
 void Con_Init (void)
 {
+	con_safe = SDL_CreateMutex ();
 	int i;
 
 	//johnfitz -- user settable console buffer size
@@ -1459,10 +1462,12 @@ void Con_SafePrintf (const char *fmt, ...)
 	q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
+	SDL_LockMutex (con_safe);	// fpa: another thread at it too would leave the screen shut
 	temp = scr_disabled_for_loading;
 	scr_disabled_for_loading = true;
 	Con_Printf ("%s", msg);
 	scr_disabled_for_loading = temp;
+	SDL_UnlockMutex (con_safe);
 }
 
 /*

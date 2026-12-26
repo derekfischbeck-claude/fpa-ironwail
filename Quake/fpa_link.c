@@ -135,7 +135,7 @@ static fpaprop_t	fpa_propsets[2][FPA_MAX_PROPS], *fpa_props = fpa_propsets[0];	/
 
 qboolean FPA_IsProp (const entity_t *e)
 {
-	return (const byte *) e >= (const byte *) fpa_propsets && (const byte *) e < (const byte *) (fpa_propsets + 2);
+	return ((const byte *) e >= (const byte *) fpa_propsets && (const byte *) e < (const byte *) (fpa_propsets + 2)) || FPA_IsClod (e) == 2;
 }
 int FPA_PropNumber (const entity_t *e)
 {
@@ -1217,7 +1217,7 @@ void FPA_PropsTake (int season)
 	int		i, n;
 
 	for (i = n = 0; i < cl_numvisedicts; i++)	// this frame's list has the old ones, which may be written over from now on
-		if (!FPA_IsProp (cl_visedicts[i]))
+		if (!FPA_IsProp (cl_visedicts[i]) || FPA_IsClod (cl_visedicts[i]))
 			cl_visedicts[n++] = cl_visedicts[i];
 	cl_numvisedicts = n;
 	fpa_props = fpa_propsets[fpa_props == fpa_propsets[0]];

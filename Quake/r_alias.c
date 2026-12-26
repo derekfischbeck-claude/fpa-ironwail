@@ -795,7 +795,7 @@ void FPA_DrawStill (int pass)
 			{
 				vec3_t	lo, hi, to;
 				R_GetEntityBounds (ents[i], lo, hi);
-				if (R_CullBox (lo, hi) || !FPA_Seen (FPA_SEEN_PROPS, FPA_PropNumber (ents[i]), lo, hi))
+				if (R_CullBox (lo, hi) || (!FPA_IsClod (ents[i]) && !FPA_Seen (FPA_SEEN_PROPS, FPA_PropNumber (ents[i]), lo, hi)))
 					continue;
 				for (j = 0; j < 3; j++)
 					to[j] = CLAMP (lo[j], r_refdef.vieworg[j], hi[j]) - r_refdef.vieworg[j];

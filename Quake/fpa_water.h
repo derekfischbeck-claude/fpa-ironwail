@@ -21,7 +21,7 @@ float		FPA_WadeScale (edict_t *ent);	// how much of his pace a wader keeps
 void		FPA_WaterRuns (edict_t *ent, float *run);	// sv_user.c: how the water round a body runs, east and north, units a second
 void		FPA_WaterPush (edict_t *ent, float *vel);	// sv_user.c: and how it pushes one who stands in it
 qboolean	FPA_WaterHit (float *p, float hard);	// r_part.c: whether something falling is under water now: a ring goes out from there
-void		FPA_WaterLit (const float *p, float *light);	// r_part.c: how much light falls there, roughly
+void		FPA_WaterLit (const float *p, float sky, float *light);	// r_part.c: how much light falls there, roughly
 extern unsigned	fpa_watertexture;	// its surface, depth and speed at every corner
 
 #endif

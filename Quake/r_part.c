@@ -382,7 +382,7 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 ===============
 R_FPAParticles
 
-fpa: sparks (pt_spark: cooling along the palette's fire), chips of wood (pt_chip), earth (pt_clod), water (pt_drop)
+fpa: sparks (pt_spark: cooling along the palette's fire), chips of wood (pt_chip), water (pt_drop)
 or smoke (pt_smoke), leaving org at vel give or take spread, units a second
 ===============
 */
@@ -395,14 +395,124 @@ void R_FPAParticles (const vec3_t org, const vec3_t vel, float spread, int count
 	while (count-- > 0 && (p = R_AllocParticle ()) != NULL)
 	{
 		p->type = kind;
-		p->die = cl.time + (kind == pt_spark ? 0.3f + 0.8f * RAND1 * RAND1 : kind == pt_chip ? 0.8f + 0.5f * RAND1 : kind == pt_clod ? 0.6f : kind == pt_drop ? 1.6f : 1.2f + 1.4f * RAND1);
+		p->die = cl.time + (kind == pt_spark ? 0.3f + 0.8f * RAND1 * RAND1 : kind == pt_chip ? 0.8f + 0.5f * RAND1 : kind == pt_drop ? 1.6f : 1.2f + 1.4f * RAND1);
 		p->ramp = p->die - cl.time;		// its whole life
-		p->color = kind == pt_spark ? 234 : kind == pt_chip ? 51 + (rand () & 5) : kind == pt_clod ? 17 + (rand () & 3) : kind == pt_drop ? (rand () & rand ()) & 7 : 20;
+		p->color = kind == pt_spark ? 234 : kind == pt_chip ? 51 + (rand () & 5) : kind == pt_drop ? (rand () & rand ()) & 7 : 20;
 		for (i = 0; i < 3; i++)
 		{
-			p->org[i] = org[i] + (RAND1 - 0.5f) * (kind == pt_smoke ? 5.f : kind == pt_clod ? 7.f : kind == pt_drop ? 1.f : 2.5f);
+			p->org[i] = org[i] + (RAND1 - 0.5f) * (kind == pt_smoke ? 5.f : kind == pt_drop ? 1.f : 2.5f);
 			p->vel[i] = vel[i] + (RAND1 + RAND1 - 1.f) * spread;
 		}
+	}
+}
+
+/*
+===============
+R_FPAEarth
+
+fpa: a grain of dry earth (pt_grain), a drop of mud (pt_mud) or a puff of dust (pt_dust), of the
+ground mat (fpa_land.c). Most are fine, a few are crumbs
+===============
+*/
+particle_t *R_FPAEarth (const vec3_t org, const vec3_t vel, float spread, int kind, const byte *mat, float open)
+{
+	particle_t	*p = R_AllocParticle ();
+	float		r = RAND1, of = RAND1 * 255.f;
+	int			i, shade = rand () % 5;
+
+	if (!p)
+		return NULL;
+	p->type = kind;
+	p->ramp = kind == pt_dust ? 0.7f + 1.5f * r : 5.f;
+	p->die = cl.time + p->ramp;
+	p->open = open;
+	if (kind == pt_dust)
+	{
+		p->size = 0.7f + 0.6f * RAND1;
+		p->color = 13 * 16 + 5 + (rand () & 1);
+	}
+	else
+	{
+		p->size = kind == pt_mud ? 0.25f + 0.6f * r * r : 0.22f + 0.75f * r * r * r * r * r;
+		if (of < mat[1])		// sand, stones, earth
+			p->color = 13 * 16 + 4 + shade;
+		else if (of < mat[1] + 0.3f * mat[2])
+			p->color = 3 + shade;
+		else
+			p->color = (rand () & 1 ? 13 * 16 : 16) + 2 + shade;
+		if (kind == pt_mud)
+			p->color = rand () % 16 ? p->color - 1 - (shade > 2) : 13 * 16 + 7;		// and here and there one shines
+	}
+	for (i = 0; i < 3; i++)
+	{
+		p->org[i] = p->was[i] = org[i];
+		p->vel[i] = vel[i] + (RAND1 + RAND1 - 1.f) * spread;
+	}
+	return p;
+}
+
+/*
+===============
+R_FPAEarthFrame
+
+fpa: what flying earth strikes: dry grains bounce, fall and come to rest; mud stays where it
+strikes, and the big drops of it splash. By the server's own moves, so with its frame (FPA_ClodsFrame)
+===============
+*/
+void R_FPAEarthFrame (float (*move) (vec3_t from, vec3_t to, vec3_t at, vec3_t n), float (*open) (const vec3_t at))
+{
+	static const byte	earth[4];
+	int			i, k, count = r_numactiveparticles;
+	particle_t	*p;
+
+	for (i = 0, p = particles; i < count; i++, p++)
+	{
+		vec3_t	d, at, n;
+		float	f, into;
+
+		if (p->type != pt_grain && p->type != pt_mud)
+			continue;
+		VectorSubtract (p->org, p->was, d);
+		if (DotProduct (d, d) < 36.f && DotProduct (p->vel, p->vel) > 900.f)
+			continue;		// not every frame
+		f = move (p->was, p->org, at, n);
+		if (f < 0.f)
+		{	// shut in
+			p->die = -1.f;
+			continue;
+		}
+		if (f == 1.f)
+		{
+			VectorCopy (p->org, p->was);
+			continue;
+		}
+		VectorMA (at, 0.15f, n, p->org);
+		VectorCopy (p->org, p->was);
+		p->open = open (p->org);
+		into = DotProduct (p->vel, n);
+		if (p->type == pt_mud || (n[2] > 0.6f && into > -45.f))
+		{
+			for (k = 0; k < 3 && p->type == pt_mud && p->size > 0.8f; k++)
+			{
+				vec3_t		out;
+				particle_t	*s;
+				VectorMA (p->vel, -1.25f * into, n, out);
+				VectorScale (out, 0.3f, out);
+				if ((s = R_FPAEarth (p->org, out, 28.f, pt_mud, earth, p->open)) != NULL)
+				{
+					s->size *= 0.5f;
+					s->color = p->color;
+				}
+			}
+			p->die = cl.time + (p->type == pt_mud ? 6.f + 12.f * RAND1 : 1.5f + 6.f * RAND1 * RAND1);
+			VectorCopy (vec3_origin, p->vel);
+			if (p->type == pt_mud && fabsf (n[2]) < 0.3f && p->size > 0.6f && RAND1 < 0.5f)
+				p->vel[2] = -0.5f - 3.f * RAND1;		// it runs down
+			p->type = pt_lain;
+			continue;
+		}
+		for (k = 0; k < 3; k++)
+			p->vel[k] = (p->vel[k] - n[k] * into) * 0.5f - n[k] * into * (0.1f + 0.2f * RAND1) + (RAND1 - 0.5f) * 14.f;
 	}
 }
 
@@ -671,11 +781,27 @@ void CL_RunParticles (void)
 			p->vel[2] -= 275.f * frametime;
 			break;
 
-		case pt_clod:
 		case pt_drop:
 			p->vel[2] -= 275.f * frametime;
-			if (p->vel[2] < 0.f && (FPA_WaterHit (p->org, p->type == pt_drop ? 0.25f : 0.5f) || p->org[2] < FPA_LandZ (p->org[0], p->org[1])))
+			if (p->vel[2] < 0.f && (FPA_WaterHit (p->org, 0.25f) || p->org[2] < FPA_LandZ (p->org[0], p->org[1])))
 				p->die = -1;
+			break;
+
+		case pt_grain:		// the air holds the fine ones back
+			for (i = 0; i < 3; i++)
+				p->vel[i] -= p->vel[i] * q_min (1.f, 0.35f / p->size * frametime);
+		case pt_mud:
+			p->vel[2] -= 275.f * frametime;
+			if (p->vel[2] < 0.f && FPA_WaterHit (p->org, 0.5f * p->size))
+				p->die = -1;
+			break;
+
+		case pt_lain:
+			break;
+
+		case pt_dust:		// hangs, and sinks
+			for (i = 0; i < 3; i++)
+				p->vel[i] -= (p->vel[i] - (i == 2 ? -4.f : 0.f)) * q_min (1.f, 3.5f * frametime);
 			break;
 
 		case pt_smoke:		// slowed by the air
@@ -776,6 +902,8 @@ static void R_DrawParticles_Real (qboolean alpha, qboolean showtris)
 		VectorCopy (p->org, v->pos);
 
 		v->size = p->type == pt_drop ? 0.22f + 0.4f * (p->color & 7) / 7.f : 1.f;	// fpa
+		if (p->type >= pt_grain)
+			v->size = p->size * (p->type == pt_lain ? (float) CLAMP (0.0, p->die - cl.time, 1.0) : p->type == pt_dust ? -1.f : 1.f);
 
 		//johnfitz -- particle transparency and fade out
 		c = showtris ? color : (GLubyte *) &d_8to24table[(int)p->color];
@@ -785,15 +913,15 @@ static void R_DrawParticles_Real (qboolean alpha, qboolean showtris)
 		v->color[2] = c[2];
 		//alpha = CLAMP(0, p->die + 0.5 - cl.time, 1);
 		v->color[3] = c[3]; //(int)(alpha * 255);
-		if (p->type == pt_smoke)	// fpa: the life left in it
+		if (p->type == pt_smoke || p->type == pt_dust)	// fpa: the life left in it
 			v->color[3] = (GLubyte) CLAMP (0.0, 254.0 * (p->die - cl.time) / p->ramp, 254.0);
-		if (p->type == pt_clod || p->type == pt_drop)
+		if (p->type >= pt_grain || p->type == pt_drop)
 		{	// fpa: these give no light of their own
 			float	light[3];
 			int		k;
-			FPA_WaterLit (p->org, light);
+			FPA_WaterLit (p->org, p->type == pt_drop ? 1.f : p->open, light);
 			for (k = 0; k < 3; k++)
-				v->color[k] = (GLubyte) (light[k] * (p->type == pt_drop ? (k == 0 ? 120.f : 130.f) + 3.f * p->color : q_min (255.f, 1.6f * c[k])));
+				v->color[k] = (GLubyte) (light[k] * (p->type == pt_drop ? (k == 0 ? 120.f : 130.f) + 3.f * p->color : 1.1f * c[k]));
 		}
 		//johnfitz
 	}

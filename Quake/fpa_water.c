@@ -529,12 +529,12 @@ qboolean FPA_WaterHit (float *p, float hard)
 	return true;
 }
 
-void FPA_WaterLit (const float *p, float *light)
+void FPA_WaterLit (const float *p, float sky, float *light)
 {
 	int		i, k;
 
 	for (k = 0; k < 3; k++)
-		light[k] = 0.35f * (r_framedata.fpaskyzenith[k] + r_framedata.fpaskyhorizon[k]) + 0.6f * q_max (0.f, r_framedata.fpasun[2]) * r_framedata.fpasuncolor[k] + 0.6f * q_max (0.f, r_framedata.fpamoon[2]) * r_framedata.fpamooncolor[k];
+		light[k] = (0.08f + 0.92f * sky) * (0.35f * (r_framedata.fpaskyzenith[k] + r_framedata.fpaskyhorizon[k]) + 0.6f * q_max (0.f, r_framedata.fpasun[2]) * r_framedata.fpasuncolor[k] + 0.6f * q_max (0.f, r_framedata.fpamoon[2]) * r_framedata.fpamooncolor[k]);
 	for (i = 0; i < r_framedata.numlights; i++)
 	{
 		gpulight_t	*l = &r_lightbuffer.lights[i];
