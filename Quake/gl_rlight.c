@@ -6133,24 +6133,116 @@ FPA_DrawSnow
 The lying snow raised where it is deep enough to show, and banked into drifts
 by the wind it fell in (the shader reads the ground, what stands in the snow
 and the open sky from FPA_BuildSnowField): rings of quads round the eye, fixed to the world,
-each twice as coarse and as wide as the one inside it, a strip for each row; past the
-last, 8192 units off, the snow lies flat. Its light is worked out by the spot, as the world's
-(FPA_FindSpots), so its depth is drawn first (0), and its spots found (1), before it is (2).
+each twice as coarse and as wide as the one inside it; past the last, 8192 units off, the snow
+lies flat. How it stands is worked out once and kept (FPA_ShapeSnow). Its light is worked out by the
+spot, as the world's (FPA_FindSpots), so its depth is drawn first (0), and its spots found (1),
+before it is (2).
 =============
 */
 #define FPA_SNOW_QUADS	128		// a side of each ring
 #define FPA_SNOW_QUAD	8.f		// units a quad of the nearest
 #define FPA_SNOW_RINGS	5
+#define FPA_SNOW_POINTS	((FPA_SNOW_QUADS + 1) * (FPA_SNOW_QUADS + 1))
+
+static float	fpa_snowrings[FPA_SNOW_RINGS][4];	// each one's corner (xy), units a quad
+static GLuint	fpa_snowshape;
+
+// how many rings there is snow in: what lies wholly off the light's grid is the land's own
+static int FPA_SnowRings (void)
+{
+	int		i, k;
+
+	for (i = 1; i < FPA_SNOW_RINGS; i++)
+	{
+		const float	*in = fpa_snowrings[i - 1];
+		for (k = 0; k < 2 && in[k] <= fpa_gridorigin[k] && in[k] + FPA_SNOW_QUADS * in[2] >= fpa_gridorigin[k] + fpa_gridsize[k] * FPA_GRID_CELL; k++)
+			;
+		if (k == 2)
+			break;
+	}
+	return i;
+}
+
+// A ring is worked out anew when the eye has moved it on, and one each frame by turns, for what
+// changes slowly: the snow's depth, the wind, the ground dug, the grid (at once when that moves on)
+static void FPA_ShapeSnow (float depth)
+{
+	static int		drawn = -2;
+	static GLuint	field;
+	float			posts[64 * 4];	// the props' posts, for their drifts
+	float			a = DEG2RAD (fpa_driftfrom.value);
+	int				i, k, n, rings;
+	qboolean		all = drawn < r_framecount - 1 || field != fpa_snowtexture, moved[FPA_SNOW_RINGS];
+
+	drawn = r_framecount;
+	field = fpa_snowtexture;
+	if (!fpa_snowshape)
+		fpa_snowshape = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_DYNAMIC_COPY, "fpa snow shape", FPA_SNOW_RINGS * FPA_SNOW_POINTS * 16, NULL);
+	for (i = 0; i < FPA_SNOW_RINGS; i++)
+	{
+		float	s = FPA_SNOW_QUAD * (1 << i);
+		moved[i] = all || i == r_framecount % FPA_SNOW_RINGS;
+		for (k = 0; k < 2; k++)
+		{
+			float	at = floorf (r_refdef.vieworg[k] / (s * 2.f)) * s * 2.f - FPA_SNOW_QUADS / 2 * s;
+			moved[i] |= at != fpa_snowrings[i][k];
+			fpa_snowrings[i][k] = at;
+		}
+		fpa_snowrings[i][2] = s;
+	}
+	rings = FPA_SnowRings ();
+	GL_BeginGroup ("fpa snow shape");
+	GL_UseProgram (glprogs.fpa_snowshape);
+	GL_BindNative (GL_TEXTURE8, GL_TEXTURE_2D, fpa_snowtexture);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 3, fpa_snowshape, 0, FPA_SNOW_RINGS * FPA_SNOW_POINTS * 16);
+	GL_Uniform4fFunc (0, sin (a), cos (a), CLAMP (0.f, fpa_driftstrength.value, 100.f) / 100.f, depth);
+	n = FPA_SnowPosts (r_refdef.vieworg, 640.f, posts, 64);
+	if (n)
+		GL_Uniform4fvFunc (2, n, posts);
+	for (i = 0; i < rings; i++)
+		if (moved[i])
+		{
+			GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, (float) i, (float) n, (float) FPA_SNOW_RINGS);
+			GL_Uniform4fvFunc (66, 1, fpa_snowrings[i]);
+			GL_DispatchComputeFunc (FPA_SNOW_QUADS / 8 + 1, FPA_SNOW_QUADS / 8 + 1, 1);
+		}
+	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
+	GL_EndGroup ();
+}
 
 void FPA_DrawSnow (int pass)
 {
-	static int	found;	// the frame its spots were
-	float depth = r_framedata.fpaclouds[3], a = DEG2RAD (fpa_driftfrom.value);
-	float posts[64 * 4];	// fpa: the props' posts, for their drifts
-	int n;
+	static int		found, shaped;	// the frames its spots were, and its shape
+	static GLuint	indexes[2];	// a whole ring; one without what the ring inside it covers
+	static int		count[2];
+	float	depth = r_framedata.fpaclouds[3];
+	int		i, k, x, y, b, rings;
 
 	if (!r_framedata.fpasun[3] || depth < 1.f || !glprogs.fpa_snow[0] || !r_framedata.fpagridsize[3] || !fpa_snowtexture)
 		return;
+	if (!indexes[0])
+	{
+		unsigned short	*ix = (unsigned short *) malloc (FPA_SNOW_QUADS * FPA_SNOW_QUADS * 6 * sizeof (*ix));
+		for (k = 0; k < 2; k++)
+		{	// in strips 16 wide, so the card still has the row before at hand
+			for (b = 0, i = 0; b < FPA_SNOW_QUADS; b += 16)
+				for (y = 0; y < FPA_SNOW_QUADS; y++)
+					for (x = b; x < b + 16; x++)
+					{
+						int		v = y * (FPA_SNOW_QUADS + 1) + x, w = v + FPA_SNOW_QUADS + 1;
+						if (k && q_min (x, y) > FPA_SNOW_QUADS / 4 && q_max (x, y) < FPA_SNOW_QUADS * 3 / 4)
+							continue;	// (the ring inside may lie a quad farther on)
+						ix[i++] = v; ix[i++] = w; ix[i++] = v + 1;
+						ix[i++] = w; ix[i++] = w + 1; ix[i++] = v + 1;
+					}
+			count[k] = i;
+			indexes[k] = GL_CreateBuffer (GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW, "fpa snow", i * sizeof (*ix), ix);
+		}
+		free (ix);
+	}
+	if (shaped != r_framecount)
+		FPA_ShapeSnow (depth);
+	shaped = r_framecount;
 	if (pass == 1)
 		found = r_framecount;
 	GL_BeginGroup (pass == 0 ? "fpa snow depth" : pass == 1 ? "fpa snow finds spots" : "fpa snow");
@@ -6163,12 +6255,14 @@ void FPA_DrawSnow (int pass)
 	if (fpa_probetexture)
 		GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0) | (pass ? GLS_NO_ZWRITE : 0));
-	GL_Uniform4fFunc (0, sin (a), cos (a), CLAMP (0.f, fpa_driftstrength.value, 100.f) / 100.f, depth);
-	n = FPA_SnowPosts (r_refdef.vieworg, 640.f, posts, 64);
-	GL_Uniform4fFunc (1, (float) FPA_SNOW_QUADS, FPA_SNOW_QUAD, (float) n, (float) FPA_SNOW_RINGS);
-	if (n)
-		GL_Uniform4fvFunc (2, n, posts);
-	GL_DrawArraysInstancedFunc (GL_TRIANGLE_STRIP, 0, 2 * (FPA_SNOW_QUADS + 1), FPA_SNOW_QUADS * FPA_SNOW_RINGS);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 3, fpa_snowshape, 0, FPA_SNOW_RINGS * FPA_SNOW_POINTS * 16);
+	GL_Uniform4fvFunc (1, FPA_SNOW_RINGS, fpa_snowrings[0]);
+	for (i = 0, rings = FPA_SnowRings (); i < rings; i++)
+	{
+		GL_Uniform4fFunc (0, (float) FPA_SNOW_QUADS, (float) i, 0.f, 0.f);
+		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, indexes[i > 0]);
+		glDrawElements (GL_TRIANGLES, count[i > 0], GL_UNSIGNED_SHORT, NULL);
+	}
 	GL_EndGroup ();
 }
 
