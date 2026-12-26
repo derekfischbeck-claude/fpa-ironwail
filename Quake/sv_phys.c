@@ -939,6 +939,31 @@ void SV_WalkMove (edict_t *ent)
 
 /*
 ================
+SV_StandsStill
+
+fpa: at rest on ground one can walk on, a body stays put. Gravity would push it along the
+slope a little each frame before friction stopped it again (user, 2026-12-25: "the player
+slides slowly down any uneven terrain, even from a dead stop")
+================
+*/
+static qboolean SV_StandsStill (edict_t *ent)
+{
+	vec3_t	under;
+	trace_t	trace;
+
+	if (!((int)ent->v.flags & FL_ONGROUND) || ent->v.velocity[0] || ent->v.velocity[1] || ent->v.velocity[2] > 0.f)
+		return false;
+	VectorCopy (ent->v.origin, under);
+	under[2] -= 1.f;
+	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, under, false, ent);
+	if (trace.allsolid || trace.startsolid || trace.fraction == 1.f || trace.plane.normal[2] <= 0.7f || trace.ent != qcvm->edicts)
+		return false;	// (what it stands on may itself move)
+	ent->v.velocity[2] = 0.f;
+	return true;
+}
+
+/*
+================
 SV_Physics_Client
 
 Player character actions
@@ -977,7 +1002,11 @@ void SV_Physics_Client (edict_t	*ent, int num)
 		if (!SV_RunThink (ent))
 			return;
 		if (!SV_CheckWater (ent) && ! ((int)ent->v.flags & FL_WATERJUMP) )
+		{
+			if (SV_StandsStill (ent)) // fpa
+				break;
 			SV_AddGravity (ent);
+		}
 		SV_CheckStuck (ent);
 		{
 			qboolean onground = (int)ent->v.flags & FL_ONGROUND; // fpa
