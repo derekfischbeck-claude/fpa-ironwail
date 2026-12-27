@@ -905,12 +905,146 @@ static qboolean GL_FindExtension (const char *name)
 
 /*
 =============
+What the frame rate goes to (user, 2026-12-27: "how much of our fps is used by each thing... we
+need a gui in game or something to see this"). For testing, F9 (fpa_times): the card notes the time
+where each group of its work begins and ends, and gives it back some frames later. Off, it costs nothing.
+=============
+*/
+#define FPA_MARKS		2048				// a frame
+#define FPA_MARKFRAMES	(GL_FRAMES_IN_FLIGHT + 2)	// by then the card is done with it, and nothing waits
+#define FPA_TIMEROWS	8
+
+static cvar_t	fpa_times = {"fpa_times", "0", CVAR_NONE};
+static struct { GLuint q[FPA_MARKS]; int row[FPA_MARKS], n; } fpa_marks[FPA_MARKFRAMES];
+static int		fpa_markframe;
+static qboolean	fpa_marking;
+static float	fpa_timerow[FPA_TIMEROWS + 1], fpa_timeframe, fpa_timeworst;	// as shown: ms a frame
+static const char	*const fpa_timenames[FPA_TIMEROWS] = {"Light, shadow", "Next area", "Trees, plants", "Water", "Snow, sky", "Ground, walls", "Models", "Rest"};
+
+static int FPA_TimeRow (const char *name)
+{
+	static const struct { const char *in; int row; } rows[] = {
+		{"next light", 1}, {"water", 3}, {"Water", 3}, {"finds spots", 0}, {"find spots", 0}, {"light", 0}, {"Light", 0}, {"haze", 0}, {"hidden", 0},
+		{"snow", 4}, {"sky", 4}, {"Sky", 4}, {"cloud", 4}, {"storm", 4}, {"hail", 4}, {"weather", 4},
+		{"tree", 2}, {"grass", 2}, {"flower", 2}, {"straw", 5}, {"land", 5}, {"World", 5}, {"entities", 6}, {"View model", 6}};
+	int		i;
+
+	for (i = 0; i < (int) countof (rows); i++)
+		if (strstr (name, rows[i].in))
+			return rows[i].row;
+	if (strncmp (name, "progs/", 6))
+		return 7;
+	name = strchr (name, '_');		// a plant's name ends in its size and a letter: oak_6a
+	return name && name[1] >= '1' && name[1] <= '6' && name[2] >= 'a' && name[2] <= 'f' ? 2 : 6;
+}
+
+static void FPA_Mark (int row)		// -1: what began last ends
+{
+	int		n = fpa_marks[fpa_markframe].n;
+
+	if (!fpa_marking || n >= FPA_MARKS)
+		return;
+	fpa_marks[fpa_markframe].row[n] = row;
+	GL_QueryCounterFunc (fpa_marks[fpa_markframe].q[n], GL_TIMESTAMP);
+	fpa_marks[fpa_markframe].n++;
+}
+
+static void FPA_TimesFrame (void)
+{
+	static double	last, since, sum[FPA_TIMEROWS + 1], worst;
+	static int		frames, read;
+	double			now = Sys_DoubleTime ();
+	int				i, d = 0, stack[16];
+	GLuint64		t = 0, was = 0;
+
+	if (!fpa_times.value)
+	{
+		if (fpa_marking)
+			for (i = 0; i < FPA_MARKFRAMES; i++)
+				fpa_marks[i].n = 0;
+		fpa_marking = false;
+		since = 0.0;
+		return;
+	}
+	if (!fpa_marks[0].q[0])
+		for (i = 0; i < FPA_MARKFRAMES; i++)
+			GL_GenQueriesFunc (FPA_MARKS, fpa_marks[i].q);
+	if (!since)
+	{
+		memset (sum, 0, sizeof (sum));
+		frames = read = 0;
+		worst = 0.0;
+		since = last = now;
+	}
+	worst = q_max (worst, now - last);
+	last = now;
+	if (frames++ && now - since >= 0.5)
+	{
+		fpa_timeframe = (float) ((now - since) * 1000.0 / (frames - 1));
+		fpa_timeworst = (float) (worst * 1000.0);
+		for (i = 0; i <= FPA_TIMEROWS; i++)
+			fpa_timerow[i] = (float) (sum[i] / q_max (read, 1));
+		if (fpa_times.value > 1.f)
+		{
+			Con_DebugLog (va ("TIMES at %.0f %.0f yaw %.0f: %.1f ms, longest %.1f", r_refdef.vieworg[0], r_refdef.vieworg[1], r_refdef.viewangles[YAW], fpa_timeframe, fpa_timeworst));
+			for (i = 0; i < FPA_TIMEROWS; i++)
+				Con_DebugLog (va (" | %s %.1f", fpa_timenames[i], fpa_timerow[i]));
+			Con_DebugLog ("\n");
+		}
+		memset (sum, 0, sizeof (sum));
+		frames = 1;
+		read = 0;
+		worst = 0.0;
+		since = now;
+	}
+	fpa_markframe = (fpa_markframe + 1) % FPA_MARKFRAMES;
+	for (i = 0; i < fpa_marks[fpa_markframe].n; i++, was = t)
+	{	// what is inside another counts for itself only
+		int		row = fpa_marks[fpa_markframe].row[i];
+		GL_GetQueryObjectui64vFunc (fpa_marks[fpa_markframe].q[i], GL_QUERY_RESULT, &t);
+		if (i)
+			sum[d ? stack[q_min (d, 16) - 1] : FPA_TIMEROWS - 1] += (t - was) / 1e6;
+		if (row >= 0 && d++ < 16)
+			stack[d - 1] = row;
+		else if (row < 0 && d)
+			d--;
+	}
+	read += fpa_marks[fpa_markframe].n > 0;
+	fpa_marks[fpa_markframe].n = 0;
+	fpa_marking = true;
+}
+
+void FPA_DrawTimes (void)
+{
+	int			i;
+	float		y = 24.f, most = 0.f;
+	const float	back[3] = {0.f, 0.f, 0.f}, bar[3] = {0.55f, 0.40f, 0.18f};
+
+	if (!fpa_times.value || !fpa_timeframe)
+		return;
+	for (i = 0; i < FPA_TIMEROWS; i++)
+		most = q_max (most, fpa_timerow[i]);
+	GL_SetCanvas (CANVAS_TOPRIGHT);
+	Draw_FillEx (320 - 236, y - 4, 232, FPA_TIMEROWS * 10 + 30, back, 0.6f);
+	Draw_String (320 - 232, y, va ("%4.0f fps  %5.1f ms", 1000.f / fpa_timeframe, fpa_timeframe));
+	Draw_String (320 - 232, y + 10, va ("longest    %5.1f ms", fpa_timeworst));
+	for (i = 0, y += 24; i < FPA_TIMEROWS; i++, y += 10)
+	{
+		Draw_String (320 - 232, y, va ("%-13s %5.1f", fpa_timenames[i], fpa_timerow[i]));
+		Draw_FillEx (320 - 72, y + 1, 64.f * fpa_timerow[i] / q_max (most, 0.1f), 6, bar, 1.f);
+	}
+}
+
+/*
+=============
 GL_BeginGroup
 =============
 */
 static qboolean glmarkers = false;
 void GL_BeginGroup (const char *name)
 {
+	if (fpa_marking)
+		FPA_Mark (FPA_TimeRow (name));
 	if (glmarkers)
 		GL_PushDebugGroupFunc (GL_DEBUG_SOURCE_APPLICATION, 0, -1, name);
 }
@@ -922,6 +1056,7 @@ GL_EndGroup
 */
 void GL_EndGroup (void)
 {
+	FPA_Mark (-1);
 	if (glmarkers)
 		GL_PopDebugGroupFunc ();
 }
@@ -1370,6 +1505,8 @@ void GL_BeginRendering (int *x, int *y, int *width, int *height)
 	GL_ClearCachedProgram ();
 
 	GL_AcquireFrameResources ();
+	FPA_TimesFrame ();
+	FPA_Mark (FPA_TIMEROWS - 1);
 	GLPalette_UpdateLookupTable ();
 	TexMgr_ApplySettings ();
 
@@ -1384,6 +1521,7 @@ GL_EndRendering
 void GL_EndRendering (void)
 {
 	GL_PostProcess ();
+	FPA_Mark (-1);
 	GL_ReleaseFrameResources ();
 
 	if (fpa_background)
@@ -1600,6 +1738,7 @@ void	VID_Init (void)
 	Con_SafePrintf ("\nVideo initialization\n");
 
 	Cvar_RegisterVariable (&vid_fullscreen); //johnfitz
+	Cvar_RegisterVariable (&fpa_times);
 	Cvar_RegisterVariable (&vid_width); //johnfitz
 	Cvar_RegisterVariable (&vid_height); //johnfitz
 	Cvar_RegisterVariable (&vid_refreshrate); //johnfitz

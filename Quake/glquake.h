@@ -269,6 +269,7 @@ QGL_ALL_FUNCTIONS(QGL_DECLARE_FUNC)
 
 void GL_BeginGroup (const char *name);
 void GL_EndGroup (void);
+void FPA_DrawTimes (void);
 
 //==============================================================================
 
