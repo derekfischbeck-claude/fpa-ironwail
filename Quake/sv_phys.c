@@ -863,7 +863,9 @@ void SV_WalkMove (edict_t *ent)
 
 	clip = SV_FlyMove (ent, host_frametime, &steptrace);
 
-	if ( !(clip & 2) )
+	// fpa: on uneven land what one walks up can be in the way too, where it bends: hardly any way made
+	// against it is a step to be taken as well
+	if (!(clip & 2) && !(clip && (ent->v.origin[0] - oldorg[0]) * oldvel[0] + (ent->v.origin[1] - oldorg[1]) * oldvel[1] < 0.25f * host_frametime * (oldvel[0] * oldvel[0] + oldvel[1] * oldvel[1])))
 		return;		// move didn't block on a step
 
 	if (!oldonground && ent->v.waterlevel == 0)
@@ -1008,8 +1010,10 @@ void SV_Physics_Client (edict_t	*ent, int num)
 		SV_CheckStuck (ent);
 		{
 			qboolean onground = (int)ent->v.flags & FL_ONGROUND; // fpa
+			vec3_t from;
+			VectorCopy (ent->v.origin, from);
 			SV_WalkMove (ent);
-			FPA_LandWalk (ent, onground);
+			FPA_LandWalk (ent, onground, from);
 		}
 		break;
 

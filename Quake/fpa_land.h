@@ -40,7 +40,7 @@ void		FPA_LandSlope (float x, float y, float *out);	// its two slopes there
 int			FPA_LandMat (float x, float y);	// what shows there most: -1 turf, else FPA_EARTH...
 void		FPA_LandChanged (int x0, int y0, int x1, int y1);	// corners whose height or ground was changed
 void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace);	// world.c: the land in the way of a move
-void		FPA_LandWalk (edict_t *ent, qboolean wasonground);	// sv_phys.c, after a walking body has moved
+void		FPA_LandWalk (edict_t *ent, qboolean wasonground, const vec3_t from);	// sv_phys.c, after a walking body has moved
 qboolean	FPA_LandStride (edict_t *ent, const vec3_t from, const vec3_t vel);	// sv_phys.c: on a steep place, but a foot can be set down past it
 void		FPA_DrawClods (void);
 int			FPA_IsClod (const struct entity_s *e);	// 2 one that has come to rest			// fpa_link.c FPA_AddThings: the earth thrown, and what lies and sticks

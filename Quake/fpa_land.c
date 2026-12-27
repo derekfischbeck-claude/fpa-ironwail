@@ -317,13 +317,16 @@ qboolean FPA_LandStride (edict_t *ent, const vec3_t from, const vec3_t vel)
 FPA_LandWalk
 
 A body that walked stays on the land as it falls away before it, instead of leaping from each
-rise; and one that earth has been thrown over stands on top of it.
+rise; and one that earth has been thrown over stands on top of it. One that rests on what is steep
+and slides no more (a stone's rim, a cleft) stands there: held for falling, it could neither step nor jump.
 =============
 */
-void FPA_LandWalk (edict_t *ent, qboolean wasonground)
+void FPA_LandWalk (edict_t *ent, qboolean wasonground, const vec3_t from)
 {
 	float	z, foot = ent->v.origin[2] + ent->v.mins[2];
+	vec3_t	moved;
 
+	VectorSubtract (ent->v.origin, from, moved);
 	FPA_StonesNear (ent->v.origin[0] - FPA_FEET, ent->v.origin[1] - FPA_FEET, ent->v.origin[0] + FPA_FEET, ent->v.origin[1] + FPA_FEET);
 	z = FPA_FootUnder (ent->v.origin[0], ent->v.origin[1], q_min (FPA_FEET, -ent->v.mins[0])) + FPA_LAND_EPS;
 	if (z < -1e5f)
@@ -343,6 +346,12 @@ void FPA_LandWalk (edict_t *ent, qboolean wasonground)
 		ent->v.velocity[2] = 0.f;
 		ent->v.flags = (int) ent->v.flags | FL_ONGROUND;
 		ent->v.groundentity = EDICT_TO_PROG (trace.ent);
+	}
+	else if (!((int) ent->v.flags & FL_ONGROUND) && ent->v.velocity[2] <= 0.f && foot - z < 0.1f && VectorLength (moved) < 5.f * host_frametime)
+	{
+		ent->v.velocity[2] = 0.f;
+		ent->v.flags = (int) ent->v.flags | FL_ONGROUND;
+		ent->v.groundentity = EDICT_TO_PROG (qcvm->edicts);
 	}
 }
 
