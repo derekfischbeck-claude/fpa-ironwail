@@ -506,7 +506,7 @@ void R_FPAEarthFrame (float (*move) (vec3_t from, vec3_t to, vec3_t at, vec3_t n
 					s->color = p->color;
 				}
 			}
-			p->die = cl.time + (p->type == pt_mud ? 6.f + 12.f * RAND1 : 1.5f + 6.f * RAND1 * RAND1);
+			p->die = cl.time + (p->type == pt_mud ? 6.f + 12.f * RAND1 : p->color >= 32 && p->color < 64 ? 40.f + 80.f * RAND1 : 1.5f + 6.f * RAND1 * RAND1);		// (chips and sawdust lie on)
 			VectorCopy (vec3_origin, p->vel);
 			if (p->type == pt_mud && fabsf (n[2]) < 0.3f && p->size > 0.6f && RAND1 < 0.5f)
 				p->vel[2] = -0.5f - 3.f * RAND1;		// it runs down

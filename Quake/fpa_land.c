@@ -422,6 +422,19 @@ static void FPA_DigDown_f (void)
 	if (!fpa_digkey)
 		fpa_digheld = 0.f;
 	fpa_digkey = true;
+	FPA_AxeAway ();
+}
+
+// for the axe (fpa_fell.c); not while there is earth on it, or a plant
+qboolean FPA_ShovelAway (void)
+{
+	if (fpa_dig.on || fpa_dig.loaded || fpa_dig.pry > 0.f)
+		return false;
+	if (fpa_dig.inhand)
+		svs.clients[0].edict->v.weaponmodel = fpa_dig.was;
+	fpa_dig.inhand = fpa_shovel = fpa_digkey = false;
+	fpa_shovelswing = -1.f;
+	return true;
 }
 
 static void FPA_DigUp_f (void)
@@ -478,6 +491,8 @@ float FPA_DigFraction (void)
 // frames 0-32 of its model are a stroke, 32-48 a swing, 49-65 the load let fall, 66-90 roots loosened (shovel_blend.py)
 float FPA_ShovelFrame (void)
 {
+	if (FPA_AxeFrame () >= 0.f)
+		return FPA_AxeFrame ();
 	return fpa_dig.pry > 0.f ? 66.f + fpa_dig.pry * 24.f : fpa_dig.drop > 0.f ? 49.f + fpa_dig.drop * 16.f : fpa_dig.on ? fpa_dig.t * 32.f : fpa_shovelswing >= 0.f ? 32.f + fpa_shovelswing * 16.f : -1.f;
 }
 
@@ -485,6 +500,8 @@ float FPA_DigLean (void)
 {
 	float	f = fpa_dig.t, u = CLAMP (0.f, (f - 0.04f) / 0.20f, 1.f) * CLAMP (0.f, (0.62f - f) / 0.18f, 1.f);
 	float	push = CLAMP (0.f, 1.f - fabsf (f - DIG_CUT) / 0.06f, 1.f);		// his weight on it
+	if (FPA_AxeFrame () >= 0.f)
+		return FPA_AxeLean ();
 	if (fpa_dig.drop > 0.f)		// he holds it out over the place
 	{
 		u = CLAMP (0.f, fpa_dig.drop / 0.3f, 1.f) * CLAMP (0.f, (1.f - fpa_dig.drop) / 0.4f, 1.f);
@@ -837,7 +854,7 @@ static float FPA_HeapSize (const fpaclod_t *c)		// its half width, the grains or
 	return cbrtf (c->shown) * (c->is == CLOD_STICKS ? (c->shape == 3 ? 1.5f : 1.9f) : c->wet >= CLOD_WET ? 1.75f : 1.88f);
 }
 
-static float FPA_SkyOver (const vec3_t at)
+float FPA_SkyOver (const vec3_t at)
 {
 	vec3_t	from = {at[0], at[1], at[2] + 1.f}, to = {at[0], at[1], at[2] + 600.f};
 	trace_t	trace = SV_Move (from, vec3_origin, vec3_origin, to, MOVE_NOMONSTERS, svs.clients[0].edict);
@@ -915,6 +932,34 @@ static void FPA_ClodBursts (const fpaclod_t *c, const vec3_t n, float into)
 			VectorScale (vel, 0.7f, vel);
 			R_FPAEarth (c->pos, vel, 6.f, pt_dust, c->mat, open);
 		}
+	}
+}
+
+// what a trunk or a heavy thing knocks up where it lands: dust off dry earth and sand, little of it off
+// turf, none off wet ground, which spatters; snow flies up in a cloud. hard 0-1, wide the thing's half width
+void FPA_GroundDust (const vec3_t at, float hard, float wide)
+{
+	int			on = FPA_LandMat (at[0], at[1]), i, dust, grains;
+	float		wet = fpa_soaked, open = FPA_SkyOver (at), snow = FPA_SnowOver (at[0], at[1]), z = FPA_WaterZ (at[0], at[1]);
+	byte		mat[4] = {on < 0 || on == FPA_EARTH ? 200 : 40, on == FPA_SAND ? 230 : 0, on == FPA_STONY ? 200 : 0, 0};
+
+	if (z != FPA_NO_LAND && z > at[2] - 2.f)
+		return;		// (into water)
+	if (snow > 1.f)
+	{	// (off the top of it, however deep the thing went in)
+		z = FPA_LandZ (at[0], at[1]) + snow;
+		mat[FPA_SNOW] = 255;
+		wet = fpa_temp.value > 0.f ? 0.4f : 0.f;
+	}
+	dust = (int) ((snow > 1.f ? 14.f : on < 0 ? 2.f : 4.f) * hard * (0.5f + 0.15f * wide) * q_max (0.f, 1.f - 2.5f * wet) + RND ());
+	grains = (int) ((on < 0 && snow <= 1.f ? 2.f : 5.f) * hard * (0.5f + 0.15f * wide) + RND ());
+	for (i = 0; i < dust + grains; i++)
+	{
+		float	a = 2.f * (float) M_PI * RND (), s = (30.f + 90.f * RND ()) * (0.3f + 0.7f * hard);
+		vec3_t	from = {at[0] + cosf (a) * wide * 0.7f, at[1] + sinf (a) * wide * 0.7f, q_max (at[2], z != FPA_NO_LAND && snow > 1.f ? z : FPA_LandZ (at[0], at[1])) + 1.f}, vel = {cosf (a) * s, sinf (a) * s, (i < dust ? 0.25f : 0.8f) * s};
+		particle_t	*p = R_FPAEarth (from, vel, 8.f, i < dust ? pt_dust : wet >= CLOD_WET ? pt_mud : pt_grain, mat, open);
+		if (p && i < dust)
+			p->size *= (0.8f + 0.7f * hard) * (snow > 1.f ? 1.6f : 1.2f);
 	}
 }
 

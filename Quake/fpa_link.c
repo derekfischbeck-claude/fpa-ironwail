@@ -172,6 +172,7 @@ static qboolean		FPA_FellDigs (const fpaprop_t *p);
 static void			FPA_FellSet (const fpaprop_t *p);
 static void			FPA_FellBits (const fpaprop_t *p, const byte *skin, const mdl_t *m, void (*put) (const vec3_t at, const byte *color));
 float				FPA_FellZ (float x, float y);
+float				FPA_AxeAim (void);
 
 // lights: the torches on the dungeon's walls (the server's fpa-lights.c)
 #define FPA_MAX_LIGHTS	256		// the server's FPA_LIGHTS_MAX
@@ -3582,6 +3583,19 @@ void FPA_DrawRing (void)
 		return;
 	if (!FPA_Ready ())
 		lit = 1.f;
+	if (FPA_AxeAim () > 0.f)
+	{	// where the axe is to land: a pale cut on the wood, as long as it would be, and nothing else
+		static const float	cut[3] = {205 / 255.f, 180 / 255.f, 130 / 255.f}, under[3] = {20 / 255.f, 14 / 255.f, 10 / 255.f};
+		float	w = FPA_AxeAim () * 0.5f * vid.guiheight / s / tanf (DEG2RAD (r_refdef.fov_y * 0.5f)), px = q_max (1.f, vid.guiheight / 540.f) / s;
+		n = (int) (w / px);
+		for (i = -n / 2; i <= n / 2; i++)
+		{
+			float	t = px * (1.f + 1.6f * (1.f - fabsf (i) * 2.f / q_max (n, 1)));
+			Draw_FillEx (i * px, -t / 2, px, t, cut, 0.85f);
+			Draw_FillEx (i * px, t / 2, px, px, under, 0.6f);
+		}
+		return;
+	}
 	n = (int) ceil (M_PI * r / (th * 0.25f));	// steps up one side
 	for (i = 0; i <= n; i++)
 	{

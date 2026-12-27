@@ -100,10 +100,16 @@ void		FPA_DigFrame (edict_t *ent);	// fpa_link.c, every server frame
 float		FPA_DigFraction (void);			// how far through a stroke the shovel in view is, 0-1; -1 at rest
 float		FPA_ShovelFrame (void);			// its model's frame, digging or swung; -1 at rest
 float		FPA_DigLean (void);				// how far a digger leans and steps in to the place, along the view
+qboolean	FPA_ShovelAway (void);		// false: his hands are full
+void		FPA_AxeAway (void);			// fpa_fell.c
+float		FPA_AxeFrame (void);
+float		FPA_AxeLean (void);
 int			FPA_ShovelSkin (void);			// 1 snow on the blade
 
 // gl_rlight.c
 float		FPA_SnowBase (float x, float y);	// what the snow there lies on: the land, or a bridge over it
+float		FPA_SkyOver (const vec3_t at);	// whether the sky is open over it, 0 or 1
+void		FPA_GroundDust (const vec3_t at, float hard, float wide);	// what heavy things knock up off the ground there
 float		FPA_SnowOver (float x, float y);	// how high the snow stands on the land there, trodden and dug as it is
 float		FPA_SnowTake (float x, float y, float r, float deep);	// digs into it, deepest in the middle; how much that was
 void		FPA_SnowLay (float x, float y, float vol);	// heaps some up
