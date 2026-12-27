@@ -42,7 +42,8 @@ static struct
 
 GLuint			fpa_watertexture;
 static GLuint	fpa_calmtexture;
-static GLuint	fpa_mirrortexture;	// what stands in it, for one pixel of MIRROR_EVERY each way
+static GLuint	fpa_mirrortexture[2];	// what stands in it, for one pixel of MIRROR_EVERY each way: this frame's and the last's, turn about
+static int		fpa_mirrornow;
 #define MIRROR_EVERY	(vid.height >= 1200 ? 3 : 2)
 static int		fpa_wateronw, fpa_wateronh;
 
@@ -941,28 +942,35 @@ float FPA_WadeScale (edict_t *ent)
 	return z == FPA_NO_LAND ? 1.f : 1.f - 0.5f * CLAMP (0.f, (z - ent->v.origin[2] - ent->v.mins[2]) / 28.f, 1.f);
 }
 
-static GLuint FPA_MirrorBuffer (void)
+static GLuint FPA_MirrorBuffer (qboolean *kept)
 {
-	static GLuint	fbo;
+	static GLuint	fbo[2];
 	static int		w, h;
+	int				i;
 
-	if (!fbo)
-		GL_GenFramebuffersFunc (1, &fbo);
+	if (!fbo[0])
+		GL_GenFramebuffersFunc (2, fbo);
 	if (w != (vid.width + MIRROR_EVERY - 1) / MIRROR_EVERY || h != (vid.height + MIRROR_EVERY - 1) / MIRROR_EVERY)
 	{
 		w = (vid.width + MIRROR_EVERY - 1) / MIRROR_EVERY;
 		h = (vid.height + MIRROR_EVERY - 1) / MIRROR_EVERY;
-		GL_BindFramebufferFunc (GL_FRAMEBUFFER, fbo);
-		if (!fpa_mirrortexture)
-			glGenTextures (1, &fpa_mirrortexture);
-		GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture);
-		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		GL_FramebufferTexture2DFunc (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fpa_mirrortexture, 0);
+		if (!fpa_mirrortexture[0])
+			glGenTextures (2, fpa_mirrortexture);
+		for (i = 0; i < 2; i++)
+		{
+			GL_BindFramebufferFunc (GL_FRAMEBUFFER, fbo[i]);
+			GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture[i]);
+			glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			GL_FramebufferTexture2DFunc (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fpa_mirrortexture[i], 0);
+		}
+		*kept = false;
 	}
-	return fbo;
+	fpa_mirrornow ^= 1;
+	GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture[fpa_mirrornow ^ 1]);
+	return fbo[fpa_mirrornow];
 }
 
 // The light on the patches to be drawn, kept from frame to frame: a patch new to view at once, the
@@ -1040,8 +1048,13 @@ static void FPA_WaterLight (float (*sent)[4], int n)
 void FPA_DrawWater (void)
 {
 	static const GLfloat	none[4] = {0.f, 0.f, 0.f, 0.f};
+	static float	was[16];		// the last frame's view, for the mirror kept from it
+	static int		wasframe;
+	static vec3_t	wasorg;
 	GLint			view[4], target;
 	GLuint			hide;
+	qboolean		kept;
+	vec3_t			gone;
 	static float	(*sent)[4];
 	static int		room;
 	int				x, y, i, k, n = 0, w = fpa_water.w, pw, ph;
@@ -1078,14 +1091,18 @@ void FPA_DrawWater (void)
 		}
 	if (!n)
 		return;
-	GL_BeginGroup ("fpa water");
+	GL_BeginGroup ("fpa water light");
 	FPA_LandBind ();
 	GL_BindNative (GL_TEXTURE26, GL_TEXTURE_2D, fpa_watertexture);
 	FPA_WaterLight (sent, n);
+	GL_EndGroup ();
+	GL_BeginGroup ("fpa water mirror");
+	VectorSubtract (r_refdef.vieworg, wasorg, gone);
+	kept = wasframe == r_framecount - 1 && VectorLength (gone) < 32.f;
 	// first what stands in it, fewer pixels: a ray for each pixel is most of its cost
 	glGetIntegerv (GL_VIEWPORT, view);
 	glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &target);
-	GL_BindFramebufferFunc (GL_FRAMEBUFFER, FPA_MirrorBuffer ());
+	GL_BindFramebufferFunc (GL_FRAMEBUFFER, FPA_MirrorBuffer (&kept));
 	glViewport (0, 0, (view[2] + MIRROR_EVERY - 1) / MIRROR_EVERY, (view[3] + MIRROR_EVERY - 1) / MIRROR_EVERY);
 	GL_ClearBufferfvFunc (GL_COLOR, 0, none);
 	GL_UseProgram (glprogs.fpa_mirror);
@@ -1094,13 +1111,22 @@ void FPA_DrawWater (void)
 		GL_BindNative (GL_TEXTURE29, GL_TEXTURE_2D, hide);
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
 	GL_Uniform4iFunc (0, view[0], view[1], !hide ? 0 : gl_clipcontrol_able ? 1 : -1, MIRROR_EVERY);
+	// a quarter of it is worked out each frame, by blocks; the rest is the last frame's, moved as the view did
+	GL_UniformMatrix4fvFunc (5, 1, GL_FALSE, was);
+	GL_Uniform1iFunc (9, kept ? r_framecount & 3 : -1);
+	GL_Uniform2fFunc (10, (view[2] + MIRROR_EVERY - 1) / MIRROR_EVERY, (view[3] + MIRROR_EVERY - 1) / MIRROR_EVERY);
+	memcpy (was, r_matviewproj, sizeof (was));
+	wasframe = r_framecount;
+	VectorCopy (r_refdef.vieworg, wasorg);
 	GL_SetState (GLS_BLEND_OPAQUE | GLS_NO_ZTEST | GLS_NO_ZWRITE | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	FPA_DrawPatches (sent, n, 1);
 	GL_BindFramebufferFunc (GL_FRAMEBUFFER, target);
 	glViewport (view[0], view[1], view[2], view[3]);
+	GL_EndGroup ();
 
+	GL_BeginGroup ("fpa water");
 	GL_UseProgram (glprogs.fpa_water);
-	GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture);
+	GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture[fpa_mirrornow]);
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
 	GL_Uniform3fFunc (0, view[0], view[1], MIRROR_EVERY);
 	GL_SetState (GLS_BLEND_ALPHA | GLS_CULL_NONE | GLS_ATTRIBS (0));
