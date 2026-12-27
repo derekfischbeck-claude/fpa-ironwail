@@ -21,23 +21,25 @@ model units, 28 to the meter; weights in kilograms, forces in kilograms times un
 #define FELL_ANG		32
 #define FELL_STEMS		6
 #define FELL_ZONES		10
-#define FELL_PIECES		160			// places kept for them after the map's own props
+#define FELL_PLACES		160			// places kept for them after the map's own props
+#define FELL_PIECES		640			// and with those that need none, as they grow on another (fell_t mother)
 #define FELL_GRAVITY	275.f		// 9.81 m/s2
 #define FELL_MPA		(1e6f / 28.f)	// a megapascal on a square unit: 1e6 N/m2, a square unit (1/28 m)2, a newton 28 kg units/s2
 #define FELL_REACH		74.f		// from the eye to what the axe can reach
 
 typedef struct { float p[3][3], n[3][3], uv[3][2]; int part; } felltri_t;
-typedef struct { int stem; float at, area, tip[3]; qboolean trunk; } fellpart_t;	// what hangs together in the model: the stem it hangs on, how high, where its far end is
+typedef struct { int stem, on; float at, area, tip[3]; qboolean trunk, wood; } fellpart_t;	// what hangs together in the model: the stem it hangs on, by what, how high, where its far end is; a bough or twig, not leaves
 typedef struct
 {
 	float	z0, dz, top;
 	int		rows;
 	float	(*mid)[2], (*r)[FELL_ANG], (*uv)[FELL_ANG][2];
 } fellstem_t;
-typedef struct { const char *name; int skin; float weight, strong, hard; } fellkind_t;
+typedef struct { const char *name; int skin; float weight, strong, hard, bark; } fellkind_t;
 typedef struct
 {
 	char		name[32];
+	int			size;				// the wide land's trees are of many (fpaprop_t)
 	int			numtris, numparts, numstems;
 	felltri_t	*tri;
 	fellpart_t	*part;
@@ -46,12 +48,12 @@ typedef struct
 	float		high;
 } felltree_t;
 
-// green wood: kg a cubic meter; what it bears in bending, MPa; how hard an axe finds it. Estimates by kind, near the usual
+// green wood: kg a cubic meter; what it bears in bending, MPa; how hard an axe finds it; how thick its bark is, of the trunk's radius. Estimates by kind, near the usual
 // handbook values, not looked up one by one
 static const fellkind_t fell_kinds[] = {
-	{"limberpine", 0, 600.f, 36.f, 0.95f}, {"pine", 0, 580.f, 34.f, 0.9f}, {"spruce", 0, 560.f, 38.f, 0.9f}, {"tamarack", 0, 750.f, 50.f, 1.1f}, {"rockyjuniper", 0, 650.f, 46.f, 1.05f},
-	{"birch", 1, 900.f, 46.f, 1.05f}, {"alder", 1, 740.f, 45.f, 0.95f}, {"willow", 1, 800.f, 33.f, 0.8f}, {"rowan", 1, 900.f, 50.f, 1.1f}, {"redmaple", 1, 800.f, 53.f, 1.1f},
-	{"oak", 2, 1000.f, 57.f, 1.3f}, {"apple", 2, 880.f, 52.f, 1.25f}, {"", 1, 800.f, 45.f, 1.f}};
+	{"limberpine", 0, 600.f, 36.f, 0.95f, 0.05f}, {"pine", 0, 580.f, 34.f, 0.9f, 0.07f}, {"spruce", 0, 560.f, 38.f, 0.9f, 0.04f}, {"tamarack", 0, 750.f, 50.f, 1.1f, 0.06f}, {"rockyjuniper", 0, 650.f, 46.f, 1.05f, 0.04f},
+	{"birch", 1, 900.f, 46.f, 1.05f, 0.03f}, {"alder", 1, 740.f, 45.f, 0.95f, 0.035f}, {"willow", 1, 800.f, 33.f, 0.8f, 0.07f}, {"rowan", 1, 900.f, 50.f, 1.1f, 0.025f}, {"redmaple", 1, 800.f, 53.f, 1.1f, 0.05f},
+	{"oak", 2, 1000.f, 57.f, 1.3f, 0.09f}, {"apple", 2, 880.f, 52.f, 1.25f, 0.05f}, {"", 1, 800.f, 45.f, 1.f, 0.05f}};
 
 typedef struct
 {
@@ -96,11 +98,18 @@ typedef struct
 	fellfloor_t	floor;
 	int			stump;						// the piece it stood on, -1
 	int			numpoints;
-	struct { float p[3], r, bears; float last[3]; qboolean crown, was, spent; double hit; } point[110];	// what of it strikes things
+	struct { float p[3], r, bears, ring[3]; float last[3]; qboolean crown, was, spent; double hit; } point[110];	// what of it strikes things
 	int			numnear, near_[24];			// props that may be in its way
 	double		looked, calm, checked;
 	float		ground, held;
-	int			strokes;
+	int			strokes, nudged;
+	float		gust;						// one that had it go, and till when it blows
+	double		blows;
+	float		slope[2], hill[2];			// how the ground lies under it; how far its crown leans downhill, a unit of height
+	double		born;
+	byte		*gone;						// parts of its tree: 1 a piece of its own that still grows on it, 2 cut off
+	int			mother;						// a bough grows on this piece (and one, 0 none), there:
+	float		m_org[3], m_turn[3][3], m_at;
 } fell_t;
 
 static fell_t			fell[FELL_PIECES];
@@ -223,9 +232,59 @@ static void FellRow (const felltree_t *t, const byte *in, float z, float *mid, f
 	}
 }
 
-static const felltree_t *FellTree (const char *name)
+#define FELL_WOOD		8			// triangles: a bough or twig has 9 to 50, leaves 3 to 6
+
+static void FellTip (felltree_t *t, int i)		// a part's far end, which strikes things first
 {
-	static felltree_t	*trees[96];
+	float	far_ = -1.f, at[3];
+	int		k, l;
+
+	for (k = 0; k < t->numtris; k++)
+		for (l = 0; l < 3 && t->tri[k].part == i; l++)
+		{
+			float	d;
+			VectorCopy (t->tri[k].p[l], at);
+			d = at[0] * at[0] + at[1] * at[1] + 0.2f * (at[2] - t->part[i].at) * (at[2] - t->part[i].at);
+			if (d > far_)
+			{
+				far_ = d;
+				VectorCopy (at, t->part[i].tip);
+			}
+		}
+}
+
+static void FellStems (felltree_t *t)		// each stem as rows, from the triangles of its parts
+{
+	byte	*in = (byte *) calloc (t->numparts, 1);
+	int		i, j, l;
+
+	for (l = 0; l < t->numstems; l++)
+	{
+		fellstem_t	*s = &t->stem[l];
+		s->z0 = 1e6f;
+		s->top = -1e6f;
+		for (i = 0; i < t->numparts; i++)
+			in[i] = t->part[i].trunk && t->part[i].stem == l;
+		for (i = 0; i < t->numtris; i++)
+			for (j = 0; j < 3 && in[t->tri[i].part]; j++)
+			{
+				s->z0 = q_min (s->z0, t->tri[i].p[j][2]);
+				s->top = q_max (s->top, t->tri[i].p[j][2]);
+			}
+		s->rows = CLAMP (8, (int) ((s->top - s->z0) / 1.5f), 260);
+		s->dz = (s->top - s->z0) / (s->rows - 1);
+		s->mid = (float (*)[2]) calloc (s->rows, sizeof (*s->mid));
+		s->r = (float (*)[FELL_ANG]) calloc (s->rows, sizeof (*s->r));
+		s->uv = (float (*)[FELL_ANG][2]) calloc (s->rows, sizeof (*s->uv));
+		for (i = 0; i < s->rows; i++)
+			FellRow (t, in, q_min (s->z0 + i * s->dz + 0.01f, s->top - 0.02f), s->mid[i], s->r[i], s->uv[i], i ? s->mid[i - 1] : NULL, i ? s->r[i - 1] : NULL, i ? s->uv[i - 1] : NULL);
+	}
+	free (in);
+}
+
+static const felltree_t *FellTree (const char *name, int size)
+{
+	static felltree_t	*trees[1024];
 	static int			numtrees;
 	felltree_t	*t;
 	mdl_t		*m;
@@ -234,15 +293,16 @@ static const felltree_t *FellTree (const char *name)
 	trivertx_t	*v;
 	byte		*buf, *in;
 	int			i, j, k, l, *up, *of, *count, num, stems[FELL_STEMS], *hangs, *by;
-	float		(*lo)[3], (*hi)[3], *twig, *near_;
+	float		(*lo)[3], (*hi)[3], *twig, *near_, big_ = size ? size / (float) ENTSCALE_DEFAULT : 1.f;
 
 	for (i = 0; i < numtrees; i++)
-		if (!strcmp (trees[i]->name, name))
+		if (trees[i]->size == size && !strcmp (trees[i]->name, name))
 			return trees[i]->numstems ? trees[i] : NULL;
 	if (numtrees == (int) countof (trees) || !(buf = FPA_ModelFile (name)))
 		return NULL;
 	t = trees[numtrees++] = (felltree_t *) calloc (1, sizeof (*t));
 	q_strlcpy (t->name, name, sizeof (t->name));
+	t->size = size;
 	for (t->kind = fell_kinds; strncmp (name, t->kind->name, strlen (t->kind->name)); t->kind++)
 		;
 	if (!strncmp (name, "stone_", 6) || !strncmp (name, "weed_", 5) || !strncmp (name, "fence", 5) || !strncmp (name, "shed", 4) || !strncmp (name, "house", 5))
@@ -306,7 +366,7 @@ static const felltree_t *FellTree (const char *name)
 			l = tri[i].vertindex[j];
 			for (k = 0; k < 3; k++)
 			{
-				q->p[j][k] = v[l].v[k] * m->scale[k] + m->scale_origin[k];
+				q->p[j][k] = (v[l].v[k] * m->scale[k] + m->scale_origin[k]) * big_;
 				lo[q->part][k] = q_min (lo[q->part][k], q->p[j][k]);
 				hi[q->part][k] = q_max (hi[q->part][k], q->p[j][k]);
 			}
@@ -321,10 +381,10 @@ static const felltree_t *FellTree (const char *name)
 		t->part[q->part].area += 0.5f * VectorLength (c);
 	}
 	// the stems: round pieces of wood that come out of the ground, the thickest first
-	for (i = num = 0; i < t->numparts; i++)
+	for (i = num = 0, k = 20; i < t->numparts || (!num && k > FELL_WOOD && (k = FELL_WOOD, i = 0, true)); i++)	// (a small shrub has only thin ones)
 	{
 		float	big = q_max (hi[i][0] - lo[i][0], hi[i][1] - lo[i][1]);
-		if (count[i] < 20 || lo[i][2] > 6.f || hi[i][2] < 12.f || (i != 0 && big < 0.2f))
+		if (count[i] < k || lo[i][2] > 6.f || hi[i][2] < 12.f || (i != 0 && big < 0.2f))
 			continue;
 		for (j = num; j > 0 && t->part[stems[j - 1]].area < t->part[i].area; j--)
 			if (j < FELL_STEMS)
@@ -453,49 +513,17 @@ static const felltree_t *FellTree (const char *name)
 			hangs[i] = by[i];
 	for (i = 0; i < t->numparts; i++)
 	{
-		float	far_ = -1.f, at[3];
 		for (j = i, k = 0; hangs[j] >= 0 && !in[j] && k < 12; k++)
 		{
 			t->part[i].at = t->part[j].at;
 			j = hangs[j];
 		}
 		t->part[i].stem = in[j] ? t->part[j].stem : 0;
-		// its far end, which strikes things first
-		for (k = 0; k < t->numtris; k++)
-			for (l = 0; l < 3 && t->tri[k].part == i; l++)
-			{
-				float	d;
-				VectorCopy (t->tri[k].p[l], at);
-				d = at[0] * at[0] + at[1] * at[1] + 0.2f * (at[2] - t->part[i].at) * (at[2] - t->part[i].at);
-				if (d > far_)
-				{
-					far_ = d;
-					VectorCopy (at, t->part[i].tip);
-				}
-			}
+		t->part[i].on = in[i] ? -1 : hangs[i];
+		t->part[i].wood = count[i] >= FELL_WOOD;
+		FellTip (t, i);
 	}
-	for (l = 0; l < t->numstems; l++)
-	{
-		fellstem_t	*s = &t->stem[l];
-		s->z0 = 1e6f;
-		s->top = -1e6f;
-		for (i = 0; i < t->numparts; i++)
-		{
-			in[i] = t->part[i].trunk && t->part[i].stem == l;
-			if (in[i])
-			{
-				s->z0 = q_min (s->z0, lo[i][2]);
-				s->top = q_max (s->top, hi[i][2]);
-			}
-		}
-		s->rows = CLAMP (8, (int) ((s->top - s->z0) / 1.5f), 260);
-		s->dz = (s->top - s->z0) / (s->rows - 1);
-		s->mid = (float (*)[2]) calloc (s->rows, sizeof (*s->mid));
-		s->r = (float (*)[FELL_ANG]) calloc (s->rows, sizeof (*s->r));
-		s->uv = (float (*)[FELL_ANG][2]) calloc (s->rows, sizeof (*s->uv));
-		for (i = 0; i < s->rows; i++)
-			FellRow (t, in, q_min (s->z0 + i * s->dz + 0.01f, s->top - 0.02f), s->mid[i], s->r[i], s->uv[i], i ? s->mid[i - 1] : NULL, i ? s->r[i - 1] : NULL, i ? s->uv[i - 1] : NULL);
-	}
+	FellStems (t);
 	free (up);
 	free (of);
 	free (count);
@@ -654,7 +682,19 @@ static fellzone_t *FellZone (fell_t *p, float lo, float hi)
 	}
 	p->numzones = n;
 	if (n == FELL_ZONES)
-		return NULL;
+	{	// no more of them: the nearest is made to reach here
+		float	far_ = 1e6f;
+		for (i = j = 0; i < n; i++)
+		{
+			r = q_max (p->zone[i].o[2] * p->zone[i].h - hi, lo - (p->zone[i].o[2] + p->zone[i].n[2] - 1) * p->zone[i].h);
+			if (r < far_)
+			{
+				far_ = r;
+				j = i;
+			}
+		}
+		return FellZone (p, q_min (lo, p->zone[j].o[2] * p->zone[j].h), q_max (hi, (p->zone[j].o[2] + p->zone[j].n[2] - 1) * p->zone[j].h));
+	}
 	z.o[2] = (int) floorf (lo / z.h) - 1;
 	z.n[2] = (int) ceilf (hi / z.h) + 2 - z.o[2];
 	for (k = 0; k < z.n[2]; k++)
@@ -803,8 +843,11 @@ static const float fell_isle[4][4] = {{0, 0, 48, 144}, {48, 0, 104, 128}, {152, 
 static struct { int num[2]; float (*v[2])[8]; } fell_out;		// corners: place, normal, skin; three a triangle
 #define FELL_CORNERS	64000
 
+static const fell_t	*fell_in;		// whose they are
+
 static void FellPut (int which, const float *p, const float *n, float s, float t)
 {
+	const fell_t	*in;
 	float	*o;
 
 	if (!fell_out.v[which])
@@ -814,6 +857,11 @@ static void FellPut (int which, const float *p, const float *n, float s, float t
 	o = fell_out.v[which][fell_out.num[which]++];
 	VectorCopy (p, o);
 	VectorCopy (n, o + 3);
+	for (in = fell_in; in && in->mother; in = &fell[in->mother - 1])
+	{	// a bough is drawn with what it grows on
+		FellToWorld (in->m_org, (float (*)[3]) in->m_turn, o, o);
+		FellTurn ((float (*)[3]) in->m_turn, o + 3, o + 3);
+	}
 	if (which && o[5] < -0.3f)
 		o[5] = -0.3f;			// (as the trees': the lowest light leaves it black)
 	VectorNormalize (o + 3);
@@ -1035,10 +1083,96 @@ static void FellMeshesFree (void)		// some time after their last use: the light'
 	}
 }
 
+static float	fell_tilt[4];		// testing (fpa_felltilt): all ground as if it sloped by this much more, turned about a place
+
 static float FellGround (float x, float y)
 {
 	float	z = FPA_LandZ (x, y);
-	return z > -1e5f ? z : fpa_far ? FPA_FarZ (x, y) : z;
+	return (z > -1e5f ? z : fpa_far ? FPA_FarZ (x, y) : z) + fell_tilt[0] * (x - fell_tilt[2]) + fell_tilt[1] * (y - fell_tilt[3]);
+}
+
+static void FellSlope (float x, float y, float *out)
+{
+	out[0] = out[1] = 0.f;
+	if (FPA_LandZ (x, y) > -1e5f)
+		FPA_LandSlope (x, y, out);
+	else if (fpa_far)
+	{
+		float	z = FPA_FarZ (x, y);
+		out[0] = (FPA_FarZ (x + 30.f, y) - z) / 30.f;
+		out[1] = (FPA_FarZ (x, y + 30.f) - z) / 30.f;
+	}
+	out[0] += fell_tilt[0];
+	out[1] += fell_tilt[1];
+}
+
+static qboolean FellHas (const fell_t *p, int part, int gone)		// does it hang on this piece still; gone 2: also what has become a bough of its own
+{
+	const fellpart_t	*q = &p->tree->part[part];
+	return q->stem == p->stem && !q->trunk && q->at >= p->lo && q->at <= p->hi && (!p->gone || p->gone[part] < gone);
+}
+
+static void FellBent (const fell_t *p, float *x)		// what would be in the ground, where it lies, is bent flat on it
+{
+	vec3_t	w;
+	float	g;
+
+	if (!p->squashed)
+		return;
+	FellToWorld (p->org, (float (*)[3]) p->turn, x, w);
+	g = FellGround (w[0], w[1]) + 0.6f + 1.8f * FellNoise (w[0] * 0.3f, w[1] * 0.3f, 0.f);
+	if (w[2] < g)
+	{
+		w[2] = g;
+		FellToModel (p->org, (float (*)[3]) p->turn, w, x);
+	}
+}
+
+static qboolean FellGrowsOn (const fell_t *c, const fell_t *p)
+{
+	while (c->state && c->mother)
+		if ((c = &fell[c->mother - 1]) == p)
+			return true;
+	return false;
+}
+
+static void FellMeshWhole (const fell_t *p)		// what of the model is as it was
+{
+	const felltree_t	*t = p->tree;
+	int		i, j;
+
+	fell_in = p;
+	for (i = 0; i < t->numtris; i++)
+	{
+		const felltri_t		*q = &t->tri[i];
+		if (FellHas (p, q->part, 1))
+			for (j = 0; j < 3; j++)
+			{
+				vec3_t	x;
+				VectorCopy (q->p[j], x);
+				FellBent (p, x);
+				FellPut (0, x, q->n[j], q->uv[j][0], q->uv[j][1]);
+			}
+		if (!t->part[q->part].trunk || t->part[q->part].stem != p->stem)
+			continue;
+		for (j = p->cutlow ? 1 : 0; j <= p->numzones - (p->cuttop ? 1 : 0); j++)
+		{
+			float	lo = j ? (p->zone[j - 1].o[2] + p->zone[j - 1].n[2] - 1) * p->zone[j - 1].h : -1e5f, hi = j < p->numzones ? p->zone[j].o[2] * p->zone[j].h : 1e5f;
+			if (lo < hi)
+				FellSlice (q, lo, hi);
+		}
+	}
+	fell_in = NULL;
+}
+
+static void FellMeshCut (const fell_t *p)		// and round its cuts
+{
+	int		i;
+
+	fell_in = p;
+	for (i = 0; i < p->numzones; i++)
+		FellNet (p, &p->zone[i], i > 0 || !p->cutlow, i < p->numzones - 1 || !p->cuttop);
+	fell_in = NULL;
 }
 
 static void FellMesh (fell_t *p)
@@ -1056,51 +1190,28 @@ static void FellMesh (fell_t *p)
 	float				far_ = 0.f, scale;
 	int					i, j, k, n, which, whole;
 
+	if (p->mother)
+	{
+		FellMesh (&fell[p->mother - 1]);
+		return;
+	}
 	q_snprintf (path, sizeof (path), "progs/%s.mdl", t->name);
 	plain = Mod_ForName (path, false);
 	if (!plain || !woods)
 		return;
 	fell_out.num[0] = fell_out.num[1] = 0;
-	for (i = 0; i < t->numtris; i++)
-	{
-		const felltri_t		*q = &t->tri[i];
-		const fellpart_t	*part = &t->part[q->part];
-		if (part->stem != p->stem)
-			continue;
-		if (!part->trunk)
+	FellMeshWhole (p);
+	for (i = 0; i < FELL_PIECES; i++)
+		if (FellGrowsOn (&fell[i], p))
 		{
-			if (part->at < p->lo || part->at > p->hi)
-				continue;
-			for (j = 0; j < 3; j++)
-			{
-				vec3_t	x;
-				VectorCopy (q->p[j], x);
-				if (p->squashed)
-				{	// what would be in the ground is bent flat on it
-					vec3_t	w;
-					float	g;
-					FellToWorld (p->org, p->turn, x, w);
-					g = FellGround (w[0], w[1]) + 0.6f + 1.8f * FellNoise (w[0] * 0.3f, w[1] * 0.3f, 0.f);
-					if (w[2] < g)
-					{
-						w[2] = g;
-						FellToModel (p->org, p->turn, w, x);
-					}
-				}
-				FellPut (0, x, q->n[j], q->uv[j][0], q->uv[j][1]);
-			}
-			continue;
+			fell[i].squashed = p->squashed;
+			FellMeshWhole (&fell[i]);
 		}
-		for (j = p->cutlow ? 1 : 0; j <= p->numzones - (p->cuttop ? 1 : 0); j++)
-		{
-			float	lo = j ? (p->zone[j - 1].o[2] + p->zone[j - 1].n[2] - 1) * p->zone[j - 1].h : -1e5f, hi = j < p->numzones ? p->zone[j].o[2] * p->zone[j].h : 1e5f;
-			if (lo < hi)
-				FellSlice (q, lo, hi);
-		}
-	}
 	whole = fell_out.num[0] / 3;
-	for (i = 0; i < p->numzones; i++)
-		FellNet (p, &p->zone[i], i > 0 || !p->cutlow, i < p->numzones - 1 || !p->cuttop);
+	FellMeshCut (p);
+	for (i = 0; i < FELL_PIECES; i++)
+		if (FellGrowsOn (&fell[i], p))
+			FellMeshCut (&fell[i]);
 	for (which = 0; which < 2; which++)
 	{
 		if (!fell_out.num[which])
@@ -1265,19 +1376,21 @@ static void FellBody (fell_t *p)
 		}
 		wood = n ? wood : p->weight;
 		for (i = 0, area = 0.f; i < t->numparts; i++)
-			if (t->part[i].stem == p->stem && !t->part[i].trunk && t->part[i].at >= p->lo && t->part[i].at <= p->hi)
+			if (FellHas (p, i, 2))
 				area += t->part[i].area;
 		crown = q_min (area * 0.0022f, 0.35f * wood);		// boughs and leaves: some kilograms a square meter, so a lopsided crown pulls its way
 		for (i = 0; i < t->numparts; i++)
 		{
 			const fellpart_t	*q = &t->part[i];
 			float	c[3];
-			if (q->stem != p->stem || q->trunk || q->at < p->lo || q->at > p->hi)
+			if (!FellHas (p, i, 2))
 				continue;
 			FellMid (s, q->at, c);
 			c[0] = c[0] * 0.55f + q->tip[0] * 0.45f;
 			c[1] = c[1] * 0.55f + q->tip[1] * 0.45f;
 			c[2] = q->at * 0.55f + q->tip[2] * 0.45f;
+			c[0] += p->hill[0] * c[2];		// (on a hill a crown grows out over the lower side)
+			c[1] += p->hill[1] * c[2];
 			m = crown * q->area / q_max (area, 1.f);
 			if (!n)
 			{
@@ -1313,21 +1426,24 @@ static void FellBody (fell_t *p)
 		r = FellMid (s, z, mid);
 		for (j = 0; j < (r > 1.f ? 5 : 3); j++)
 		{
-			float	a = (j + 0.5f * (i & 1)) * 2.f * (float) M_PI / (r > 1.f ? 5 : 3);
+			float	a = j * 2.f * (float) M_PI / (r > 1.f ? 5 : 3);
 			k = p->numpoints++;
 			memset (&p->point[k], 0, sizeof (p->point[k]));
 			p->point[k].p[0] = mid[0] + cosf (a) * FellRadius (s, z, a, NULL, NULL);
 			p->point[k].p[1] = mid[1] + sinf (a) * FellRadius (s, z, a, NULL, NULL);
 			p->point[k].p[2] = z;
 			p->point[k].r = r;
+			p->point[k].ring[0] = mid[0];
+			p->point[k].ring[1] = mid[1];
+			p->point[k].ring[2] = a;
 		}
 	}
 	for (i = n = 0; i < t->numparts; i++)
-		n += t->part[i].stem == p->stem && !t->part[i].trunk && t->part[i].at >= p->lo && t->part[i].at <= p->hi;
+		n += FellHas (p, i, 2);
 	for (i = k = 0; i < t->numparts; i++)
 	{
 		const fellpart_t	*q = &t->part[i];
-		if (q->stem != p->stem || q->trunk || q->at < p->lo || q->at > p->hi || (k++ * 36) % n >= 36 || p->numpoints >= (int) countof (p->point))
+		if (!FellHas (p, i, 2) || (k++ * 36) % n >= 36 || p->numpoints >= (int) countof (p->point))
 			continue;
 		memset (&p->point[p->numpoints], 0, sizeof (p->point[0]));
 		FellMid (s, q->at, mid);
@@ -1349,16 +1465,16 @@ Wood is strong along its threads and weak across them, so a thread holds only if
 it anywhere near: two cuts one above the other from two sides leave but the strip between them.
 =============
 */
-static float FellStrong (const fell_t *p)		// what a square unit of it bears. A third of the clear wood's strength: so felled as people fell them, trees go within the strokes the user agreed to
+static float FellStrong (const fell_t *p)		// what a square unit of it bears. A tenth of the clear wood's strength: a trunk hacked half through is split and torn beyond its cut. At a third a pine cut three quarters through still stood (user, 2026-12-27: "should've fallen by now")
 {
-	return 0.33f * p->tree->kind->strong * FELL_MPA;
+	return 0.10f * p->tree->kind->strong * FELL_MPA;
 }
 
-// the weakest place: its height; what share of the wood holds there
-static float FellWeakest (const fell_t *p, float *at)
+// the weakest place no farther than that from the height *at: its height; what share of the wood holds there
+static float FellWeakest (const fell_t *p, float *at, float within)
 {
 	const fellstem_t	*s = &p->tree->stem[p->stem];
-	float	best = 1e9f, share = 1.f, mid[2];
+	float	best = 1e9f, share = 1.f, mid[2], from = *at;
 	int		i, j, k, l, c;
 
 	for (l = 0; l < p->numzones; l++)
@@ -1368,8 +1484,8 @@ static float FellWeakest (const fell_t *p, float *at)
 		for (c = first; c <= last; c++)
 		{
 			float	area = 0.f, all = 0.f, z = (q->o[2] + c) * q->h, sx = 0.f, sy = 0.f, sxx = 0.f, syy = 0.f, sxy = 0.f, bears, least;
-			if (z <= p->lo + 1.f || z >= p->hi - 1.f)
-				continue;
+			if (z <= p->lo + 1.f || z >= p->hi - 1.f || fabsf (z - from) > within || (p->cutlow && z < p->lo + 0.9f * w * q->h / 0.75f) || (p->cuttop && z > p->hi - 0.9f * w * q->h / 0.75f))
+				continue;		// (its ragged ends are not a cut)
 			for (j = 0; j < q->n[1]; j++)
 				for (i = 0; i < q->n[0]; i++)
 				{
@@ -1634,7 +1750,7 @@ static int FellHold (fell_t *p, fellpush_t *b, const float *org, float turn[3][3
 			if (deep <= 0.f || deep > 1.6f * p->floor.h || v[2] > 50.f)
 				continue;		// (deeper is another thread's, beside it)
 			f[2] = CLAMP (0.f, k0 * deep - damp * v[2], 0.5f * most);
-			d = q_min (0.45f * f[2] / q_max (hypotf (v[0], v[1]), 8.f), 0.5f * heft / dt * t->area / all);
+			d = q_min ((p->nudged ? 0.15f : 0.45f) * f[2] / q_max (hypotf (v[0], v[1]), 8.f), 0.5f * heft / dt * t->area / all);
 			f[0] = -d * v[0];
 			f[1] = -d * v[1];
 		}
@@ -1644,6 +1760,7 @@ static int FellHold (fell_t *p, fellpush_t *b, const float *org, float turn[3][3
 	return left;
 }
 
+static float FellLong (const fell_t *p);
 static void FellWind (fell_t *p, fellpush_t *b, float gust)
 {
 	float	blows[3] = {0.f, 0.f, 0.f}, area, v, *w = r_framedata.fpaweather + 1;		// (units a second)
@@ -1667,7 +1784,7 @@ static void FellWind (fell_t *p, fellpush_t *b, float gust)
 	else
 	{
 		VectorCopy (p->mid, at);
-		area = 0.02f * (q_min (p->hi, p->tree->high) - q_max (p->lo, 0.f)) * p->tree->high;
+		area = 2.f * FellMid (&p->tree->stem[p->stem], p->mid[2], d) * FellLong (p);		// bare wood: as broad as it is thick
 	}
 	FellToWorld (p->org, p->turn, at, at);
 	FellSpeed (p, b, at, d);
@@ -1773,6 +1890,8 @@ static qboolean FellBreaks (const fell_t *p, const fellzone_t *q, float at, floa
 				goes = true;
 		}
 	}
+	if (i == n && i - still < n / 10 && lean < 0.9986f)
+		goes = true;		// it still leans on, slowly
 	Con_DPrintf ("FPA: in thought: %d of %d threads hold, %.1f s, lean %.2f, %.0f kg, %.1f ms\n", left, held, i * dt, RAD2DEG (acosf (CLAMP (-1.f, lean, 1.f))), c->weight, 1000.0 * (Sys_DoubleTime () - began));
 	free (c->floor.z);
 	free (c);
@@ -1794,21 +1913,39 @@ static fell_t *FellNew (int prop, const felltree_t *t, int stem)
 			fell[i].hi = 1e5f;
 			fell[i].state = FELL_STANDS;
 			fell[i].stump = -1;
+			fell[i].born = sv.qcvm.time;
+			fell[i].gone = (byte *) calloc (t->numparts, 1);
 			fpa_props[prop].fell = i + 1;
 			return &fell[i];
 		}
 	return NULL;
 }
 
+static void FellGone (fell_t *p, qboolean chips);
+static int	fell_busy = -1;		// being struck now
+
 static int FellPlace (const fpaprop_t *like)		// a place among the props for a new piece
 {
-	int		i;
+	int		i, least = -1;
 
-	for (i = fpa_numown - FELL_PIECES; i < fpa_numown; i++)
+	for (i = 0; i < FELL_PLACES && fpa_props[fpa_numown - FELL_PLACES + i].name[0]; i++)
+		;
+	if (i == FELL_PLACES)
+	{	// none left: the lightest that lies anywhere is given up
+		for (i = 0; i < FELL_PIECES; i++)
+			if (fell[i].state == FELL_LIES && i != fell_busy && (least < 0 || fell[i].weight < fell[least].weight) && fell[i].prop >= fpa_numown - FELL_PLACES
+				&& (fell_busy < 0 || !FellGrowsOn (&fell[fell_busy], &fell[i])))
+				least = i;
+		if (least < 0)
+			return -1;
+		FellGone (&fell[least], false);
+	}
+	for (i = fpa_numown - FELL_PLACES; i < fpa_numown; i++)
 		if (!fpa_props[i].name[0])
 		{
 			fpa_props[i] = *like;
 			fpa_props[i].mesh = NULL;
+			fpa_props[i].size = 0;
 			fpa_props[i].ent.model = NULL;
 			fpa_props[i].trunk = fpa_props[i].trunkhigh = 0.f;
 			fpa_props[i].sides = fpa_props[i].loose = 0;
@@ -1817,10 +1954,30 @@ static int FellPlace (const fpaprop_t *like)		// a place among the props for a n
 	return -1;
 }
 
+static void FellFollow (const fell_t *p)		// the boughs that grow on it are where it is
+{
+	int		i, j, k;
+
+	for (i = 0; i < FELL_PIECES; i++)
+	{
+		fell_t	*c = &fell[i];
+		if (!c->state || c->mother != (int) (p - fell) + 1)
+			continue;
+		FellToWorld (p->org, (float (*)[3]) p->turn, c->m_org, c->org);
+		for (j = 0; j < 3; j++)
+			for (k = 0; k < 3; k++)
+				c->turn[j][k] = p->turn[j][0] * c->m_turn[0][k] + p->turn[j][1] * c->m_turn[1][k] + p->turn[j][2] * c->m_turn[2][k];
+		FellFollow (c);
+	}
+}
+
 static void FellShow (fell_t *p)		// its prop is where it is
 {
 	fpaprop_t	*q = &fpa_props[p->prop];
 
+	if (p->mother)
+		return;
+	FellFollow (p);
 	q->origin[0] = p->org[0];
 	q->origin[1] = p->org[1];
 	q->z = p->org[2];
@@ -1831,6 +1988,8 @@ static void FellMoves (fell_t *p, qboolean moves)
 {
 	fpaprop_t	*q = &fpa_props[p->prop];
 
+	if (p->mother)
+		return;
 	q->bare = !p->rooted || p->cuttop;
 	if (q->moves == moves)
 		return;
@@ -1843,6 +2002,8 @@ static void FellTrunk (fell_t *p)		// how a body meets a standing one
 	fpaprop_t	*q = &fpa_props[p->prop];
 	float		mid[2];
 
+	if (p->mother)
+		return;
 	q->trunk = p->rooted ? 0.75f * FellMid (&p->tree->stem[p->stem], 8.f, mid) : 0.f;
 	if (q->trunk < 0.7f)
 		q->trunk = 0.f;
@@ -1852,6 +2013,7 @@ static void FellTrunk (fell_t *p)		// how a body meets a standing one
 
 // the trunk parts there. How it tears: the wood that still held ends in splinters, longer the more of it
 // there was; and where much of it held as the tree went, a slab of the back stands up from the stump
+static qboolean FellStemLine (int i, float *a, float *b, float *ra, float *rb);
 static fell_t *FellPart (fell_t *p, float at, qboolean falls)
 {
 	const fellstem_t	*s = &p->tree->stem[p->stem];
@@ -1954,6 +2116,13 @@ static fell_t *FellPart (fell_t *p, float at, qboolean falls)
 	u->lo = p->hi = at;
 	p->cuttop = true;
 	u->zone[u->numzones++] = other;
+	memcpy (u->gone, p->gone, p->tree->numparts);
+	VectorCopy (p->slope, u->slope);
+	u->hill[0] = p->hill[0];
+	u->hill[1] = p->hill[1];
+	for (i = 0; i < FELL_PIECES; i++)		// the boughs above go with it
+		if (fell[i].state && fell[i].mother == (int) (p - fell) + 1 && fell[i].m_at > at)
+			fell[i].mother = (int) (u - fell) + 1;
 	k = (int) (q - p->zone);
 	for (i = k + 1; i < p->numzones; i++)
 		u->zone[u->numzones++] = p->zone[i];
@@ -2002,11 +2171,118 @@ static void FellClear (fell_t *p)
 {
 	int		i;
 
+	for (i = 0; i < FELL_PIECES; i++)		// what stood on it, falls
+		if (fell[i].state >= FELL_HANGS && fell[i].stump == (int) (p - fell))
+		{
+			fell[i].stump = -1;
+			fell[i].state = FELL_FREE;
+			fell[i].calm = 0.0;
+		}
 	for (i = 0; i < p->numzones; i++)
 		FellZoneFree (&p->zone[i]);
 	free (p->thread);
 	free (p->floor.z);
+	free (p->gone);
 	memset (p, 0, sizeof (*p));
+}
+
+static void FellBits (const fell_t *p, const vec3_t at, const vec3_t way, float speed, float spread, int chips, int fine, int dust, float bark, float ring);
+static void FellGone (fell_t *p, qboolean chips)		// nothing is left of it, but chips
+{
+	fpaprop_t	*q = &fpa_props[p->prop];
+	const float	up[3] = {0.f, 0.f, 1.f};
+	float		at[3];
+	int			i;
+
+	if (chips)
+	{
+		FellToWorld (p->org, p->turn, p->mid, at);
+		at[2] = q_max (at[2], FellGround (at[0], at[1]) + 1.5f);
+		FellBits (p, at, up, 60.f, 45.f, CLAMP (3, (int) (p->weight * 5.f), 40), CLAMP (6, (int) (p->weight * 8.f), 60), 2, 0.35f, 0.f);
+	}
+	for (i = 0; i < FELL_PIECES; i++)
+		if (fell[i].state && FellGrowsOn (&fell[i], p))
+			fell[i].checked = -1.0;		// (all found before the first is cleared)
+	for (i = 0; i < FELL_PIECES; i++)
+		if (fell[i].state && fell[i].checked < 0.0)
+			FellClear (&fell[i]);
+	if (!p->mother)
+	{
+		FellMeshDrop (q->mesh);
+		q->mesh = NULL;
+		q->ent.model = NULL;
+		q->name[0] = 0;
+		q->fell = 0;
+		q->trunk = q->trunkhigh = 0.f;
+		q->moves = false;
+		fpa_numposts = -1;
+		FPA_PlantMoved ();
+	}
+	FellClear (p);
+}
+
+static float FellLong (const fell_t *p)
+{
+	const fellstem_t	*s = &p->tree->stem[p->stem];
+	return q_min (p->hi, s->top) - q_max (p->lo, s->z0);
+}
+
+static float FellLeft (const fell_t *p)		// how much of its wood is still there
+{
+	const fellstem_t	*s = &p->tree->stem[p->stem];
+	float	mid[2], z, r, all = 0.f, off = 0.f;
+	int		i, l;
+
+	for (z = q_max (p->lo, s->z0) + 0.5f; z < q_min (p->hi, s->top); z += 1.f)
+	{
+		r = FellMid (s, z, mid);
+		all += (float) M_PI * r * r;
+	}
+	for (i = 0; i < p->numzones; i++)
+	{
+		const fellzone_t	*q = &p->zone[i];
+		for (l = 0; l < q->n[0] * q->n[1] * q->n[2]; l++)
+		{
+			z = (q->o[2] + l / (q->n[0] * q->n[1])) * q->h;
+			off += z > p->lo && z < p->hi && q->outer[l] < 0.f && q->carve[l] + q->grow < 0.f ? q->h * q->h * q->h : 0.f;
+		}
+	}
+	return 1.f - off / q_max (all, 0.1f);
+}
+
+// what rests on it or leans on it, or it on them, may move now
+static void FellWake (const fell_t *p)
+{
+	float	a[3], b[3], c[3], d[3], ra, rb, rc, rd;
+	int		i, j, k;
+
+	if (p->mother || !FellStemLine (p->prop, a, b, &ra, &rb))
+		return;
+	for (i = 0; i < FELL_PIECES; i++)
+	{
+		fell_t	*o = &fell[i];
+		if (o == p || o->state != FELL_LIES || !FellStemLine (o->prop, c, d, &rc, &rd))
+			continue;
+		for (j = 0; j <= 10; j++)
+		{	// the nearest of its line to each of ten places on this one's
+			float	x[3], u[3], w[3], s;
+			for (k = 0; k < 3; k++)
+			{
+				x[k] = a[k] + (b[k] - a[k]) * j * 0.1f;
+				u[k] = d[k] - c[k];
+				w[k] = x[k] - c[k];
+			}
+			s = CLAMP (0.f, DotProduct (w, u) / q_max (DotProduct (u, u), 1e-3f), 1.f);
+			VectorMA (w, -s, u, w);
+			if (VectorLength (w) > ra + (rb - ra) * j * 0.1f + rc + (rd - rc) * s + 6.f)
+				continue;
+			o->state = FELL_FREE;
+			o->calm = 0.0;
+			o->squashed = false;
+			FellMoves (o, true);
+			break;
+		}
+	}
 }
 
 /*
@@ -2058,11 +2334,22 @@ static fell_t *FellBegun (int prop, int stem)		// a tree as pieces: one for each
 	fell_t				*p, *first = NULL;
 	int					i, place;
 	float				c = cosf (DEG2RAD (q->yaw)), s = sinf (DEG2RAD (q->yaw));
+	vec3_t				hill;
 
 	if (q->fell)
 		return &fell[q->fell - 1];
-	if (prop >= fpa_numown || !(t = FellTree (q->name)))
+	if (!(t = FellTree (q->name, q->size)))
 		return NULL;
+	if (prop >= fpa_numown)
+	{	// one of the wide land's: from now on it is the map's own
+		if ((prop = FellPlace (q)) < 0)
+			return NULL;
+		FPA_WoodTake (q->origin[0], q->origin[1]);
+		q->name[0] = 0;
+		q->ent.model = NULL;
+		q = &fpa_props[prop];
+		FPA_PlantMoved ();
+	}
 	for (i = 0; i < t->numstems; i++)
 	{
 		place = i ? FellPlace (q) : prop;
@@ -2089,6 +2376,11 @@ static fell_t *FellBegun (int prop, int stem)		// a tree as pieces: one for each
 				p->turn[2][j] = v[2] * cosf (DEG2RAD (l)) + x[2] * sinf (DEG2RAD (l)) + a[2] * k;
 			}
 		}
+		FellSlope (p->org[0], p->org[1], p->slope);
+		VectorSet (hill, -0.15f * CLAMP (-0.7f, p->slope[0], 0.7f), -0.15f * CLAMP (-0.7f, p->slope[1], 0.7f), 0.f);
+		FellTurnBack (p->turn, hill, hill);
+		p->hill[0] = hill[0];
+		p->hill[1] = hill[1];
 		FellBody (p);
 		FellTrunk (p);
 		FellMesh (p);
@@ -2096,26 +2388,241 @@ static fell_t *FellBegun (int prop, int stem)		// a tree as pieces: one for each
 		if (i == stem)
 			first = p;
 	}
+	q->size = 0;		// (its own mesh is as large as it is)
 	return first;
+}
+
+static float FellNearRay (const float *o, const float *d, const float *a, const float *b, float *t)		// how near a look passes to an edge, and where along it
+{
+	vec3_t	u, w;
+	float	bb, cc, s, den;
+
+	VectorSubtract (b, a, u);
+	VectorSubtract (a, o, w);
+	bb = DotProduct (d, u);
+	cc = DotProduct (u, u);
+	den = cc - bb * bb;
+	s = den > 1e-5f ? CLAMP (0.f, (bb * DotProduct (d, w) - DotProduct (u, w)) / den, 1.f) : 0.f;
+	VectorMA (w, s, u, w);
+	*t = DotProduct (w, d);
+	VectorMA (w, -*t, d, w);
+	return VectorLength (w);
+}
+
+/*
+=============
+FellLimb
+
+A bough that is struck becomes a piece that grows on the one it grew on: a small tree of its own, read from the
+same triangles turned so that it stands upright, so all that goes for a trunk goes for it. It is drawn with the
+piece it grows on, and moves with it, till it is cut through. NULL: too small for that.
+=============
+*/
+static fell_t *FellLimb (fell_t *p, int part)
+{
+	const felltree_t	*t = p->tree;
+	felltree_t	*l;
+	fell_t		*c;
+	int			i, j, k, n, m, *map, was = fpa_props[p->prop].fell;
+	float		(*at)[3], best = 1e9f, len = 0.f, d, tip[3] = {0.f, 0.f, 0.f}, from[3] = {0.f, 0.f, 0.f}, mid[4] = {0.f}, turn[3][3];
+	vec3_t		x, y, z;
+
+	map = (int *) malloc (t->numparts * sizeof (int));
+	for (i = n = 0; i < t->numparts; i++)
+	{	// all that hangs on it
+		map[i] = -1;
+		if (p->gone[i] || t->part[i].trunk)
+			continue;
+		for (j = i, k = 0; j >= 0 && j != part && k < 16; k++)
+			j = t->part[j].on;
+		if (j == part)
+			map[i] = n++;
+	}
+	at = (float (*)[3]) malloc (t->numtris * 3 * sizeof (*at));
+	for (i = m = 0; i < t->numtris; i++)
+		for (j = 0; j < 3; j++)
+		{
+			VectorCopy (t->tri[i].p[j], at[i * 3 + j]);
+			if (map[t->tri[i].part] >= 0)
+			{
+				FellBent (p, at[i * 3 + j]);
+				m += !j;
+			}
+		}
+	// where it grows
+	for (i = 0; i < t->numtris * 3; i++)
+	{
+		if (t->tri[i / 3].part != part)
+			continue;
+		for (k = 0; k < t->numtris; k++)
+			for (j = 0; j < 3 && t->tri[k].part == t->part[part].on; j++)
+			{
+				float	s;
+				VectorSubtract (t->tri[k].p[(j + 1) % 3], t->tri[k].p[j], x);
+				VectorSubtract (t->tri[i / 3].p[i % 3], t->tri[k].p[j], y);
+				s = CLAMP (0.f, DotProduct (x, y) / q_max (DotProduct (x, x), 1e-4f), 1.f);
+				VectorMA (y, -s, x, y);
+				if ((d = DotProduct (y, y)) < best)
+				{
+					best = d;
+					VectorCopy (at[i], from);
+				}
+			}
+	}
+	for (i = 0; i < t->numtris * 3 && best < 1e9f; i++)
+		if (t->tri[i / 3].part == part)
+		{
+			VectorSubtract (at[i], from, x);
+			if ((d = VectorLength (x)) > len)
+			{
+				len = d;
+				VectorCopy (at[i], tip);
+			}
+		}
+	VectorSubtract (tip, from, z);
+	VectorNormalize (z);
+	for (i = 0; i < t->numtris * 3; i++)
+	{	// its foot's middle
+		if (t->tri[i / 3].part != part)
+			continue;
+		VectorSubtract (at[i], from, x);
+		if (DotProduct (x, z) > 0.12f * len)
+			continue;
+		VectorAdd (mid, at[i], mid);
+		mid[3] += 1.f;
+	}
+	if (len < 4.f || mid[3] < 1.f || !(l = (felltree_t *) calloc (1, sizeof (*l))))
+	{
+		free (map);
+		free (at);
+		return NULL;
+	}
+	VectorScale (mid, 1.f / mid[3], mid);
+	VectorSubtract (mid, from, x);
+	VectorMA (mid, -DotProduct (x, z), z, from);
+	VectorSet (x, fabsf (z[0]) < 0.7f, fabsf (z[0]) >= 0.7f, 0.f);
+	CrossProduct (z, x, y);
+	VectorNormalize (y);
+	CrossProduct (y, z, x);
+	for (i = 0; i < 3; i++)
+	{
+		turn[i][0] = x[i];
+		turn[i][1] = y[i];
+		turn[i][2] = z[i];
+	}
+	q_strlcpy (l->name, t->name, sizeof (l->name));
+	l->size = t->size;
+	l->kind = t->kind;
+	l->numstems = 1;
+	l->numparts = n;
+	l->numtris = m;
+	l->part = (fellpart_t *) calloc (n, sizeof (*l->part));		// (kept till the game ends: the light's thread may read it, and it is small)
+	l->tri = (felltri_t *) malloc (m * sizeof (*l->tri));
+	for (i = m = 0; i < t->numtris; i++)
+	{
+		felltri_t	*q = &l->tri[m];
+		if (map[t->tri[i].part] < 0)
+			continue;
+		m++;
+		*q = t->tri[i];
+		q->part = map[q->part];
+		for (j = 0; j < 3; j++)
+		{
+			FellToModel (from, turn, at[i * 3 + j], q->p[j]);
+			FellTurnBack (turn, q->n[j], q->n[j]);
+			l->high = q_max (l->high, q->p[j][2]);
+		}
+	}
+	for (i = 0; i < t->numparts; i++)
+	{
+		fellpart_t	*q = &l->part[q_max (map[i], 0)];
+		if (map[i] < 0)
+			continue;
+		*q = t->part[i];
+		q->stem = 0;
+		q->on = i == part ? -1 : map[q->on];
+		q->trunk = i == part;
+		FellTip (l, map[i]);
+	}
+	for (i = 0; i < n; i++)
+	{	// how far out on it: the nearest of its triangles
+		if (l->part[i].on != map[part])
+			continue;
+		for (best = 1e9f, j = 0; j < l->numtris * 3; j++)
+			for (k = 0; k < l->numtris * 3 && l->tri[j / 3].part == i; k++)
+			{
+				if (l->tri[k / 3].part != map[part])
+					continue;
+				VectorSubtract (l->tri[j / 3].p[j % 3], l->tri[k / 3].p[k % 3], x);
+				if ((d = DotProduct (x, x)) < best)
+				{
+					best = d;
+					l->part[i].at = l->tri[k / 3].p[k % 3][2];
+				}
+			}
+	}
+	for (i = 0; i < n; i++)
+	{
+		for (j = i, k = 0; l->part[j].on >= 0 && l->part[j].on != map[part] && k < 16; k++)
+			j = l->part[j].on;
+		l->part[i].at = l->part[j].at;
+	}
+	free (at);
+	FellStems (l);
+	c = FellNew (p->prop, l, 0);
+	fpa_props[p->prop].fell = was;
+	if (c)
+	{
+		for (i = 0; i < t->numparts; i++)
+			if (map[i] >= 0)
+				p->gone[i] = 1;
+		c->rooted = true;
+		c->mother = (int) (p - fell) + 1;
+		VectorCopy (from, c->m_org);
+		memcpy (c->m_turn, turn, sizeof (turn));
+		c->m_at = t->part[part].at;
+		c->squashed = p->squashed;
+		FellFollow (p);
+		FellBody (c);
+		Con_DPrintf ("FPA: a bough of %s: %d parts, %.0f long, %.1f kg\n", t->name, n, len, c->weight);
+	}
+	free (map);
+	return c;
 }
 
 static void FellTears (fell_t *p, float area, const vec3_t at);
 static void FellGo (fell_t *p, float at)		// the trunk gives way there
 {
-	fell_t	*u = FellPart (p, at, p->rooted);
+	fell_t	*u;
 
+	fell_busy = (int) (p - fell);
+	u = FellPart (p, at, p->rooted);
+	fell_busy = -1;
 	if (!u)
 		return;
+	if (p->mother)
+	{	// cut off, it no longer weighs on what it grew on
+		fell_t	*m = &fell[p->mother - 1];
+		int		i;
+		for (i = 0; i < m->tree->numparts; i++)
+			if (m->gone[i] == 1 && m->tree->part[i].at == p->m_at)
+				m->gone[i] = 2;
+		FellBody (m);
+	}
 	if (p->rooted)
 	{
 		u->state = FELL_HANGS;
+		u->gust = p->gust;
+		u->blows = p->gust > 0.f ? sv.qcvm.time + 4.0 : 0.0;
 		VectorCopy (p->push, u->push);
 		VectorCopy (p->pushat, u->pushat);
 		u->pushes = p->pushes;
 	}
 	else
-	{	// a log off a trunk that lies
-		u->state = p->state = FELL_FREE;
+	{	// a log off a trunk that lies, or hangs yet
+		u->state = FELL_FREE;
+		if (p->state != FELL_HANGS)
+			p->state = FELL_FREE;
 		u->stump = -1;
 		u->numthreads = 0;
 		u->calm = p->calm = 0.0;
@@ -2125,14 +2632,20 @@ static void FellGo (fell_t *p, float at)		// the trunk gives way there
 		FellMoves (u, true);
 	}
 	p->pushes = 0.f;
+	FellWake (p);
+	FellWake (u);
+	if (FellLong (u) < 2.5f || u->weight < 0.1f)
+		FellGone (u, true);
+	if (!p->rooted && (FellLong (p) < 2.5f || p->weight < 0.1f))
+		FellGone (p, true);
 }
 
 // a trunk is struck from the side: it bends, and if that is more than it bears it snaps, where that is most
 static void FellStruck (int prop, const float *at, const float *f)
 {
 	fpaprop_t			*q = &fpa_props[prop];
-	const felltree_t	*t = FellTree (q->name);
 	fell_t				*p = q->fell ? &fell[q->fell - 1] : NULL;
+	const felltree_t	*t = p ? p->tree : q->name[0] ? FellTree (q->name, q->size) : NULL;
 	float				h = at[2] - q->z, side = hypotf (f[0], f[1]), z, r, mid[2], worst = 0.f, where = 0.f, bears;
 
 	if (!t || prop >= fpa_numown || (p && p->state != FELL_STANDS))
@@ -2160,19 +2673,30 @@ static void FellStrikes (fell_t *p, fellpush_t *b, float dt, qboolean often)
 	const float	stiff = 230.f;
 	float		k0 = p->weight * stiff * stiff * 0.12f, damp = p->weight * stiff * 0.10f, a[3], c[3], ra, rb;
 	int			i, k;
+	vec3_t		down = {p->slope[0], p->slope[1], -1.f};
+	float		low;
 
+	FellTurnBack (p->turn, down, down);
+	low = hypotf (down[0], down[1]) > 0.3f ? atan2f (down[1], down[0]) : 0.f;
 	for (i = 0; i < p->numpoints; i++)
 	{
 		float	w[3], v[3], n[3], f[3], deep = 0.f, fn, vn, speed, z, k1, damp1;
 		if (p->point[i].spent)
 			continue;
+		if (!p->point[i].crown)
+		{	// it is round: one of a ring's is always undermost, so it rolls
+			p->point[i].p[0] = p->point[i].ring[0] + cosf (low + p->point[i].ring[2]) * p->point[i].r;
+			p->point[i].p[1] = p->point[i].ring[1] + sinf (low + p->point[i].ring[2]) * p->point[i].r;
+		}
 		FellToWorld (p->org, p->turn, p->point[i].p, w);
 		z = FellGround (w[0], w[1]);
 		if (z > -1e5f && w[2] < z)
 		{
 			float	s[2] = {0.f, 0.f};
 			if (FPA_LandZ (w[0], w[1]) > -1e5f)
-				FPA_LandSlope (w[0], w[1], s);
+				FellSlope (w[0], w[1], s);
+			else
+				memcpy (s, p->slope, sizeof (s));
 			VectorSet (n, -s[0], -s[1], 1.f);
 			VectorNormalize (n);
 			deep = (z - w[2]) * n[2];
@@ -2386,7 +2910,7 @@ static void FellMove (fell_t *p, float frame, edict_t *ent)
 	float		dt = hangs ? 1.f / 2400.f : 1.f / 1200.f, gust = 1.f, lean;
 	fellpush_t	b;
 	int			i, k, n;
-	float		held = 0.f;
+	float		held = 0.f, thick, steep;
 
 	frame = q_min (frame, 0.05f);
 	n = q_max (1, (int) ceilf (frame / dt));
@@ -2394,6 +2918,15 @@ static void FellMove (fell_t *p, float frame, edict_t *ent)
 	if (sv.qcvm.time - p->looked > 0.5 || p->looked > sv.qcvm.time)
 		FellNear (p);
 	gust = 0.7f + 0.9f * FellNoise ((float) sv.qcvm.time * 0.6f, 3.f, 1.f);
+	if (sv.qcvm.time < p->blows)
+		gust = q_max (gust, p->gust);
+	{
+		float	at[3], mid[2];
+		FellToWorld (p->org, p->turn, p->mid, at);
+		FellSlope (at[0], at[1], p->slope);
+		steep = hypotf (p->slope[0], p->slope[1]);
+		thick = FellMid (&p->tree->stem[p->stem], p->mid[2], mid);
+	}
 	if (hangs || p->calm > 0.f)
 	{
 		FellBegin (p, &b);
@@ -2431,7 +2964,12 @@ static void FellMove (fell_t *p, float frame, edict_t *ent)
 		}
 		FellStrikes (p, &b, dt, !(i & 1));
 		if (p->numpoints && b.f[2] > -FELL_GRAVITY * p->weight * 0.5f)
-			VectorScale (p->spin, 1.f - (VectorLength (p->vel) < 10.f && !hangs ? 5.f : 0.6f) * dt, p->spin);		// (what rolls comes to rest)
+		{	// what rolls comes to rest: the turf gives under it, about a tenth of its weight. On a slope steeper than that it goes on
+			float	l = VectorLength (p->spin), lose = 0.10f * p->weight * FELL_GRAVITY * thick * dt;
+			VectorScale (p->spin, 1.f - (VectorLength (p->vel) < 10.f && !hangs && p->stump < 0 ? 0.6f + 4.4f * CLAMP (0.f, 1.5f - steep / 0.10f, 1.f) : 0.6f) * dt, p->spin);
+			if (!hangs && p->stump < 0)
+				VectorScale (p->spin, q_max (0.f, 1.f - lose / q_max (l, 1e-3f)), p->spin);
+		}
 		FellEnd (p, &b, dt);
 	}
 	for (i = 0; i < p->numthreads; i++)
@@ -2459,6 +2997,34 @@ static void FellMove (fell_t *p, float frame, edict_t *ent)
 		p->calm = 0.0;
 	else
 		p->calm += frame;
+	if (p->calm > 0.4 && p->nudged < 30 && (p->stump >= 0 ? p->turn[2][2] > 0.6f && !fell[p->stump].cutlow : p->turn[2][2] > 0.96f && FellLong (p) > 8.f * thick))
+	{	// cut through, or all but, it doesn't stand on its stump like a post: what still holds parts, and it goes the way it is heaviest
+		float	all = 0.f, still = 0.f, mid[3], w[3], c[3], l;
+		for (i = 0; i < p->numthreads; i++)
+		{
+			all += p->thread[i].area;
+			still += p->thread[i].holds ? p->thread[i].area : 0.f;
+		}
+		mid[2] = p->lo;
+		l = FellMid (&p->tree->stem[p->stem], p->lo, mid);
+		if (still < 0.12f * all && p->mid[2] - p->lo > 3.f * l)
+		{
+			for (i = 0; i < p->numthreads; i++)
+				p->thread[i].holds = false;
+			FellToWorld (p->org, p->turn, mid, w);
+			FellToWorld (p->org, p->turn, p->mid, c);
+			w[0] = c[0] - w[0] + FPA_Rand (-1.f, 1.f);
+			w[1] = c[1] - w[1] + FPA_Rand (-1.f, 1.f);
+			w[2] = 0.f;
+			VectorNormalize (w);
+			p->nudged++;
+			VectorScale (w, (0.06f + 0.02f * p->nudged) * FELL_GRAVITY * p->weight, p->push);
+			VectorCopy (c, p->pushat);
+			p->pushes = 0.6f;
+			p->calm = 0.0;
+			return;
+		}
+	}
 	if (p->calm > 0.7)
 	{
 		VectorCopy (vec3_origin, p->vel);
@@ -2583,89 +3149,157 @@ static const felltool_t fell_tools[] = {	// how deep in units, how long its edge
 	{"sword", 1.0f, 13.f, 7.f, 0.15f, 28.f, 30.f, 0.06f},
 	{"shovel", 0.7f, 5.f, 16.f, 0.9f, 10.f, 20.f, 0.2f}};
 static int	fell_tool;
-static struct { int prop, stem; float at[3], world[3], dist; } fell_aim = {-1};
+typedef struct { int prop, piece, stem, part; float at[3], world[3], dist; } fellaim_t;
+static fellaim_t	fell_hollow;			// where a look goes through what has been cut out of a stem, nearest to what is left of it
+static float	fell_hollowoff;
+static fellaim_t	fell_aim = {-1};		// piece: and one, 0 not cut yet; part: a bough, -1 the stem
 
 static float FellGauss (void)
 {
 	return (FPA_Rand (-1.f, 1.f) + FPA_Rand (-1.f, 1.f) + FPA_Rand (-1.f, 1.f)) * 0.8f;
 }
 
+// the first wood a look meets of one piece, or of a tree that is whole (piece 0)
+static void FellLookAt (const fell_t *p, int prop, int piece, const float *eye, const float *fwd, float *best)
+{
+	const felltree_t	*t = p->tree;
+	fell_t	c = {0};
+	vec3_t	o, d, x;
+	int		i, j;
+
+	if (!piece)
+	{
+		c = *p;
+		p = &c;
+	}
+	FellToModel (p->org, (float (*)[3]) p->turn, eye, o);
+	FellTurnBack ((float (*)[3]) p->turn, fwd, d);
+	for (j = piece ? p->stem : 0; j < (piece ? p->stem + 1 : t->numstems); j++)
+	{
+		const fellstem_t	*s = &t->stem[j];
+		float	step, far_ = 4.f, end = *best;
+		c.stem = j;
+		if (fabsf (d[2]) > 1e-4f)
+		{	// from where it comes in between its ends
+			float	a = (s->z0 - o[2]) / d[2], b = (s->top - o[2]) / d[2];
+			far_ = q_max (far_, q_min (a, b) - 0.2f);
+			end = q_min (end, q_max (a, b) + 0.2f);
+		}
+		else if (o[2] < s->z0 || o[2] > s->top)
+			continue;
+		for (; far_ < end; far_ += step)
+		{
+			float	mid[2], r, near_, away, off;
+			VectorMA (o, far_, d, x);
+			r = FellMid (s, x[2], mid);
+			away = hypotf (x[0] - mid[0], x[1] - mid[1]);
+			near_ = CLAMP (0.f, 3.5f - 0.5f * r, 3.5f);		// the edge is a hand long: a thin stem it passes close to is struck too
+			step = away - 2.f * r - near_;
+			if (step > 1.f)
+			{
+				step = q_max (0.5f, step * 0.6f);
+				continue;
+			}
+			step = 0.35f;
+			if (x[2] < s->z0 || x[2] > s->top || x[2] < p->lo || x[2] > p->hi)
+				continue;
+			if ((off = FellSolid (p, x)) >= near_)
+			{
+				if (piece && away < r && off < fell_hollowoff)
+				{
+					fell_hollowoff = off;
+					fell_hollow.prop = prop;
+					fell_hollow.piece = piece;
+					fell_hollow.stem = j;
+					fell_hollow.part = -1;
+					fell_hollow.dist = far_;
+					VectorCopy (x, fell_hollow.at);
+				}
+				continue;
+			}
+			if (away > r && near_ > 0.f)
+			{
+				x[0] = mid[0] + (x[0] - mid[0]) * 0.9f * r / away;
+				x[1] = mid[1] + (x[1] - mid[1]) * 0.9f * r / away;
+			}
+			*best = far_;
+			fell_aim.prop = prop;
+			fell_aim.piece = piece;
+			fell_aim.stem = j;
+			fell_aim.part = -1;
+			VectorCopy (x, fell_aim.at);
+			break;
+		}
+	}
+	// its boughs and twigs, not its leaves
+	for (i = 0; i < t->numtris; i++)
+	{
+		const fellpart_t	*q = &t->part[t->tri[i].part];
+		vec3_t	a[3];
+		float	f;
+		if (!q->wood || q->trunk || (piece && !FellHas (p, t->tri[i].part, 1)))
+			continue;
+		VectorSubtract (t->tri[i].p[0], o, x);
+		f = DotProduct (x, d);
+		if (f > *best + 40.f || f < -40.f || DotProduct (x, x) - f * f > 40.f * 40.f)
+			continue;
+		for (j = 0; j < 3; j++)
+		{
+			VectorCopy (t->tri[i].p[j], a[j]);
+			FellBent (p, a[j]);
+		}
+		for (j = 0; j < 3; j++)
+			if (FellNearRay (o, d, a[j], a[(j + 1) % 3], &f) < 1.6f && f > 4.f && f < *best)
+			{
+				*best = f;
+				fell_aim.prop = prop;
+				fell_aim.piece = piece;
+				fell_aim.stem = q->stem;
+				fell_aim.part = t->tri[i].part;
+			}
+	}
+}
+
 // the first wood a look meets within reach
 static qboolean FellLook (const float *eye, const float *fwd, float reach)
 {
-	int		i, j;
+	int		i;
 	float	best = reach;
 
 	fell_aim.prop = -1;
-	for (i = 0; i < fpa_numown && fpa_planted; i++)
+	fell_hollowoff = 8.f;
+	for (i = 0; i < fpa_numprops && fpa_planted; i++)
 	{
 		const fpaprop_t		*q = &fpa_props[i];
-		const felltree_t	*t;
-		fell_t				plain, *p;
-		vec3_t				o, d, x;
-		float				far_;
-		if (!q->name[0] || q->up || !strncmp (q->name, "stone_", 6) || !strncmp (q->name, "weed_", 5))
+		fell_t				plain;
+		if (!q->name[0] || q->up || q->fell || !strncmp (q->name, "stone_", 6) || !strncmp (q->name, "weed_", 5) || hypotf (q->origin[0] - eye[0], q->origin[1] - eye[1]) > reach + 160.f)
 			continue;
-		if (!q->fell && hypotf (q->origin[0] - eye[0], q->origin[1] - eye[1]) > reach + 40.f)
+		memset (&plain, 0, sizeof (plain));
+		if (!(plain.tree = FellTree (q->name, q->size)))
 			continue;
-		if (q->fell && (fell[q->fell - 1].state == FELL_FREE || VectorLength (fell[q->fell - 1].vel) > 20.f))
+		VectorSet (plain.org, q->origin[0], q->origin[1], q->z);
+		plain.turn[0][0] = plain.turn[1][1] = cosf (DEG2RAD (q->yaw));
+		plain.turn[1][0] = sinf (DEG2RAD (q->yaw));
+		plain.turn[0][1] = -plain.turn[1][0];
+		plain.turn[2][2] = 1.f;
+		plain.lo = -1e5f;
+		plain.hi = 1e5f;
+		FellLookAt (&plain, i, 0, eye, fwd, &best);
+	}
+	for (i = 0; i < FELL_PIECES; i++)
+	{
+		const fell_t	*p = &fell[i];
+		vec3_t			d;
+		if (!p->state || VectorLength (p->vel) > 60.f || (p->state != FELL_STANDS && sv.qcvm.time - p->born < 0.15))		// (not what this very stroke has cut off)
 			continue;
-		if (!(t = FellTree (q->name)))
-			continue;
-		if (q->fell)
-			p = &fell[q->fell - 1];
-		else
-		{
-			p = &plain;
-			memset (p, 0, offsetof (fell_t, numzones) + sizeof (int));
-			p->tree = t;
-			VectorSet (p->org, q->origin[0], q->origin[1], q->z);
-			p->turn[0][0] = p->turn[1][1] = cosf (DEG2RAD (q->yaw));
-			p->turn[1][0] = sinf (DEG2RAD (q->yaw));
-			p->turn[0][1] = -p->turn[1][0];
-			p->turn[0][2] = p->turn[1][2] = p->turn[2][0] = p->turn[2][1] = 0.f;
-			p->turn[2][2] = 1.f;
-		}
-		FellToModel (p->org, p->turn, eye, o);
-		FellTurnBack (p->turn, fwd, d);
-		for (j = q->fell ? p->stem : 0; j < (q->fell ? p->stem + 1 : t->numstems); j++)
-		{
-			const fellstem_t	*s = &t->stem[j];
-			float	step;
-			p->stem = j;
-			for (far_ = 4.f; far_ < best; far_ += step)
-			{
-				float	mid[2], r, near_, away;
-				VectorMA (o, far_, d, x);
-				if (x[2] < s->z0 - 60.f || x[2] > s->top + 60.f)
-					break;
-				r = FellMid (s, x[2], mid);
-				away = hypotf (x[0] - mid[0], x[1] - mid[1]);
-				near_ = CLAMP (0.f, 3.5f - 0.5f * r, 3.5f);		// the edge is a hand long: a thin stem it passes close to is struck too
-				step = away - 2.f * r - near_;
-				if (step > 1.f)
-				{
-					step = q_max (0.5f, step * 0.6f);
-					continue;
-				}
-				step = 0.35f;
-				if (x[2] < s->z0 || x[2] > s->top || FellSolid (p, x) >= near_)
-					continue;
-				if (away > r && near_ > 0.f)
-				{
-					x[0] = mid[0] + (x[0] - mid[0]) * 0.9f * r / away;
-					x[1] = mid[1] + (x[1] - mid[1]) * 0.9f * r / away;
-				}
-				best = far_;
-				fell_aim.prop = i;
-				fell_aim.stem = j;
-				VectorCopy (x, fell_aim.at);
-				break;
-			}
-		}
+		VectorSubtract (p->org, eye, d);
+		if (VectorLength (d) < p->tree->high + reach + 60.f)
+			FellLookAt (p, p->prop, i + 1, eye, fwd, &best);
 	}
 	fell_aim.dist = best;
-	VectorMA (eye, best, fwd, fell_aim.world);
+	if (fell_aim.prop < 0 && fell_hollowoff < 8.f)
+		fell_aim = fell_hollow;		// into the open cut: what still holds there is what it strikes
+	VectorMA (eye, fell_aim.dist, fwd, fell_aim.world);
 	return fell_aim.prop >= 0;
 }
 
@@ -2682,6 +3316,33 @@ static qboolean FellEdge (const fell_t *p, const fellcut_t *c, const float *x)
 		VectorMA (o, -0.5f * e * e / (c->wide * 1.3f), c->in, o);
 		if (FellSolid (p, o) < 0.f)
 			return true;
+	}
+	return false;
+}
+
+// from beside the wood into it: the edge is long, and what is left may be a strip off to one side
+static qboolean FellToWood (const fell_t *p, float *x)
+{
+	int		i, k;
+
+	for (i = 0; i < 24; i++)
+	{
+		float	d = FellSolid (p, x), g[3], l;
+		if (d < -0.1f)
+			return true;
+		for (k = 0; k < 3; k++)
+		{
+			vec3_t	y;
+			VectorCopy (x, y);
+			y[k] += 0.35f;
+			g[k] = FellSolid (p, y);
+			y[k] -= 0.7f;
+			g[k] -= FellSolid (p, y);
+		}
+		l = VectorNormalize (g);
+		if (l < 1e-4f || fabsf (d) > 50.f)
+			return false;
+		VectorMA (x, -0.7f * (d + 0.25f), g, x);
 	}
 	return false;
 }
@@ -2752,10 +3413,49 @@ static void FellUnder (void)
 	}
 }
 
-static void FellStroke (const float *eye, const float *look, qboolean aimed)
+static int	fell_through;		// twigs this stroke has gone through
+
+static fell_t *FellAimed (void)		// what he strikes, as a piece; NULL: a twig, and it is off
+{
+	fell_t		*p = fell_aim.piece ? &fell[fell_aim.piece - 1] : FellBegun (fell_aim.prop, fell_aim.stem), *c;
+	float		mid[2], r, l;
+
+	if (!p || fell_aim.part < 0)
+		return p;
+	c = FellLimb (p, fell_aim.part);
+	if (!c)
+	{
+		const float	up[3] = {0.f, 0.f, 1.f};
+		int		i, j, k;
+		for (i = 0; i < p->tree->numparts; i++)
+		{
+			for (j = i, k = 0; j >= 0 && j != fell_aim.part && k < 16; k++)
+				j = p->tree->part[j].on;
+			if (j == fell_aim.part)
+				p->gone[i] = 2;
+		}
+		FellBits (p, fell_aim.world, up, 40.f, 40.f, 3, 5, 0, 0.5f, 0.f);
+		FellMesh (p);
+		FPA_PlantMoved ();
+		return NULL;
+	}
+	FellToModel (c->org, c->turn, fell_aim.world, fell_aim.at);
+	fell_aim.at[2] = CLAMP (c->tree->stem[0].z0 + 0.3f, fell_aim.at[2], c->tree->stem[0].top - 0.3f);
+	r = FellMid (&c->tree->stem[0], fell_aim.at[2], mid);
+	l = hypotf (fell_aim.at[0] - mid[0], fell_aim.at[1] - mid[1]);
+	if (l > 0.9f * r)
+	{
+		fell_aim.at[0] = mid[0] + (fell_aim.at[0] - mid[0]) * 0.9f * r / l;
+		fell_aim.at[1] = mid[1] + (fell_aim.at[1] - mid[1]) * 0.9f * r / l;
+	}
+	return c;
+}
+
+static qboolean FellStroke (const float *eye, const float *look, qboolean aimed, float power)		// true: it met wood
 {
 	const felltool_t	*tool = &fell_tools[fell_tool];
 	static qboolean		under;
+	float		dealt;
 	fell_t		*p;
 	fellcut_t	c;
 	vec3_t		from, fwd, axis = {0.f, 0.f, 1.f}, in, dir;
@@ -2767,21 +3467,25 @@ static void FellStroke (const float *eye, const float *look, qboolean aimed)
 	for (i = 0; i < 3; i++)
 		fwd[i] = look[i] + off * FellGauss ();
 	VectorNormalize (fwd);
-	if (!FellLook (eye, fwd, FELL_REACH) || !(p = FellBegun (fell_aim.prop, fell_aim.stem)))
+	if (!FellLook (eye, fwd, FELL_REACH))
 	{
 		Con_DPrintf ("FPA: a stroke at nothing: %d, from %.0f %.0f %.0f toward %.2f %.2f %.2f\n", fell_aim.prop, eye[0], eye[1], eye[2], fwd[0], fwd[1], fwd[2]);
-		return;
+		return false;
 	}
+	if (!(p = FellAimed ()))
+		return fell_through++ < 3 ? FellStroke (eye, fwd, true, 0.9f * power) : true;
 	memset (&c, 0, sizeof (c));
 	VectorCopy (fell_aim.at, c.at);
 	FellTurnBack (p->turn, fwd, in);
+	in[2] = 0.f;
+	if (VectorLength (in) < 0.2f)		// (at its end)
+		VectorSet (in, 1.f, 0.f, 0.f);
 	{	// into the trunk's middle more than along the look
 		float	mid[2], x, y, l;
 		FellMid (&p->tree->stem[p->stem], c.at[2], mid);
 		x = mid[0] - c.at[0];
 		y = mid[1] - c.at[1];
 		l = q_max (hypotf (x, y), 0.5f);
-		in[2] = 0.f;
 		VectorNormalize (in);
 		in[0] = in[0] * 0.75f + 0.25f * x / l;
 		in[1] = in[1] * 0.75f + 0.25f * y / l;
@@ -2801,7 +3505,9 @@ static void FellStroke (const float *eye, const float *look, qboolean aimed)
 	VectorNormalize (c.edge);
 	CrossProduct (c.in, c.edge, c.flat);
 	c.wide = tool->wide;
-	c.deep = tool->deep * CLAMP (0.4f, fpa_axestrength.value, 2.5f) * (0.8f + 0.2f * skill) * FPA_Rand (0.8f, 1.2f) / p->tree->kind->hard;
+	dealt = power;
+	power *= CLAMP (0.4f, fpa_axestrength.value, 2.5f) * (0.8f + 0.2f * skill) * FPA_Rand (0.8f, 1.2f) / p->tree->kind->hard;	// the blow against how hard the wood is
+	c.deep = tool->deep * power;
 	{	// short chops at a thin trunk, a full swing at a thick one
 		float	mid[2], swing = CLAMP (0.6f, powf (FellMid (&p->tree->stem[p->stem], c.at[2], mid) / 8.f, 1.5f), 2.3f);
 		c.deep *= swing;
@@ -2809,15 +3515,27 @@ static void FellStroke (const float *eye, const float *look, qboolean aimed)
 	}
 	c.thick = DEG2RAD (tool->thick);
 	c.rough = tool->rough;
+	FellToWood (p, c.at);
 	FellLands (p, eye, fwd, &c);
-	FellCarve (p, &c);
-	if (FPA_Rand (0.f, 1.f) < tool->chunk)
-	{	// it wrenches a chunk out
-		c.thick = DEG2RAD (38.f);
-		c.wide = FPA_Rand (2.f, 4.f);
-		c.deep *= 0.9f;
-		c.rough = 1.2f;
+	{	// bark is tough and has to be got through first; in the open cut a blow that is harder than the wood splits a chunk off beside it, larger the more it is so
+		float	mid[2], r = FellMid (&p->tree->stem[p->stem], c.at[2], mid), bark = p->tree->kind->bark * r, over = 0.f;
+		if (FellOuter (&p->tree->stem[p->stem], c.at) > -bark - 0.4f)
+			c.deep = q_max (0.3f * c.deep, c.deep - 1.6f * bark);
+		else
+			over = CLAMP (0.f, (power - 0.6f) * 1.4f, 1.5f);
 		FellCarve (p, &c);
+		if (FPA_Rand (0.f, 1.f) < q_max (tool->chunk, fell_tool ? 0.f : over))
+		{
+			fellcut_t	k = c;
+			k.thick = DEG2RAD (32.f + 10.f * over);
+			k.wide = fell_tool ? FPA_Rand (2.f, 4.f) : c.wide * FPA_Rand (0.45f, 0.75f);
+			k.deep *= 0.9f;
+			k.rough = 1.2f;
+			for (i = 0; i < 3; i++)
+				k.at[i] += c.edge[i] * FPA_Rand (-0.2f, 0.2f) * c.wide;
+			FellCarve (p, &k);
+			c.thick = k.thick;		// (so much more flies off)
+		}
 	}
 	p->strokes++;
 	// chips
@@ -2837,27 +3555,53 @@ static void FellStroke (const float *eye, const float *look, qboolean aimed)
 			if (p->thread[i].holds && FellSolid (p, (float[3]) {p->thread[i].x, p->thread[i].y, p->thread[i].up}) >= 0.f)
 				p->thread[i].holds = false;
 		p->calm = 0.0;
-		FellMesh (p);
-		return;
 	}
-	share = FellWeakest (p, &at);
+	at = c.at[2];
+	share = FellWeakest (p, &at, p->rooted ? 1e6f : 6.f + 2.f * FellMid (&p->tree->stem[p->stem], at, dir));		// (a lying one doesn't bend at its other cuts)
 	// his weight is behind it: some 400 newtons, for most of a second
 	FellTurn (p->turn, in, dir);
-	VectorScale (dir, 28.f * q_min (400.f, 4.f * p->weight), p->push);		// (a light piece jumps aside, it isn't thrown)
+	VectorScale (dir, 28.f * q_min (400.f, (p->rooted ? 4.f : 1.5f) * p->weight), p->push);		// (a light piece jumps aside, it isn't thrown)
 	VectorCopy (fell_aim.world, p->pushat);
 	p->pushat[2] += 14.f;
 	p->pushes = 0.7f;
+	if (!p->rooted)
+	{
+		float	mid[2], r = FellMid (&p->tree->stem[p->stem], c.at[2], mid), left = FellLeft (p);
+		if (left < 0.25f || (FellLong (p) < 2.4f * r + 4.f && left < 0.65f))
+		{	// too short to be cut across, it flies to pieces
+			Con_DPrintf ("FPA: %s: a short piece goes to chips\n", p->tree->name);
+			FellGone (p, true);
+			FPA_PlantMoved ();
+			return true;
+		}
+		if (p->state == FELL_LIES)
+		{	// what lies hollow moves under a blow
+			float	x[3];
+			FellToWorld (p->org, p->turn, p->mid, x);
+			if (x[2] - FellGround (x[0], x[1]) > 1.8f * r)
+			{
+				p->state = FELL_FREE;
+				p->calm = 0.0;
+				p->squashed = false;
+				FellMoves (p, true);
+			}
+		}
+	}
 	Con_DPrintf ("FPA: %s stroke %d of the %s, %.1f up, %.1f deep: %.0f%% still holds at %.1f\n", p->tree->name, p->strokes, tool->name, c.at[2], c.deep, 100.f * share, at);
 	a = p->hi - at;
-	if (share < 0.999f && (p->rooted ? share < 0.01f || FellBreaks (p, FellZone (p, at - 0.1f, at + 0.1f), at, 1.f) : share < 0.12f) && a > 0.f)
+	if (share < 0.999f && (p->rooted ? share < 0.01f || FellBreaks (p, FellZone (p, at - 0.1f, at + 0.1f), at, 1.f) : share < 0.15f) && a > 0.f)
 	{
+		float	mid[2], r = FellMid (&p->tree->stem[p->stem], at, mid);
 		FellGo (p, at);
 		FellUnder ();
-		return;
+		if (r < 1.3f && share < 0.01f && fell_through++ < 3)
+			FellStroke (eye, fwd, true, 0.8f * dealt);		// (a twig doesn't stop it)
+		return true;
 	}
 	FellMesh (p);
 	FellUnder ();
 	FPA_PlantMoved ();
+	return true;
 }
 
 /*
@@ -2873,8 +3617,11 @@ progs/v_axe (game/tools/axe_blend.py): 33 frames for a trunk that stands, as man
 #define AXE_RAISE		0.375f		// where in it the axe waits, and lands (axe_blend.py RAISE, HIT)
 #define AXE_HIT			0.5f
 #define AXE_AIMS		0.22f		// held so long he takes aim
+#define AXE_SWING		0.85f		// seconds, in a fight; where in it the blade lands (F_HIT)
+#define AXE_LANDS		0.42f
 #define AXE_ARMS		29.f		// from the eye to the edge as it lands; for the rest he steps in
-static struct { qboolean out, on, pressed, above, aims, struck; float t, held, dist; vec3_t look; string_t was; } fell_axe;
+static struct { qboolean out, on, pressed, above, aims, struck, wood, met, fight; float t, held, dist; vec3_t look; string_t was; } fell_axe;
+static qboolean	fell_fights;		// the attack button swings it as in a fight instead of chopping (user, 2026-12-27: X, as with the shovel)
 
 static qboolean FellEyes (vec3_t eye, vec3_t fwd)
 {
@@ -2886,6 +3633,40 @@ static qboolean FellEyes (vec3_t eye, vec3_t fwd)
 	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
 	AngleVectors (ent->v.v_angle, fwd, right, up);
 	return true;
+}
+
+// what but wood the blade would meet: a wall, a stone, the ground; how far, 0 nothing
+static float FellBlocked (const vec3_t eye, const vec3_t look)
+{
+	vec3_t	end;
+	trace_t	trace;
+
+	VectorMA (eye, AXE_ARMS + 8.f, look, end);
+	trace = SV_Move ((float *) eye, vec3_origin, vec3_origin, end, MOVE_NORMAL, svs.clients[0].edict);
+	return trace.fraction < 1.f ? q_max (trace.fraction * (AXE_ARMS + 8.f), 1.f) : 0.f;
+}
+
+// the blade gets there: true if something stops it
+static qboolean FellLand (const vec3_t eye, const vec3_t look, qboolean aimed, float power)
+{
+	float	d;
+	vec3_t	at;
+
+	if (FellStroke (eye, look, aimed, power))
+		return true;
+	if ((d = FellBlocked (eye, look)) <= 0.f)
+		return false;
+	VectorMA (eye, d, look, at);
+	if (fabsf (at[2] - FellGround (at[0], at[1])) < 4.f)
+		FPA_GroundDust (at, 0.4f, 3.f);
+	return true;
+}
+
+qboolean FPA_AxeMode (void)		// false: it isn't in the hands
+{
+	if (fell_axe.out && !fell_axe.on)
+		fell_fights = !fell_fights;
+	return fell_axe.out;
 }
 
 void FPA_AxeAway (void)
@@ -2940,9 +3721,26 @@ static void FellAxeFrame (edict_t *ent)
 		if (fell_axe.pressed && fell_axe.struck && fell_axe.held >= AXE_AIMS)
 			return;		// (a held button aims once)
 		fell_axe.on = fell_axe.pressed = true;
-		fell_axe.aims = fell_axe.struck = false;
+		fell_axe.fight = fell_fights;
+		fell_axe.aims = fell_axe.struck = fell_axe.met = fell_axe.wood = false;
 		fell_axe.t = fell_axe.held = 0.f;
 		fell_axe.dist = 0.f;
+	}
+	if (fell_axe.fight)
+	{
+		fell_axe.t += host_frametime / AXE_SWING;
+		if (fell_axe.t >= AXE_LANDS && !fell_axe.struck)
+		{
+			fell_axe.struck = true;
+			fell_through = 0;
+			fell_axe.met = FellLand (eye, fwd, false, 0.6f);
+		}
+		if (fell_axe.t >= 1.f)
+		{
+			fell_axe.on = false;
+			fell_axe.t = 0.f;
+		}
+		return;
 	}
 	if (!fell_axe.struck && fell_axe.t <= AXE_RAISE)
 	{	// where to, still
@@ -2956,9 +3754,14 @@ static void FellAxeFrame (edict_t *ent)
 		fell_axe.dist = 0.f;
 		if (FellLook (eye, fwd, FELL_REACH))
 		{
-			const fpaprop_t	*q = &fpa_props[fell_aim.prop];
 			fell_axe.dist = fell_aim.dist;
-			fell_axe.above = q->fell && fabsf (fell[q->fell - 1].turn[2][2]) < 0.7f;
+			fell_axe.above = (fell_aim.piece && fabsf (fell[fell_aim.piece - 1].turn[2][2]) < 0.7f) || fell_aim.part >= 0;
+		}
+		fell_axe.wood = fell_axe.dist > 0.f;
+		if (!fell_axe.wood)
+		{
+			fell_axe.dist = FellBlocked (eye, fwd);
+			fell_axe.above = fwd[2] < -0.5f;
 		}
 	}
 	fell_axe.t += host_frametime / AXE_STROKE;
@@ -2967,7 +3770,8 @@ static void FellAxeFrame (edict_t *ent)
 	if (fell_axe.t >= AXE_HIT && !fell_axe.struck)
 	{
 		fell_axe.struck = true;
-		FellStroke (eye, fell_axe.look, fell_axe.aims);
+		fell_through = 0;
+		fell_axe.met = FellLand (eye, fell_axe.look, fell_axe.aims, 1.f);
 	}
 	if (fell_axe.t >= 1.f)
 	{
@@ -2978,14 +3782,28 @@ static void FellAxeFrame (edict_t *ent)
 
 float FPA_AxeFrame (void)		// of its model; -1 not in the hands
 {
-	return !fell_axe.out ? -1.f : fell_axe.on ? q_min (fell_axe.t, 1.f) * 32.f + (fell_axe.above ? 33.f : 0.f) : 0.f;
+	float	t = q_min (fell_axe.t, 1.f);
+
+	if (!fell_axe.out)
+		return -1.f;
+	if (!fell_axe.on)
+		return 0.f;
+	if (fell_axe.fight)
+	{	// struck, it springs back the way it came
+		if (fell_axe.met)
+			t = t < 0.62f ? AXE_LANDS - (t - AXE_LANDS) * 0.6f : 0.30f * (1.f - (t - 0.62f) / 0.38f);
+		return 100.f + t * 32.f;
+	}
+	if (fell_axe.struck && !fell_axe.met)
+		return (fell_axe.above ? 83.f : 66.f) + (q_max (t, AXE_HIT) - AXE_HIT) * 32.f;		// on past the mark
+	return t * 32.f + (fell_axe.above ? 33.f : 0.f);
 }
 
 float FPA_AxeLean (void)
 {
 	float	u, d;
 
-	if (!fell_axe.on || fell_axe.dist <= 0.f)
+	if (!fell_axe.on || fell_axe.fight || fell_axe.dist <= 0.f)
 		return 0.f;
 	u = CLAMP (0.f, (fell_axe.t - 0.2f) / (AXE_HIT - 0.2f), 1.f);
 	d = CLAMP (0.f, (0.95f - fell_axe.t) / 0.3f, 1.f);
@@ -2995,7 +3813,7 @@ float FPA_AxeLean (void)
 // how long, in shares of the distance, the bite would be where he aims; 0 he doesn't aim at wood
 float FPA_AxeAim (void)
 {
-	return fell_axe.on && fell_axe.aims && !fell_axe.struck && fell_axe.dist > 0.f ? fell_tools[fell_tool].wide / fell_axe.dist : 0.f;
+	return fell_axe.on && fell_axe.aims && !fell_axe.struck && fell_axe.wood ? fell_tools[fell_tool].wide / fell_axe.dist : 0.f;
 }
 
 /*
@@ -3063,11 +3881,13 @@ static void FPA_FellFrame (edict_t *ent)
 	{
 		fell_t	*p = &fell[i];
 		float	at, sum = 0.f, w[3];
-		if (p->state == FELL_STANDS && p->rooted && !p->cuttop && p->numzones && (at = 0.f, FellWeakest (p, &at) < 0.5f))
+		if (p->state == FELL_STANDS && p->rooted && !p->cuttop && p->numzones && (at = 0.f, FellWeakest (p, &at, 1e6f) < 0.5f))
 		{	// a gust may do the rest
 			p->pushes = 0.f;
-			if (FellBreaks (p, FellZone (p, at - 0.1f, at + 0.1f), at, FPA_Rand (0.8f, 1.7f)))
+			p->gust = FPA_Rand (0.8f, 1.7f);
+			if (FellBreaks (p, FellZone (p, at - 0.1f, at + 0.1f), at, p->gust))
 				FellGo (p, at);
+			p->gust = 0.f;
 			return;		// (one at a time)
 		}
 		if (p->state != FELL_LIES)
@@ -3091,7 +3911,7 @@ static void FPA_FellFrame (edict_t *ent)
 
 static int FPA_FellPlaces (void)
 {
-	return FELL_PIECES;
+	return FELL_PLACES;
 }
 
 static qboolean FPA_FellDigs (const fpaprop_t *p)		// a small stump comes out as a small tree does
@@ -3103,6 +3923,7 @@ static qboolean FPA_FellDigs (const fpaprop_t *p)		// a small stump comes out as
 static void FPA_FellSet (const fpaprop_t *p)
 {
 	VectorSet (fell[p->fell - 1].org, p->origin[0], p->origin[1], p->z);
+	FellFollow (&fell[p->fell - 1]);
 }
 
 // each unit a cut piece's surface passes through, for the light's grid (FPA_PlantBits)
@@ -3124,9 +3945,12 @@ static void FPA_FellBits (const fpaprop_t *p, const byte *skin, const mdl_t *m, 
 			VectorCopy (s->tri[i][j], x);
 			if (i >= s->numwhole)
 			{	// round a cut only the trunk's core: the grid is too coarse for a notch, and would leave it black
-				FellMid (stem, x[2], mid);
-				x[0] = mid[0] + (x[0] - mid[0]) * 0.35f;
-				x[1] = mid[1] + (x[1] - mid[1]) * 0.35f;
+				float	r = FellMid (stem, x[2], mid);
+				if (hypotf (x[0] - mid[0], x[1] - mid[1]) < 1.6f * r)		// (a bough's cuts are as they are)
+				{
+					x[0] = mid[0] + (x[0] - mid[0]) * 0.35f;
+					x[1] = mid[1] + (x[1] - mid[1]) * 0.35f;
+				}
 			}
 			FellToWorld (org, (float (*)[3]) p->turn, x, q[j]);
 			q[j][3] = s->tri[i][j][3];
@@ -3169,18 +3993,19 @@ static void FPA_Chop_f (void)
 	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
 	AngleVectors (ent->v.v_angle, fwd, right, up);
 	PR_PushQCVM (&sv.qcvm, &was);
-	FellStroke (eye, fwd, Cmd_Argc () > 1);
+	fell_through = 0;
+	FellStroke (eye, fwd, Cmd_Argc () > 1, 1.f);
 	PR_PopQCVM (was);
 }
 
-// testing: stands beside the longest trunk that lies near, looking at its middle
+// testing: stands beside the longest trunk that lies near, looking at its middle; fpa_logtest short: the shortest
 static void FPA_LogTest_f (void)
 {
 	int		i, best = -1;
-	float	a[3], b[3], ra, rb, l, most = 0.f, x, y;
+	float	a[3], b[3], ra, rb, l, most = Cmd_Argc () > 1 ? 1e6f : 0.f, x, y;
 
 	for (i = 0; i < FELL_PIECES; i++)
-		if (fell[i].state >= FELL_FREE && FellStemLine (fell[i].prop, a, b, &ra, &rb) && (l = hypotf (a[0] - b[0], a[1] - b[1])) > most)
+		if (fell[i].state >= FELL_FREE && FellStemLine (fell[i].prop, a, b, &ra, &rb) && ((l = FellLong (&fell[i])) > most) == (Cmd_Argc () < 2))
 		{
 			most = l;
 			best = i;
@@ -3192,8 +4017,113 @@ static void FPA_LogTest_f (void)
 	}
 	x = a[0] + (b[0] - a[0]) * 0.3f;
 	y = a[1] + (b[1] - a[1]) * 0.3f;
-	l = 30.f / q_max (most, 1.f);
-	Cbuf_InsertText (va ("setpos %.1f %.1f %.1f %.1f %.1f 0\n", x + (b[1] - a[1]) * l, y - (b[0] - a[0]) * l, FellGround (x, y) + 24.f + 6.f, 58.f, RAD2DEG (atan2f (b[0] - a[0], -(b[1] - a[1])))));
+	if (hypotf (a[0] - b[0], a[1] - b[1]) < 0.5f)
+		b[1] = a[1] + 0.5f;		// (as good as round)
+	l = 30.f / hypotf (a[0] - b[0], a[1] - b[1]);
+	most = a[2] + (b[2] - a[2]) * 0.3f;
+	Cbuf_InsertText (va ("setpos %.1f %.1f %.1f %.1f %.1f 0\n", x + (b[1] - a[1]) * l, y - (b[0] - a[0]) * l, most + 24.f, RAD2DEG (atan2f (46.f, 30.f)), RAD2DEG (atan2f (b[0] - a[0], -(b[1] - a[1])))));
+}
+
+// testing: beside the longest piece again, looking at one of its boughs, another each time; and what pieces there are
+static void FPA_LimbTest_f (void)
+{
+	static int	n;
+	int			i, k, best = -1, num = 0;
+	float		most = 0.f;
+	vec3_t		at, eye;
+
+	for (i = 0; i < FELL_PIECES; i++)
+		if (fell[i].state >= FELL_FREE && FellLong (&fell[i]) > most)
+		{
+			most = FellLong (&fell[i]);
+			best = i;
+		}
+	for (i = 0; best >= 0 && i < 200; i++)
+	{
+		const fell_t	*p = &fell[best];
+		k = (n + i) % p->tree->numparts;
+		if (!FellHas (p, k, 1) || !p->tree->part[k].wood)
+			continue;
+		n = k + 7;
+		for (num = 0; p->tree->tri[num].part != k; num++)
+			;
+		VectorCopy (p->tree->tri[num].p[0], at);
+		FellBent (p, at);
+		FellToWorld (p->org, (float (*)[3]) p->turn, at, at);
+		VectorSet (eye, at[0] - 30.f, at[1], at[2] + 34.f);
+		Cbuf_InsertText (va ("setpos %.1f %.1f %.1f %.1f 0 0\n", eye[0], eye[1], eye[2] - 22.f, RAD2DEG (atan2f (eye[2] - at[2], 30.f))));
+		return;
+	}
+	Con_Printf ("no bough\n");
+}
+
+// testing: beside a tree of the wide land, one on the steepest ground, looking at its foot; fpa_woodtest again: the same one, from the side
+static float	fell_steepest[4];
+static void FellSteeper (const char *name, float x, float y, float z, float yaw, float size)
+{
+	float	s[2], l;
+
+	(void) yaw;
+	FellSlope (x, y, s);
+	l = hypotf (s[0], s[1]);
+	if (l <= fell_steepest[3] || l > 0.6f || size < 0.8f || strstr (name, "_1") || strstr (name, "_2") || strstr (name, "_3"))
+		return;
+	VectorSet (fell_steepest, x, y, z);
+	fell_steepest[3] = l;
+}
+
+static void FPA_WoodTest_f (void)
+{
+	static float	at[4];
+	int				i;
+	float			steep = -1.f, s[2];
+
+	for (i = fpa_numown; i < fpa_numprops && Cmd_Argc () < 2; i++)
+	{
+		const fpaprop_t	*q = &fpa_props[i];
+		const felltree_t	*t;
+		if (!q->name[0] || hypotf (q->origin[0] - svs.clients[0].edict->v.origin[0], q->origin[1] - svs.clients[0].edict->v.origin[1]) > 3000.f || !(t = FellTree (q->name, q->size)) || t->high < 120.f)
+			continue;
+		FellSlope (q->origin[0], q->origin[1], s);
+		if (hypotf (s[0], s[1]) <= steep)
+			continue;
+		steep = hypotf (s[0], s[1]);
+		VectorSet (at, q->origin[0], q->origin[1], q->z);
+		at[3] = RAD2DEG (atan2f (s[1], s[0]));
+	}
+	if (steep < 0.f && Cmd_Argc () < 2)
+	{	// none so near: off to where one stands
+		vec3_t	lo = {-6000.f, -6000.f, -4096.f}, hi = {6000.f, 6000.f, 4096.f};
+		fell_steepest[3] = 0.f;
+		FPA_WoodIn (lo, hi, FellSteeper);
+		Con_Printf ("the steepest wood, %.2f, at %.0f %.0f %.0f\n", fell_steepest[3], fell_steepest[0], fell_steepest[1], fell_steepest[2]);
+		Cbuf_InsertText (va ("setpos %.0f %.0f %.0f 0 0 0\n", fell_steepest[0] + 60.f, fell_steepest[1], fell_steepest[2] + 60.f));
+		return;
+	}
+	if (steep >= 0.f)
+		Con_Printf ("a tree on a slope of %.2f at %.0f %.0f %.0f, uphill %.0f\n", steep, at[0], at[1], at[2], at[3]);
+	s[0] = DEG2RAD (at[3] + 90.f);
+	s[1] = Cmd_Argc () > 1 ? (float) atof (Cmd_Argv (1)) : 52.f;
+	i = (int) RAD2DEG (atan2f (24.f, s[1]));
+	Cbuf_InsertText (va ("setpos %.1f %.1f %.1f %d %.1f 0\n", at[0] + cosf (s[0]) * s[1], at[1] + sinf (s[0]) * s[1], q_max (at[2], FellGround (at[0] + cosf (s[0]) * s[1], at[1] + sinf (s[0]) * s[1])) + 24.f, i, at[3] - 90.f));
+}
+
+static void FPA_FellTilt_f (void)		// fpa_felltilt <rise east> <rise north> <x> <y>
+{
+	int		i;
+
+	for (i = 0; i < 4; i++)
+		fell_tilt[i] = (float) atof (Cmd_Argv (1 + i));
+}
+
+static void FPA_Pieces_f (void)
+{
+	int		i;
+
+	for (i = 0; i < FELL_PIECES; i++)
+		if (fell[i].state)
+			Con_Printf ("piece %d of %s: state %d, on %d, %.1f long, %.2f kg, %.0f%% of it left, at %.0f %.0f %.0f, up %.2f, speed %.1f\n", i, fell[i].tree->name, fell[i].state, fell[i].mother - 1, FellLong (&fell[i]), fell[i].weight, 100.f * FellLeft (&fell[i]),
+				fell[i].org[0], fell[i].org[1], fell[i].org[2], fell[i].turn[2][2], VectorLength (fell[i].vel));
 }
 
 static void FPA_ChopTool_f (void)
@@ -3212,6 +4142,10 @@ static void FPA_FellInit (void)
 	Cmd_AddCommand ("fpa_axe", FPA_Axe_f);
 	Cmd_AddCommand ("fpa_logtest", FPA_LogTest_f);
 	Cmd_AddCommand ("fpa_choptool", FPA_ChopTool_f);
+	Cmd_AddCommand ("fpa_limbtest", FPA_LimbTest_f);
+	Cmd_AddCommand ("fpa_pieces", FPA_Pieces_f);
+	Cmd_AddCommand ("fpa_woodtest", FPA_WoodTest_f);
+	Cmd_AddCommand ("fpa_felltilt", FPA_FellTilt_f);
 	Cmd_AddCommand ("fpa_fellage", FPA_FellAge_f);
 	Cvar_RegisterVariable (&fpa_axeskill);
 	Cvar_RegisterVariable (&fpa_axestrength);

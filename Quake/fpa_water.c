@@ -26,6 +26,7 @@ static struct
 {
 	qboolean	on;
 	int			w, h;				// corners
+	float		*rock;				// how high a stone that lies there stands over the land: it is its bed (FPA_WaterStones)
 	float		*d, *qx, *qy;		// depth; what runs to the next corner east, north, square units a second
 	float		(*show)[4];			// as drawn: surface, depth, speed east and north
 	float		(*calm)[4];			// its surface and depth without the waves, and the snow heaped up there (fpa_land.snow): what the lying snow is shaped by
@@ -85,7 +86,7 @@ static void FPA_WaterRound (void);
 static void FPA_WaterStep (float dt)
 {
 	int		x, y, i, k, w = fpa_water.w, h = fpa_water.h;
-	float	*d = fpa_water.d, *qx = fpa_water.qx, *qy = fpa_water.qy, (*v)[4] = fpa_land.v, k1 = dt / FPA_LAND_CELL;
+	float	*d = fpa_water.d, *qx = fpa_water.qx, *qy = fpa_water.qy, (*v)[4] = fpa_land.v, *r = fpa_water.rock, k1 = dt / FPA_LAND_CELL;
 	static int	(*span)[2], room;
 
 	if (room < h)
@@ -105,9 +106,9 @@ static void FPA_WaterStep (float dt)
 		for (x = span[y][0], i = y * w + x; x <= span[y][1]; x++, i++)
 		{
 			if (x < w - 1)
-				qx[i] = d[i] > 0.f || d[i + 1] > 0.f ? FPA_WaterFace (qx[i], v[i][0], d[i], v[i + 1][0], d[i + 1], dt) : 0.f;
+				qx[i] = d[i] > 0.f || d[i + 1] > 0.f ? FPA_WaterFace (qx[i], v[i][0] + r[i], d[i], v[i + 1][0] + r[i + 1], d[i + 1], dt) : 0.f;
 			if (y < h - 1)
-				qy[i] = d[i] > 0.f || d[i + w] > 0.f ? FPA_WaterFace (qy[i], v[i][0], d[i], v[i + w][0], d[i + w], dt) : 0.f;
+				qy[i] = d[i] > 0.f || d[i + w] > 0.f ? FPA_WaterFace (qy[i], v[i][0] + r[i], d[i], v[i + w][0] + r[i + w], d[i + w], dt) : 0.f;
 		}
 	FPA_WaterRound ();
 	// no corner gives more than it has
@@ -142,8 +143,8 @@ static void FPA_WaterStep (float dt)
 				{
 					i = y * w + x;
 					if (!s->flow)
-						d[i] = q_min (d[i], q_max (s->level - v[i][0], 0.f));
-					else if (v[i][0] < s->level)
+						d[i] = q_min (d[i], q_max (s->level - v[i][0] - r[i], 0.f));
+					else if (v[i][0] + r[i] < s->level)
 					{
 						if (!pass)
 							n++;
@@ -207,6 +208,7 @@ void FPA_WaterLoad (const byte *file, int size)
 	double	t = Sys_DoubleTime ();
 
 	free (fpa_water.d);
+	free (fpa_water.rock);
 	free (fpa_water.qx);
 	free (fpa_water.qy);
 	free (fpa_water.show);
@@ -220,6 +222,7 @@ void FPA_WaterLoad (const byte *file, int size)
 	fpa_water.w = fpa_land.w + 1;
 	fpa_water.h = fpa_land.h + 1;
 	fpa_water.d = (float *) calloc (n, sizeof (float));
+	fpa_water.rock = (float *) calloc (n, sizeof (float));
 	fpa_water.qx = (float *) calloc (n, sizeof (float));
 	fpa_water.qy = (float *) calloc (n, sizeof (float));
 	fpa_water.home = (byte *) calloc (n, 1);
@@ -250,12 +253,48 @@ void FPA_WaterLoad (const byte *file, int size)
 
 /*
 =============
+FPA_WaterStones
+
+The stones that lie on the land are in its way: it runs round them, piles up before them, falls over
+the low ones. Once, when they are there (fpa_link.c FPA_StonesLoad)
+=============
+*/
+void FPA_WaterStones (void)
+{
+	int		x, y, i, n = 0;
+	double	t = Sys_DoubleTime ();
+
+	if (!fpa_water.on || !fpa_water.springs)
+		return;
+	for (y = 0, i = 0; y < fpa_water.h; y++)
+	{
+		float	at = fpa_land.org[1] + y * FPA_LAND_CELL;
+		FPA_StonesNear (-1e6f, at - 1.f, 1e6f, at + 1.f);
+		for (x = 0; x < fpa_water.w; x++, i++)
+		{
+			float	up = 0.f;
+			if (fpa_water.row[y][1] >= 0 && x >= fpa_water.row[y][0] - 1 && x <= fpa_water.row[y][1] + 1)
+				up = q_max (0.f, FPA_StoneZ (fpa_land.org[0] + x * FPA_LAND_CELL, at) - fpa_land.v[i][0]);
+			fpa_water.rock[i] = up;
+			fpa_water.d[i] = q_max (0.f, fpa_water.d[i] - up);
+			n += up > 0.f;
+		}
+	}
+	for (i = 0; i < 900 && n; i++)
+		FPA_WaterStep (WATER_STEP);
+	Con_DPrintf ("FPA: stones in the water on %d corners, %.0f ms\n", n, (Sys_DoubleTime () - t) * 1000.0);
+}
+
+/*
+=============
 FPA_WaterShow
 
 As drawn: eased, so a wave a square wide isn't a jerk; and past its edge the surface goes on
 level under the bank, so it meets the land where it should and not at a square's corner
 =============
 */
+#define WATER_LIES(i)	(fpa_water.show[i][1] > (fpa_water.rock[i] > 0.f ? 1.5f : 0.f))		// (a film on a stone's top is only wet stone)
+
 static void FPA_WaterShow (void)
 {
 	int		x, y, i, j, k, w = fpa_water.w, h = fpa_water.h, x0 = w, x1 = -1, y0 = h, y1 = -1;
@@ -277,14 +316,14 @@ static void FPA_WaterShow (void)
 	for (y = 0, i = 0; y < h; y++)
 		for (x = 0; x < w; x++, i++)
 		{
-			float	*s = fpa_water.show[i], z = fpa_land.v[i][0], sum = 0.f;
+			float	*s = fpa_water.show[i], z = fpa_land.v[i][0] + fpa_water.rock[i], sum = 0.f;
 			int		n = 0;
-			if (s[1] > 0.f)
+			if (WATER_LIES (i) && fpa_water.rock[i] <= 0.f)
 			{
 				s[0] = z + s[1];
 				continue;
 			}
-			s[0] = z - 3.f;
+			s[0] = fpa_land.v[i][0] - 3.f;
 			if (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1)
 				continue;
 			for (k = 0; k < 9; k++)
@@ -293,14 +332,14 @@ static void FPA_WaterShow (void)
 				if (xx < 0 || yy < 0 || xx >= w || yy >= h)
 					continue;
 				j = yy * w + xx;
-				if (fpa_water.show[j][1] > 0.f)
+				if (WATER_LIES (j))
 				{
-					sum += fpa_land.v[j][0] + fpa_water.show[j][1];
+					sum += fpa_land.v[j][0] + fpa_water.rock[j] + fpa_water.show[j][1];
 					n++;
 				}
 			}
-			if (n)
-				s[0] = q_min (sum / n, z - 0.02f);
+			if (n)		// (at a stone it stands level: the stone's own shape makes the line)
+				s[0] = fpa_water.rock[i] > 0.f ? sum / n : q_min (sum / n, z - 0.02f);
 		}
 }
 
@@ -860,7 +899,7 @@ float FPA_WaterZ (float x, float y)
 		float	share = ((k & 1) ? x - ix : ix + 1 - x) * ((k >> 1) ? y - iy : iy + 1 - y) + 1e-3f;
 		if (fpa_water.d[i] < WATER_WET)
 			continue;
-		sum += share * (fpa_land.v[i][0] + fpa_water.d[i]);
+		sum += share * (fpa_land.v[i][0] + fpa_water.rock[i] + fpa_water.d[i]);
 		all += share;
 	}
 	return all > 0.f ? sum / all : FPA_NO_LAND;

@@ -456,7 +456,7 @@ static void FPA_TossUp_f (void)
 
 static void FPA_ShovelMode_f (void)
 {
-	if (fpa_shovel)
+	if (!FPA_AxeMode () && fpa_shovel)
 		fpa_shovelswings = !fpa_shovelswings;
 }
 

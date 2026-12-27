@@ -11,6 +11,7 @@ of the License, or (at your option) any later version.
 #ifndef FPA_WATER_H
 #define FPA_WATER_H
 
+void		FPA_WaterStones (void);		// the stones of the land lie in it from now on
 void		FPA_WaterLoad (const byte *file, int size);	// what follows the heights in a .land file; none: dry
 void		FPA_WaterFrame (float rain, float table);	// runs it on to now: how hard it rains 0-1, how high the ground water stands 0-1
 void		FPA_DrawWater (void);

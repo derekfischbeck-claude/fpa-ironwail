@@ -116,6 +116,39 @@ static float WoodDice (unsigned *seed)
 	return (*seed >> 8 & 0xffff) / 65536.f;
 }
 
+// places whose tree has been cut and is the map's own since (fpa_fell.c)
+static int	wood_taken[256][2], wood_numtaken;
+
+static qboolean WoodTaken (int x, int y)
+{
+	int		i;
+
+	for (i = 0; i < wood_numtaken; i++)
+		if (wood_taken[i][0] == x && wood_taken[i][1] == y)
+			return true;
+	return false;
+}
+
+void FPA_WoodTake (float x, float y)
+{
+	const float	step = (float) WOOD_WIDE / WOOD_ROW;
+	int			at[2] = {(int) floorf (x / step), (int) floorf (y / step)}, c[2] = {(int) floorf (x / WOOD_WIDE), (int) floorf (y / WOOD_WIDE)};
+
+	if (wood_numtaken < (int) countof (wood_taken))
+	{
+		wood_taken[wood_numtaken][0] = at[0];
+		wood_taken[wood_numtaken++][1] = at[1];
+	}
+	woods[WoodAt (c[1]) * WOOD_ACROSS + WoodAt (c[0])].made = false;
+}
+
+qboolean FPA_WoodGone (float x, float y)
+{
+	const float	step = (float) WOOD_WIDE / WOOD_ROW;
+
+	return WoodTaken ((int) floorf (x / step), (int) floorf (y / step));
+}
+
 // the trees of one stretch
 // the tree of place x, y, if one stands there
 static qboolean WoodPlace (int x, int y, fartree_t *t)
@@ -130,7 +163,7 @@ static qboolean WoodPlace (int x, int y, fartree_t *t)
 	at[0] = (x + WoodDice (&seed)) * step;
 	at[1] = (y + WoodDice (&seed)) * step;
 	thick = WoodDice (&seed);
-	if (!FPA_FarWood (at[0], at[1], &wood) || thick >= wood.thick)
+	if (!FPA_FarWood (at[0], at[1], &wood) || thick >= wood.thick || WoodTaken (x, y))
 		return false;
 	z = FPA_FarZ (at[0], at[1]);
 	kind = WoodDice (&seed);
@@ -281,6 +314,7 @@ void FPA_TreesFrame (void)
 		char	path[64];
 		q_strlcpy (wood_map, cl.worldmodel->name, sizeof (wood_map));
 		memset (woods, 0, sizeof (woods));
+		wood_numtaken = 0;
 		for (i = 0; i < WOOD_KINDS; i++)
 		{
 			q_snprintf (path, sizeof (path), "progs/%s.mdl", wood_names[i]);

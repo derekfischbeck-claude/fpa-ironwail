@@ -1261,6 +1261,9 @@ void FPA_PropsTake (int season)
 	memcpy (fpa_propsets[fpa_props == fpa_propsets[0]], fpa_props, fpa_numown * sizeof (*fpa_props));	// (dug up or set down meanwhile)
 	fpa_props = fpa_propsets[fpa_props == fpa_propsets[0]];
 	fpa_numprops = fpa_nextprops;
+	for (i = fpa_numown; i < fpa_numprops; i++)		// (cut while this set was in the making)
+		if (fpa_props[i].name[0] && FPA_WoodGone (fpa_props[i].origin[0], fpa_props[i].origin[1]))
+			fpa_props[i].name[0] = 0;
 	fpa_wears = season;
 	FPA_PlantsDress ();
 	if (n < i)
@@ -1287,7 +1290,7 @@ void FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, co
 		float	high = own ? p->trunkhigh / 0.7f : p->ent.model ? p->ent.model->maxs[2] * p->size / ENTSCALE_DEFAULT : 0.f, r = own ? p->trunk : CLAMP (3.f, high * 0.022f, 11.f), in = -1.f, out = 1.f;
 		float	lo[3] = {p->origin[0] - r - maxs[0], p->origin[1] - r - maxs[1], p->z - 30.f - maxs[2]}, hi[3] = {p->origin[0] + r - mins[0], p->origin[1] + r - mins[1], p->z + high * 0.7f - mins[2]};
 		int		side = -1;
-		if (own && (p->up || !p->trunk))
+		if (!p->name[0] || (own && (p->up || !p->trunk)))
 			continue;
 		for (k = 0; k < 3; k++)
 		{
@@ -1435,6 +1438,7 @@ static void FPA_StonesLoad (void)
 		l->reach = l->shape->reach * big;
 		fpa_numstones++;
 	}
+	FPA_WaterStones ();
 }
 
 // those that reach into the box are the ones FPA_StoneZ asks, till the next call

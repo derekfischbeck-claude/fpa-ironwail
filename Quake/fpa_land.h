@@ -70,6 +70,8 @@ struct entity_s;
 void		FPA_TreesFrame (void);
 qboolean	FPA_TreeFar (const struct entity_s *e, float dist);
 void		FPA_DrawTrees (void);
+void		FPA_WoodTake (float x, float y);	// the tree there is the map's own from now on
+qboolean	FPA_WoodGone (float x, float y);
 const char	*FPA_WoodName (int i);		// the woods' kinds, NULL after the last
 void		FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*tree) (const char *name, float x, float y, float z, float yaw, float size));	// every tree of the woods between them
 void		FPA_GrassLightUse (int unit);	// gl_rlight.c: the light on the ground round the player, for the wide land
@@ -104,6 +106,7 @@ qboolean	FPA_ShovelAway (void);		// false: his hands are full
 void		FPA_AxeAway (void);			// fpa_fell.c
 float		FPA_AxeFrame (void);
 float		FPA_AxeLean (void);
+qboolean	FPA_AxeMode (void);			// chops, or swings as in a fight; false: it isn't in the hands
 int			FPA_ShovelSkin (void);			// 1 snow on the blade
 
 // gl_rlight.c
