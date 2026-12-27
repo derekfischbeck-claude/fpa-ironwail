@@ -1739,6 +1739,8 @@ void FPA_DigFrame (edict_t *ent)
 			return;
 		if (!FPA_DigAim (ent))
 			return;
+		fpa_dig.much *= 0.75f + 0.6f * RND ();		// no two strokes bring up the same (user, 2026-12-27: "a bit of randomness when digging up any plants or anything")
+		Con_DPrintf ("FPA: a stroke of %.1f\n", fpa_dig.much);
 		fpa_dig.on = fpa_dig.spent = true;
 		fpa_dig.cut = fpa_dig.thrown = false;
 		fpa_dig.got = fpa_dig.t = 0.f;

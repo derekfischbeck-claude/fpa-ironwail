@@ -1814,8 +1814,8 @@ int FPA_PlantSide (int i, float *at, const vec3_t from)
 	}
 	x = at[0] - mid[0];
 	y = at[1] - mid[1];
-	if (x * x + y * y < ball * ball * 0.5f)
-	{	// at the plant itself: this side of it
+	if (x * x + y * y < ball * ball * 0.5f || x * (from[0] - mid[0]) + y * (from[1] - mid[1]) < 0.f)
+	{	// at the plant itself, or past it (one looks at its stem, not its foot): this side of it
 		x = from[0] - mid[0];
 		y = from[1] - mid[1];
 	}
@@ -1842,6 +1842,7 @@ void FPA_PlantCut (int i, int side)
 	if (!p || side >= p->sides || !p->left[side])
 		return;
 	p->left[side]--;
+	Con_DPrintf ("FPA: %s side %d cut, %d left on it\n", p->name, side, p->left[side]);
 	angle = DEG2RAD (side * 360.f / p->sides);		// it settles a little that way
 	p->lean[0] = CLAMP (-7.f, p->lean[0] + cos (angle) * 2.5f, 7.f);
 	p->lean[1] = CLAMP (-7.f, p->lean[1] + sin (angle) * 2.5f, 7.f);
