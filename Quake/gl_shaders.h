@@ -399,6 +399,19 @@ NOISE_FUNCTIONS
 // fpa: the light grid (gl_rlight.c FPA_BuildLightGrid): rgb the surface's
 // color, a = 1 where solid
 #define FPA_GRID_FUNCS \
+"// fpa: every lamp, torch and fire lights every kind of surface by these two: how strongly at d\n"\
+"// units from it (thinning out as it spreads, and nothing at its radius, without an edge), and by\n"\
+"// how squarely it strikes, c the cosine: light that only grazes hardly lights, though what is\n"\
+"// rough (straw, clay, snow, bark) catches more of it than what is smooth\n"\
+"float FPA_LampFall(float d, float radius)\n"\
+"{\n"\
+"	float x = d * d / (radius * radius), edge = max(1. - x, 0.);\n"\
+"	return radius / 256. * 1.1 * edge * edge / (1. + x);\n"\
+"}\n"\
+"float FPA_Facing(float c)\n"\
+"{\n"\
+"	return c > 0. ? 1.5 * c / (c + 0.5) : 0.;\n"\
+"}\n"\
 "// 0 in the world shader's version for maps without thin walls (every level): none of what\n"\
 "// they need is in it, as only its being there costs a lot\n"\
 "#ifndef FPA_THIN\n"\
@@ -1742,15 +1755,37 @@ WORLD_VERTEX_BUFFER
 "	fpa_sunmoon = 0xffffu;\n"\
 "	fpa_since = uint(FPABoxCount.y);\n"\
 "}\n"\
-"// 0-254 how much comes through, and its color again\n"\
-"uint FPA_Pack(bool lit)\n"\
+"// The sun and the moon are discs, not points: what stands near throws a sharp shadow, what stands\n"\
+"// far a soft one, and as they move its edge fades over the ground instead of jumping spot by spot.\n"\
+"// How much of the disc p sees, 0-127; 128 and up: through old glass, 0-126 of it. Three places on\n"\
+"// its rim first: where they agree so does the rest\n"\
+"bool fpa_rough = false, fpa_roughly = false;	// one ray will do for now; and it did\n"\
+"uint FPA_DiscSeen(uint which, vec3 p, vec3 dir)\n"\
 "{\n"\
-"	return lit ? uint(clamp(FPA_Tint.g, 0., 1.) * 254. + 0.5) : 0u;\n"\
+"	fpa_roughly = fpa_roughly || fpa_rough;\n"\
+"	if (fpa_rough)\n"\
+"	{\n"\
+"		bool lit = which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir);\n"\
+"		return !lit ? 0u : FPA_Tint.g < 1. ? 128u + uint(clamp(FPA_Tint.g, 0., 1.) * 126.) : 127u;\n"\
+"	}\n"\
+"	vec3 r = normalize(cross(dir, abs(dir.z) < 0.9 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))) * 0.0175, u = cross(r, dir);\n"\
+"	float seen = 0., glass = 0.;\n"\
+"	for (int i = 0; i < 12; i++)\n"\
+"	{\n"\
+"		float a = i < 3 ? float(i) * 2.0944 : float(i) * 2.39996, m = i < 3 ? 1. : sqrt(float(i - 3) / 9.);\n"\
+"		if (FPA_SkyVisible(p, normalize(dir + (r * cos(a) + u * sin(a)) * m)))\n"\
+"		{\n"\
+"			seen += 1.;\n"\
+"			glass += FPA_Tint.g < 1. ? FPA_Tint.g : 0.;\n"\
+"		}\n"\
+"		if (i == 2 && (seen == 0. || seen == 3.))\n"\
+"			return seen == 0. ? 0u : glass > 0. ? 128u + uint(glass / 3. * 126.) : 127u;\n"\
+"	}\n"\
+"	return glass > 0. ? 128u + uint(glass / 12. * 126.) : uint(seen / 12. * 127. + 0.5);\n"\
 "}\n"\
 "vec3 FPA_Unpack(uint v)\n"\
 "{\n"\
-"	float a = float(v) / 254.;\n"\
-"	return v >= 254u ? vec3(1.) : a * vec3(0.952, 1., 0.833);\n"\
+"	return v < 128u ? vec3(float(v) / 127.) : float(v - 128u) / 126. * vec3(0.952, 1., 0.833);\n"\
 "}\n"\
 "// the sun (which 0) or the moon (8) on p, facing the side it comes from\n"\
 "vec3 FPA_Sky(uint which, vec3 p, vec3 dir)\n"\
@@ -1763,7 +1798,7 @@ WORLD_VERTEX_BUFFER
 "	{\n"\
 "		if (v != 255u)\n"\
 "			FPA_Forget();\n"\
-"		v = FPA_Pack(which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir));\n"\
+"		v = FPA_DiscSeen(which, p, dir);\n"\
 "		fpa_sunmoon = fpa_sunmoon & ~(255u << which) | v << which;\n"\
 "		fpa_learned = !FPA_Beyond(p);	// (off the grid all is taken for open sky: kept, a house would stay lit by it once the grid has come)\n"\
 "	}\n"\
@@ -1774,7 +1809,6 @@ WORLD_VERTEX_BUFFER
 "// seven places up it p sees is kept (a bit each); where the flame is brightest just now says what\n"\
 "// that comes to, so the shadows move with no ray walked again. 128 and up: through old glass, where\n"\
 "// the flame's middle alone tells, or the lead between the panes would blur\n"\
-"bool fpa_rough = false, fpa_roughly = false;	// one ray will do for now; and it did\n"\
 "vec3 FPA_FlameAt(int k)\n"\
 "{\n"\
 "	return k == 3 ? vec3(0.) : vec3(cos(float(k) * 2.4) * 1.8, sin(float(k) * 2.4) * 1.8, float(k - 3) * 2.);\n"\
@@ -2430,7 +2464,7 @@ FPA_LAND_READ
 "		float len = length(d);\n"
 "		if (len >= l.radius || d.z < 0. || FPA_Blocked(l.origin, at))\n"
 "			continue;\n"
-"		light += (l.minlight < 0. ? FPA_FlameFall(-d, p, l.radius, 0.) : (l.radius - len) / 256.) * l.color * (0.4 + 0.6 * d.z / len);\n"
+"		light += (l.minlight < 0. ? FPA_FlameFall(-d, p, l.radius, 0.) : FPA_LampFall(len, l.radius)) * l.color * (0.4 + 0.6 * d.z / len);\n"
 "	}\n"
 "	imageStore(Light_, c, vec4(light, 1.));\n"
 "}\n";
@@ -2684,6 +2718,7 @@ NOISE_FUNCTIONS
 FPA_LAND_READ
 "layout(binding=25) uniform sampler2D FPALandMat;	// earth, sand, stony ground: how much of each shows (fpa_land.h FPA_EARTH)\n"
 "layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c: the water's surface, depth, speed\n"
+"layout(binding=31) uniform sampler2D FPACalmTex;	// without its waves\n"
 "#endif\n"
 "layout(binding=11) uniform sampler2D FPAKeepAtlas;\n"
 "layout(binding=12) uniform sampler2D FPAKeepBounce;\n"
@@ -3013,8 +3048,9 @@ FPA_FIND_SPOT
 "			result.rgb = mix(result.rgb, c * FPA_InHole(fpa_pos), dug);\n"
 "		}\n"
 "		// dark with wet under water and a hand above it\n"
-"		vec4 w = textureLod(FPAWaterTex, ((fpa_pos.xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPAWaterTex, 0)), 0.);\n"
-"		fpa_drowned = w.x > fpa_pos.z;\n"
+"		vec2 fpa_wat = ((fpa_pos.xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPAWaterTex, 0));\n"
+"		vec4 w = textureLod(FPAWaterTex, fpa_wat, 0.);\n"
+"		fpa_drowned = textureLod(FPACalmTex, fpa_wat, 0.).x > fpa_pos.z;\n"
 "		if (w.x > fpa_pos.z - 2.9)\n"
 "			result.rgb *= mix(1., 0.62, smoothstep(-2.8, 0.2, w.x - fpa_pos.z + (n - 0.5) * 2.) * max(max(k.r, k.g), max(k.b, 0.4)));\n"
 "	}\n"
@@ -3176,16 +3212,10 @@ FPA_FIND_SPOT
 "					int j = findLSB(mask);\n"
 "					mask ^= 1u << j;\n"
 "					Light l = Lights[ofs + j];\n"
-"					// mimics R_AddDynamicLights, up to a point\n"
-"					float rad = l.radius;\n"
-"					float dist = dot(l.origin, plane.xyz) - plane.w;\n"
-"					rad -= abs(dist);\n"
-"					float minlight = l.minlight;\n"
-"					if (rad < minlight)\n"
+"					vec3 to = l.origin - fpa_pos;\n"
+"					float d = length(to);\n"
+"					if (d >= l.radius)\n"
 "						continue;\n"
-"					vec3 local_pos = l.origin - plane.xyz * dist;\n"
-"					minlight = rad - minlight;\n"
-"					dist = length(fpa_pos - local_pos);\n"
 "					if (FPAGridSize.w != 0)\n"
 "					{\n"
 "						// fpa: an opaque surface is lit only from its front, and only if\n"
@@ -3200,7 +3230,7 @@ FPA_FIND_SPOT
 "					if (l.minlight < 0.)	// fpa: the player's own light\n"
 "						dynamic_light += FPA_Tint * FPA_FlameFall(fpa_pos - l.origin, fpa_pos, l.radius, -1. - l.minlight) * l.color;\n"
 "					else\n"
-"					dynamic_light += clamp((minlight - dist) / 16.0, 0.0, 1.0) * max(0., rad - dist) / 256. * l.color * FPA_Tint;\n"
+"						dynamic_light += FPA_LampFall(d, l.radius) * FPA_Facing(abs(dot(to, plane.xyz)) / max(d, 1e-3)) * l.color * FPA_Tint;\n"
 "				}\n"
 "			}\n"
 "			fpa_keptlight += dynamic_light;\n"
@@ -3831,7 +3861,7 @@ FPA_SPOTS_BUFFER
 "		float ndl = dot(d, n) / max(len, 1e-3);\n"
 "		if (ndl <= 0. || len >= l.radius || FPA_Blocked(l.origin, p + n + d * (min(FPA_OWN, len * 0.5) / max(len, 1e-3))))\n"
 "			continue;\n"
-"		float fall = l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight) : (l.radius - len) / 256.;\n"
+"		float fall = l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight) : FPA_LampFall(len, l.radius);\n"
 "		dyn += fall * (0.4 + 0.6 * ndl) * l.color * FPA_Tint;\n"
 "	}\n"
 "	total += max(min(dyn, 1. - total), 0.);\n"
@@ -5431,7 +5461,7 @@ FPA_OFF_WALL
 "	fpa_mem = uvec4(0u, 0u, s.fixedA, s.fixedB);\n"
 "	fpa_sunmoon = s.sunmoon & 0xffffu;\n"
 "	fpa_since = s.sunmoon >> 16;\n"
-"	fpa_rough = (s.fixedA & s.fixedB) == ~0u;	// new to the eye: many of them come at once\n"
+"	fpa_rough = (s.fixedA & s.fixedB) == ~0u && fpa_sunmoon == 0xffffu;	// new to the eye: many of them come at once\n"
 "	if ((frame - fpa_since & 0xffffu) >= 60u + (slot & 63u))\n"
 "	{\n"
 "		FPA_Forget();	// (what it knew was a real look: fpa_rough stays)\n"
@@ -5446,6 +5476,8 @@ FPA_OFF_WALL
 "			FPA_Sky(0u, p + n * 2., FPASun.xyz);\n"
 "		if (max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
 "			FPA_Sky(8u, p + n * 2., FPAMoon.xyz);\n"
+"		if (fpa_roughly)\n"
+"			fpa_since = frame - 60u - (slot & 63u) + (slot >> 6 & 15u) & 0xffffu;	// looked at well in a moment\n"
 "		if (fpa_learned)\n"
 "			FPASpots[slot].sunmoon = fpa_since << 16 | fpa_sunmoon;\n"
 "		vec3 bounce = FPAProbeSize.w != 0 ? FPA_Bounce(p + FPA_OffWall(p.xy), normalize(n + vec3(0., 0., 1.))) * FPABounce.x : vec3(0.);	// more of the sky than of what stands beside: that is snow too\n"
@@ -5462,14 +5494,13 @@ FPA_OFF_WALL
 "		float dist = dot(l.origin - p, n);	// lit only from its front\n"
 "		if (dist <= 0.)\n"
 "			continue;\n"
-"		float rad = l.radius - dist;\n"
-"		if (rad < l.minlight)\n"
+"		float d = length(p - l.origin), v;\n"
+"		if (d >= l.radius)\n"
 "			continue;\n"
-"		float d = length(p - (l.origin - n * dist)), v;\n"
 "		if (l.minlight < 0.)	// the player's own light\n"
 "			v = FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight);\n"
 "		else\n"
-"			v = clamp((rad - l.minlight - d) / 16., 0., 1.) * max(0., rad - d) / 256.;\n"
+"			v = FPA_LampFall(d, l.radius) * FPA_Facing(dist / max(d, 1e-3));\n"
 "		if (v <= 0.)\n"
 "			continue;\n"
 "		// fixed lights are numbered from 0.001 on (R_PushDlights)\n"
@@ -5569,11 +5600,7 @@ FPA_GRID_FUNCS
 "		float dist = dot(l.origin - p, n);\n"
 "		if (dist <= 0.)\n"
 "			continue;\n"
-"		float rad = l.radius - dist;\n"
-"		if (rad <= 0.)\n"
-"			continue;\n"
-"		vec3 local = l.origin - n * dist;\n"
-"		float v = max(0., rad - length(p - local)) / 256.;\n"
+"		float d = length(l.origin - p), v = FPA_LampFall(d, l.radius) * FPA_Facing(dist / max(d, 1e-3));\n"
 "		if (v <= 0.)\n"
 "			continue;\n"
 "		if (FPA_Blocked(l.origin, p + n))\n"
@@ -6086,7 +6113,7 @@ FPA_KEEP_FACES
 "			continue;\n"
 "		float s = FPA_FlameFall(p - l.xyz, p, reach, l.w > 0. ? 1. : 0.) * 256. / reach;\n"
 "		if (s > 0.002 && !FPA_Blocked(l.xyz, p + n))\n"
-"			v[i] = s;\n"
+"			v[i] = Job.w == 0 ? s * FPA_Facing(dot(l.xyz - p, n) / length(l.xyz - p)) : s;\n"
 "	}\n"
 "	imageStore(KeepAtlas, ivec2(int(f.tile) % Job.z, int(f.tile) / Job.z) * T + c, v);\n"
 "}\n";
@@ -6132,7 +6159,7 @@ FPA_KEEP_FACES
 ////////////////////////////////////////////////////////////////
 
 static const char fpa_snowshape_compute_shader[] =
-"layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c\n"
+"layout(binding=31) uniform sampler2D FPAWaterTex;	// its calm surface and depth (fpa_water.c FPA_WaterCalm)\n"
 FRAMEDATA_BUFFER
 FPA_LAND_READ
 "layout(local_size_x=8, local_size_y=8) in;\n"
@@ -6348,7 +6375,7 @@ FPA_OFF_WALL
 "				float len = length(d);\n"
 "				if (len >= l.radius || FPA_Blocked(l.origin, p))\n"
 "					continue;\n"
-"				vec3 lit = (l.minlight < 0. ? FPA_FlameFall(-d, p, l.radius, 0.) : (l.radius - len) / 256.) * l.color * FPA_Tint;\n"
+"				vec3 lit = (l.minlight < 0. ? FPA_FlameFall(-d, p, l.radius, 0.) : FPA_LampFall(len, l.radius)) * l.color * FPA_Tint;\n"
 "				float w = lit.r + lit.g + lit.b;\n"
 "				out_dyn += lit;\n"
 "				out_from += d * w / max(len, 1.);\n"
@@ -6443,8 +6470,9 @@ FPA_FIND_SPOT
 "	vec3 total = vec3(0.);\n"
 "#if FPA_SPOTS == 1\n"
 "	uint slot = imageLoad(FPASpotPic, ivec2(gl_FragCoord.xy)).r, sky = FPASpots[slot].sunmoon, light = FPASpotLight[slot];\n"
-"	vec2 seen = vec2(uvec2(sky, sky >> 8) & 255u) / 254.;\n"
-"	vec3 sun = seen.x >= 1. ? vec3(1.) : seen.x * vec3(0.952, 1., 0.833), moon = seen.y >= 1. ? vec3(1.) : seen.y * vec3(0.952, 1., 0.833);	// FPA_Unpack\n"
+"	uvec2 seen = uvec2(sky, sky >> 8) & 255u;	// as FPA_Unpack; 255 not known\n"
+"	vec3 sun = seen.x < 128u ? vec3(float(seen.x) / 127.) : seen.x == 255u ? vec3(1.) : float(seen.x - 128u) / 126. * vec3(0.952, 1., 0.833);\n"
+"	vec3 moon = seen.y < 128u ? vec3(float(seen.y) / 127.) : seen.y == 255u ? vec3(1.) : float(seen.y - 128u) / 126. * vec3(0.952, 1., 0.833);\n"
 "	vec3 bounce = vec3(uvec3(light, light >> 10, light >> 20) & 1023u) / 1023.;\n"
 "	bounce *= bounce;\n"
 "#else\n"
@@ -6469,8 +6497,7 @@ FPA_FIND_SPOT
 "	{\n"
 "		vec3 from = normalize(in_from + vec3(0., 0., max(1. - length(in_from), 0.) + 1e-3));\n"
 "		vec2 ndl = vec2(dot(from, n), dot(from, flat_));\n"
-"		ndl = min(0.5 + ndl, 1.) * smoothstep(0., 0.1, ndl);\n"
-"		vec3 dyn = in_dyn * mix(ndl.x, ndl.y, 0.45);\n"
+"		vec3 dyn = in_dyn * mix(FPA_Facing(ndl.x), FPA_Facing(ndl.y), 0.45);\n"
 "		total += max(min(dyn, 1. - total), 0.);\n"
 "	}\n"
 "	// the open sky lights what faces up best, so drifts show even in flat light\n"
@@ -6556,7 +6583,7 @@ FPA_OFF_WALL
 "		if (l.minlight < 0.)	// the player's own light\n"
 "			v = FPA_FlameFall(p - l.origin, p, l.radius, 0.);\n"
 "		else\n"
-"			v = (l.radius - d) / 256.;\n"
+"			v = FPA_LampFall(d, l.radius);\n"
 "		if (v > 0.)\n"
 "			light += v * l.color * FPA_From(l.origin, p, l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
 "	}\n"
@@ -6846,7 +6873,7 @@ FPA_KEPT_FUNCS
 "		if (l.minlight < 0.)	// the player's own light\n"
 "			v = FPA_FlameFall(-to, p, l.radius, 0.);\n"
 "		else\n"
-"			v = (l.radius - d) / 256.;\n"
+"			v = FPA_LampFall(d, l.radius);\n"
 "		v *= min(1., 0.35 + face);\n"
 "		if (v > 0.)\n"
 "			light += v * l.color * FPA_From(l.origin, p + to * (min(OWN, d * 0.5) / max(d, 1e-3)), l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"

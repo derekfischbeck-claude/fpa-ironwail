@@ -221,7 +221,7 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 		FPA_TrunkClip (start, mins, maxs, end, trace);
 	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? 40000.f : fpa_land.highest + 200.f))	// (a stone may lie on the highest land)
 		return;
-	FPA_StonesNear (q_min (start[0], end[0]) - r - 1.f, q_min (start[1], end[1]) - r - 1.f, q_max (start[0], end[0]) + r + 1.f, q_max (start[1], end[1]) + r + 1.f);
+	FPA_StonesNear (q_min (start[0], end[0]) - r - 5.f, q_min (start[1], end[1]) - r - 5.f, q_max (start[0], end[0]) + r + 5.f, q_max (start[1], end[1]) + r + 5.f);
 	VectorSubtract (end, start, d);
 	len = sqrt (d[0] * d[0] + d[1] * d[1]);
 	least = q_min (start[2] + foot - FPA_FootUnder (start[0], start[1], r), FPA_LAND_EPS) - 0.004f;
@@ -253,13 +253,63 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 	n[2] = 1.f;
 	l = sqrt (n[0] * n[0] + n[1] * n[1] + 1.f);
 	if (l > 1.f / 0.7f && fabs (d[2]) < len && l > 1.f)
-	{	// too steep to walk up: a wall, which a body may step up on
+	{	// too steep to walk up: a wall, which a body may step up on. It faces away from where all that is
+		// higher lies: a stone's own side is ragged, and one caught in its nooks instead of sliding by
+		float	from[2] = {0.f, 0.f}, z = trace->endpos[2] + foot;
+		for (i = 0; i < 48; i++)
+		{
+			float	a = i * (float) M_PI / 8.f, m = r + (i / 16) * 2.f, c = cosf (a), s = sinf (a);
+			float	h = q_max (FPA_LandZ (at[0] + c * m, at[1] + s * m), FPA_StoneZ (at[0] + c * m, at[1] + s * m)) - z;
+			h = CLAMP (0.f, h, 18.f);
+			from[0] -= c * h;
+			from[1] -= s * h;
+		}
+		if (from[0] * d[0] + from[1] * d[1] < 0.f)
+		{
+			n[0] = from[0];
+			n[1] = from[1];
+		}
 		l = sqrt (n[0] * n[0] + n[1] * n[1]);
 		n[2] = 0.f;
 	}
 	for (k = 0; k < 3; k++)
 		trace->plane.normal[k] = n[k] / l;
 	trace->plane.dist = DotProduct (trace->endpos, trace->plane.normal);
+}
+
+/*
+=============
+FPA_LandStride
+
+A leg reaches over what is steep but low: a cobble's side, a ledge's round edge. A body moves
+less than a unit a frame, so it always comes to stand on that side before it is over it, and
+used to be put back each time (user, 2026-12-26: "the rocks in the river are very hard to walk
+over realistically I kept getting stuck"). It may go on if within a stride there is a place to
+set the foot, no more than a step above or below where it came from, with nothing higher on the way.
+=============
+*/
+#define FPA_STRIDE	20.f		// units, 70 cm
+#define FPA_STEP	18.f		// as STEPSIZE (sv_phys.c)
+
+qboolean FPA_LandStride (edict_t *ent, const vec3_t from, const vec3_t vel)
+{
+	float	speed = sqrtf (vel[0] * vel[0] + vel[1] * vel[1]), foot = from[2] + ent->v.mins[2], r = q_min (FPA_FEET, -ent->v.mins[0]), d;
+	float	*at = ent->v.origin;
+
+	if (!fpa_land.on || speed < 1.f)
+		return false;
+	d = FPA_STRIDE + r + 4.f;
+	FPA_StonesNear (at[0] - d, at[1] - d, at[0] + d, at[1] + d);
+	for (d = 0.f; d <= FPA_STRIDE; d += 2.f)
+	{
+		float	z = FPA_FootUnder (at[0] + vel[0] / speed * d, at[1] + vel[1] / speed * d, r);
+		float	on = FPA_FootUnder (at[0] + vel[0] / speed * (d + 2.f), at[1] + vel[1] / speed * (d + 2.f), r);
+		if (z - foot > FPA_STEP || z - foot < -FPA_STEP)
+			return false;
+		if (fabsf (on - z) <= 2.f)
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -287,7 +337,7 @@ void FPA_LandWalk (edict_t *ent, qboolean wasonground)
 		VectorCopy (ent->v.origin, down);
 		down[2] -= foot - z + 1.f;
 		trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, down, MOVE_NORMAL, ent);
-		if (trace.fraction == 1.f || trace.plane.normal[2] <= 0.7f)
+		if (trace.fraction == 1.f || (trace.plane.normal[2] <= 0.7f && !FPA_LandStride (ent, ent->v.origin, ent->v.velocity)))
 			return;
 		VectorCopy (trace.endpos, ent->v.origin);
 		ent->v.velocity[2] = 0.f;

@@ -918,13 +918,11 @@ void SV_WalkMove (edict_t *ent)
 // move down
 	downtrace = SV_PushEntity (ent, downmove);	// FIXME: don't link?
 
-	if (downtrace.plane.normal[2] > 0.7)
-	{
-		if (ent->v.solid == SOLID_BSP)
-		{
-			ent->v.flags =	(int)ent->v.flags | FL_ONGROUND;
-			ent->v.groundentity = EDICT_TO_PROG(downtrace.ent);
-		}
+	if (downtrace.plane.normal[2] > 0.7 || (downtrace.fraction < 1.f && downtrace.ent == qcvm->edicts && FPA_LandStride (ent, oldorg, oldvel)))	// fpa
+	{	// fpa: whoever stepped up stands there. (Quake asked whether the body itself was a mover, so no one
+		// ever did, and the next frame, taken for a leap, couldn't step again)
+		ent->v.flags =	(int)ent->v.flags | FL_ONGROUND;
+		ent->v.groundentity = EDICT_TO_PROG(downtrace.ent);
 	}
 	else
 	{

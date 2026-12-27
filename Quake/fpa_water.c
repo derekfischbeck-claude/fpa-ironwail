@@ -28,6 +28,8 @@ static struct
 	int			w, h;				// corners
 	float		*d, *qx, *qy;		// depth; what runs to the next corner east, north, square units a second
 	float		(*show)[4];			// as drawn: surface, depth, speed east and north
+	float		(*calm)[2];			// its surface and depth without the waves: what the snow on its banks is shaped by
+	float		calmed;				// seconds since that was last brought on
 	byte		*home;				// wet as the map was made: its bed holds water
 	int			(*row)[2];			// each row's first and last wet corner
 	spring_t	spring[8];
@@ -38,6 +40,7 @@ static struct
 } fpa_water;
 
 GLuint			fpa_watertexture;
+static GLuint	fpa_calmtexture;
 static GLuint	fpa_mirrortexture;	// what stands in it, for one pixel of MIRROR_EVERY each way
 #define MIRROR_EVERY	(vid.height >= 1200 ? 3 : 2)
 static int		fpa_wateronw, fpa_wateronh;
@@ -207,6 +210,7 @@ void FPA_WaterLoad (const byte *file, int size)
 	free (fpa_water.qx);
 	free (fpa_water.qy);
 	free (fpa_water.show);
+	free (fpa_water.calm);
 	free (fpa_water.home);
 	free (fpa_water.row);
 	memset (&fpa_water, 0, sizeof (fpa_water));
@@ -220,6 +224,8 @@ void FPA_WaterLoad (const byte *file, int size)
 	fpa_water.qy = (float *) calloc (n, sizeof (float));
 	fpa_water.home = (byte *) calloc (n, 1);
 	fpa_water.show = (float (*)[4]) calloc (n, sizeof (*fpa_water.show));
+	fpa_water.calm = (float (*)[2]) calloc (n, sizeof (*fpa_water.calm));
+	fpa_water.calmed = -1.f;		// (none yet)
 	fpa_water.row = (int (*)[2]) malloc (fpa_water.h * sizeof (*fpa_water.row));
 	fpa_water.time = -1.0;
 	if (size >= 8 && !memcmp (file, "FPW1", 4))
@@ -296,6 +302,46 @@ static void FPA_WaterShow (void)
 			if (n)
 				s[0] = q_min (sum / n, z - 0.02f);
 		}
+}
+
+/*
+=============
+FPA_WaterCalm
+
+The bank's snow is cut back where the water stands, not where a wave happens to be (user,
+2026-12-26: "the whole shore still moves up and down with water"): so its level here follows
+the water over some 20 seconds. Where no water is near, at once.
+=============
+*/
+#define WATER_CALM_EVERY	0.25f	// seconds
+#define WATER_CALM			20.f
+
+static void FPA_WaterCalm (qboolean whole)
+{
+	int		i, k, n = fpa_water.w * fpa_water.h;
+
+	for (i = 0; i < n; i++)
+	{
+		const float	*s = fpa_water.show[i];
+		float		*c = fpa_water.calm[i], by = whole || (s[1] <= 0.f && c[1] < 0.01f && s[0] < fpa_land.v[i][0] - 2.9f) ? 1.f : fpa_water.calmed / WATER_CALM;
+		for (k = 0; k < 2; k++)
+			c[k] += (s[k] - c[k]) * by;
+	}
+	fpa_water.calmed = 0.f;
+	if (!fpa_calmtexture)
+		glGenTextures (1, &fpa_calmtexture);
+	GL_BindNative (GL_TEXTURE31, GL_TEXTURE_2D, fpa_calmtexture);
+	if (whole)
+	{
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RG16F, fpa_water.w, fpa_water.h, 0, GL_RG, GL_FLOAT, fpa_water.calm);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
+	else
+		glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_water.w, fpa_water.h, GL_RG, GL_FLOAT, fpa_water.calm);
 }
 
 /*
@@ -756,6 +802,11 @@ void FPA_WaterFrame (float rain, float table)
 		else
 			glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_water.w, fpa_water.h, GL_RGBA, GL_FLOAT, fpa_water.show);
 	}
+	if (fpa_water.calmed >= 0.f)
+		fpa_water.calmed += n * WATER_STEP;
+	if (fpa_water.calmed < 0.f || fpa_water.calmed >= WATER_CALM_EVERY)
+		FPA_WaterCalm (fpa_water.calmed < 0.f);
+	GL_BindNative (GL_TEXTURE31, GL_TEXTURE_2D, fpa_calmtexture);
 	GL_BindNative (GL_TEXTURE26, GL_TEXTURE_2D, fpa_watertexture);
 	FPA_RippleFrame ();
 }
