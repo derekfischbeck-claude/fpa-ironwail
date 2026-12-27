@@ -1158,6 +1158,8 @@ void R_DrawViewModel (void)
 {
 	entity_t *e = &cl.viewent;
 
+	FPA_BodyDraw ();	// fpa
+
 	if (!R_IsViewModelVisible ())
 		return;
 

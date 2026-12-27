@@ -114,6 +114,13 @@ float		FPA_AxeFade (float *was);
 qboolean	FPA_AxeMode (void);			// chops, or swings as in a fight; false: it isn't in the hands
 int			FPA_ShovelSkin (void);			// 1 snow on the blade
 
+// fpa_body.c: his own body
+void		FPA_BodyStart (void);
+void		FPA_BodyEye (const vec3_t eye);
+float		FPA_BodyArms (void);
+void		FPA_BodyDraw (void);
+const void	*FPA_BodyPose (const struct entity_s *e, size_t *size);
+
 // gl_rlight.c
 float		FPA_SnowBase (float x, float y);	// what the snow there lies on: the land, or a bridge over it
 float		FPA_SkyOver (const vec3_t at);	// whether the sky is open over it, 0 or 1

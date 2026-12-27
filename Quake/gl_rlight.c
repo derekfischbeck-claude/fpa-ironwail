@@ -4680,6 +4680,7 @@ void FPA_BuildLightGrid (void)
 	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
 	FPA_LandLoad (cl.worldmodel->name, false);
 	FPA_FarStart (cl.worldmodel);
+	FPA_BodyStart ();
 	FPA_PlantsLoad (cl.worldmodel->name);
 	FPA_StrawLoad (cl.worldmodel->name);
 	if (fpa_far)

@@ -757,6 +757,7 @@ Replies
 // testing aid: fpa_holdsky 1 keeps the sky set by hand (fpa_turn, fpa_weather,
 // fpa_snowdepth and the rest), not the server's
 static cvar_t fpa_holdsky = {"fpa_holdsky", "0", CVAR_NONE};
+static cvar_t fpa_body;		// fpa_body.c
 
 static int fpa_roofsent = -1;	// what the server was last told: the player is under a roof
 static qboolean fpa_setclock;	// a new game or a load: take the server's time as it is
@@ -4124,9 +4125,11 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_testprop", FPA_TestProp_f);
 	Cmd_AddCommand ("fpa_gotolight", FPA_GotoLight_f);
 	Cvar_RegisterVariable (&fpa_holdsky);
+	Cvar_RegisterVariable (&fpa_body);
 	Cvar_RegisterVariable (&fpa_nearest_lights);
 	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
 	Cmd_AddCommand ("fpa_testswing", FPA_TestSwing_f);
 }
 
 #include "fpa_fell.c"
+#include "fpa_body.c"

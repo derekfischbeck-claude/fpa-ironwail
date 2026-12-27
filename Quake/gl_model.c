@@ -3932,7 +3932,7 @@ static qboolean MD5_BakeInfluences(const char *fname, bonepose_t *outposes, iqmv
 				scaleimprecision = scale;
 			scale = 255.f/scale;
 			for (k = 0; k < countof(vert->weight); k++)
-				vert->weight[k] = (int) (weights[k] * scale);
+				vert->weight[k] = (int) (weights[k] * scale + 0.5f);	// fpa: rounded, or a corner comes loose
 		}
 		else	//something bad...
 			vert->weight[0] = 255, vert->weight[1] = vert->weight[2] = vert->weight[3] = 0;

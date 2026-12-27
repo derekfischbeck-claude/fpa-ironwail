@@ -819,6 +819,7 @@ void V_CalcRefdef (void)
 	VectorCopy (cl.viewangles, view->angles);
 
 	CalcGunAngle ();
+	view->angles[PITCH] += FPA_BodyArms ();	// fpa
 
 	VectorCopy (ent->origin, view->origin);
 	view->origin[2] += cl.viewheight + FPA_SnowRise ();	// fpa
@@ -894,6 +895,7 @@ void V_CalcRefdef (void)
 	else
 		oldz = ent->origin[2];
 
+	FPA_BodyEye (r_refdef.vieworg);	// fpa
 	if (chase_active.value)
 		Chase_UpdateForDrawing (); //johnfitz
 }

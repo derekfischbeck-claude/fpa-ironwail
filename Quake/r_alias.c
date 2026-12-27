@@ -442,6 +442,16 @@ void R_FlushAliasInstances (qboolean showtris)
 	{
 	case PV_IQM:
 		buffers[1] = model->meshvbo; offsets[1] = mainhdr->vboposeofs; sizes[1] = sizeof (bonepose_t) * mainhdr->numbones * mainhdr->numposes;
+		{	// fpa: his own body's bones are this frame's
+			size_t		size;
+			const void	*bones = FPA_BodyPose (ibuf.ent, &size);
+			if (bones)
+			{
+				GL_Upload (GL_SHADER_STORAGE_BUFFER, bones, size, &buffers[1], &ofs);
+				offsets[1] = (GLintptr) ofs;
+				sizes[1] = size;
+			}
+		}
 		break;
 	case PV_MD3:
 		buffers[1] = model->meshvbo; offsets[1] = mainhdr->vbovertofs; sizes[1] = sizeof (md3pose_t) * totalverts * mainhdr->numposes;
@@ -755,12 +765,13 @@ R_DrawAliasModels
 void R_DrawAliasModels (entity_t **ents, int count)
 {
 	int i;
+	size_t		size;		// fpa
 	qboolean	props = fpa_light_trace.value && FPA_SpotsOn () && !r_fullbright_cheatsafe && !r_lightmap_cheatsafe;	// fpa
 	for (i = 0; i < count; i++)
 		if (!props || !FPA_IsProp (ents[i]) || !ENTALPHA_OPAQUE (ents[i]->alpha))
 			R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
 	R_FlushAliasInstances (false);
-	if (props && count && ents[0] != &cl.viewent && ENTALPHA_OPAQUE (ents[0]->alpha))
+	if (props && count && ents[0] != &cl.viewent && !FPA_BodyPose (ents[0], &size) && ENTALPHA_OPAQUE (ents[0]->alpha))
 	{
 		FPA_BindSpots ();
 		FPA_DrawStill (2);
