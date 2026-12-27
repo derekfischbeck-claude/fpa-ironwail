@@ -16,7 +16,7 @@ of the License, or (at your option) any later version.
 #define FPA_NO_LAND		-1e6f
 #define FPA_LAND_PATCH	8			// squares a patch, as drawn
 
-enum { FPA_EARTH, FPA_SAND, FPA_STONY, FPA_MATS };	// how much of each shows at a corner, 0-255; the rest is turf
+enum { FPA_EARTH, FPA_SAND, FPA_STONY, FPA_MATS, FPA_SNOW = 3 };	// how much of each shows at a corner, 0-255; the rest is turf. FPA_SNOW only of what is dug and thrown
 
 typedef struct
 {
@@ -26,6 +26,7 @@ typedef struct
 	float		org[2];				// the first corner
 	float		(*v)[4];			// each corner's height, its slopes along x and y, its height as the map was made
 	byte		(*mat)[4];
+	float		*snow;				// how much higher the snow stands at each corner than it fell: what was thrown there
 	float		highest;			// no land above this
 	int			dirty[4];			// corners changed since the card had them: first x, y, last x, y
 } fpaland_t;
@@ -86,9 +87,13 @@ void		FPA_DigInit (void);
 void		FPA_DigFrame (edict_t *ent);	// fpa_link.c, every server frame
 float		FPA_DigFraction (void);			// how far through a stroke the shovel in view is, 0-1; -1 at rest
 float		FPA_ShovelFrame (void);			// its model's frame, digging or swung; -1 at rest
-float		FPA_DigReach (void);			// how much farther than its model the shovel in view reaches
+float		FPA_DigLean (void);				// how far a digger leans and steps in to the place, along the view
+int			FPA_ShovelSkin (void);			// 1 snow on the blade
 
 // gl_rlight.c
+float		FPA_SnowOver (float x, float y);	// how high the snow stands on the land there, trodden and dug as it is
+float		FPA_SnowTake (float x, float y, float r, float deep);	// digs into it, deepest in the middle; how much that was
+void		FPA_SnowLay (float x, float y, float vol);	// heaps some up
 void		FPA_LandRelight (int x0, int y0, int x1, int y1);	// the light grid's columns round squares that changed
 
 #endif

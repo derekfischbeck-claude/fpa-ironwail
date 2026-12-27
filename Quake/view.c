@@ -813,6 +813,7 @@ void V_CalcRefdef (void)
 
 	V_BoundOffsets ();
 	r_refdef.vieworg[2] += FPA_SnowRise ();	// fpa: up on a crust of snow
+	VectorMA (r_refdef.vieworg, FPA_DigLean (), forward, r_refdef.vieworg);	// fpa: who digs bends and steps in, the arms stay as long as they are
 
 // set up gun position
 	VectorCopy (cl.viewangles, view->angles);
@@ -823,7 +824,7 @@ void V_CalcRefdef (void)
 	view->origin[2] += cl.viewheight + FPA_SnowRise ();	// fpa
 
 	for (i=0 ; i<3 ; i++)
-		view->origin[i] += forward[i]*(bob*0.4 + FPA_DigReach ());	// fpa: the shovel to where it digs
+		view->origin[i] += forward[i]*(bob*0.4 + FPA_DigLean ());	// fpa: the shovel with him
 	view->origin[2] += bob;
 
 	//johnfitz -- removed all gun position fudging code (was used to keep gun from getting covered by sbar)
@@ -849,6 +850,7 @@ void V_CalcRefdef (void)
 		view->lerpflags &= ~LERP_FINISH;
 
 	view->model = cl.model_precache[cl.stats[STAT_WEAPON]];
+	view->skinnum = FPA_ShovelSkin ();	// fpa
 	view->frame = cl.stats[STAT_WEAPONFRAME];
 	view->colormap = vid.colormap;
 	view->scale = ENTSCALE_DEFAULT;

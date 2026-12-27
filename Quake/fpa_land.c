@@ -15,6 +15,8 @@ of the License, or (at your option) any later version.
 #include "fpa_land.h"
 #include "fpa_water.h"
 
+extern cvar_t	fpa_snowdepth, fpa_temp;		// gl_rlight.c
+
 fpaland_t	fpa_land;
 
 static void FPA_LandGrow (int box[4], int x0, int y0, int x1, int y1)
@@ -67,6 +69,7 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 		return;
 	free (fpa_land.v);
 	free (fpa_land.mat);
+	free (fpa_land.snow);
 	memset (&fpa_land, 0, sizeof (fpa_land));
 	FPA_ClodsClear ();
 	q_strlcpy (fpa_land.name, mapname, sizeof (fpa_land.name));
@@ -89,6 +92,7 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 	memcpy (fpa_land.org, file + 12, 8);
 	fpa_land.v = (float (*)[4]) malloc (n * sizeof (*fpa_land.v));
 	fpa_land.mat = (byte (*)[4]) malloc (n * sizeof (*fpa_land.mat));
+	fpa_land.snow = (float *) calloc (n, sizeof (float));
 	for (i = 0; i < n; i++)
 	{
 		memcpy (&fpa_land.v[i][0], file + 20 + i * 4, 4);
@@ -374,12 +378,17 @@ loose earth does; past that it slides.
 #define DIG_THROW		0.82f
 #define DIG_TOSS		0.9f		// seconds from the click to the shovel's rest
 #define DIG_FAR			140.f		// from the eye: how far the earth can be tossed, 5 m
-#define DIG_REACH		72.f		// from the eye: 2.6 m, looking down before one's feet
+#define DIG_REACH		68.f		// from the eye: 2.4 m, looking down before one's feet
+#define DIG_ARMS		44.f		// how far of that the arms and the shovel reach; for the rest the digger leans and steps in
+#define DIG_SNOW		5.5f		// how deep a stroke goes into snow, which comes easier
+#define DIG_DROP		0.8f		// seconds to let the load fall
+#define DIG_DROPS		0.42f		// where in that it leaves the blade (shovel_blend.py DROPS)
 #define DIG_BANK		17.f		// the most a corner stands above the next: cut ground, 65 degrees
 #define DIG_LOOSE		7.f			// thrown earth, 41
 
 cvar_t	fpa_digspeed = {"fpa_digspeed", "1", CVAR_NONE};	// how many times faster than life, for testing
 
+static qboolean	fpa_tosskey;				// that which throws the load is down
 static qboolean	fpa_digkey, fpa_shovel;		// the key is down; the shovel is equipped
 static qboolean	fpa_shovelswings;			// the attack button swings it instead of digging
 static float	fpa_shovelswing = -1.f;		// how far through a swing, 0-1
@@ -389,6 +398,8 @@ static float	fpa_digheld;				// seconds the key has been down, by the game's clo
 static struct
 {
 	qboolean	on, cut, thrown, inhand;
+	qboolean	snow, tosses;		// it digs snow; the load is to be thrown, not dropped
+	float		drop;				// through letting it fall, 0-1
 	qboolean	loaded, spent;		// earth on the blade, waiting; this press of the button has done its work
 	float		wet;				// the earth on the blade, 0-1
 	float		t, takes, much;		// through the stroke 0-1; seconds; liters over 8
@@ -413,6 +424,16 @@ static void FPA_DigUp_f (void)
 	fpa_digkey = false;
 }
 
+static void FPA_TossDown_f (void)
+{
+	fpa_tosskey = true;
+}
+
+static void FPA_TossUp_f (void)
+{
+	fpa_tosskey = false;
+}
+
 static void FPA_ShovelMode_f (void)
 {
 	if (fpa_shovel)
@@ -424,6 +445,8 @@ void FPA_DigInit (void)
 	Cmd_AddCommand ("fpa_shovelmode", FPA_ShovelMode_f);
 	Cmd_AddCommand ("+fpa_dig", FPA_DigDown_f);
 	Cmd_AddCommand ("-fpa_dig", FPA_DigUp_f);
+	Cmd_AddCommand ("+fpa_toss", FPA_TossDown_f);
+	Cmd_AddCommand ("-fpa_toss", FPA_TossUp_f);
 	Cvar_RegisterVariable (&fpa_digspeed);
 }
 
@@ -432,16 +455,22 @@ float FPA_DigFraction (void)
 	return fpa_dig.on && !fpa_dig.loaded ? fpa_dig.t : -1.f;
 }
 
-// frames 0-32 of its model are a stroke, 32-48 a swing (shovel_blend.py)
+// frames 0-32 of its model are a stroke, 32-48 a swing, 49-65 the load let fall (shovel_blend.py)
 float FPA_ShovelFrame (void)
 {
-	return fpa_dig.on ? fpa_dig.t * 32.f : fpa_shovelswing >= 0.f ? 32.f + fpa_shovelswing * 16.f : -1.f;
+	return fpa_dig.drop > 0.f ? 49.f + fpa_dig.drop * 16.f : fpa_dig.on ? fpa_dig.t * 32.f : fpa_shovelswing >= 0.f ? 32.f + fpa_shovelswing * 16.f : -1.f;
 }
 
-float FPA_DigReach (void)
+float FPA_DigLean (void)
 {
-	float	f = fpa_dig.t, u = CLAMP (0.f, (f - 0.08f) / 0.16f, 1.f) * CLAMP (0.f, (0.60f - f) / 0.16f, 1.f);
-	return fpa_dig.on ? u * u * (3.f - 2.f * u) * CLAMP (-16.f, fpa_dig.dist - 51.f, 20.f) : 0.f;
+	float	f = fpa_dig.t, u = CLAMP (0.f, (f - 0.04f) / 0.20f, 1.f) * CLAMP (0.f, (0.62f - f) / 0.18f, 1.f);
+	float	push = CLAMP (0.f, 1.f - fabsf (f - DIG_CUT) / 0.06f, 1.f);		// his weight on it
+	return fpa_dig.on ? u * u * (3.f - 2.f * u) * CLAMP (0.f, fpa_dig.dist - DIG_ARMS, 24.f) + 1.5f * push : 0.f;
+}
+
+int FPA_ShovelSkin (void)
+{
+	return fpa_dig.on && fpa_dig.mat[FPA_SNOW] > 127;
 }
 
 // ground that can't be dug: what the map is built of
@@ -547,6 +576,29 @@ static qboolean FPA_DigAim (edict_t *ent)
 	AngleVectors (ent->v.v_angle, fwd, right, up);
 	VectorMA (eye, DIG_REACH, fwd, end);
 	trace = SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent);
+	// what lies on top comes first: the snow, till the ground under it is bare
+	fpa_dig.snow = false;
+	for (i = 1; i <= (int) (trace.fraction * DIG_REACH + 0.5f); i++)
+	{
+		vec3_t	p;
+		float	over;
+		VectorMA (eye, (float) i, fwd, p);
+		z = FPA_LandZ (p[0], p[1]);
+		if (z == FPA_NO_LAND || p[2] - z > 100.f || (over = FPA_SnowOver (p[0], p[1])) < 1.f || p[2] > z + over)
+			continue;
+		if (p[2] < z - 2.f)
+			break;
+		fpa_dig.snow = true;
+		fpa_dig.at[0] = p[0];
+		fpa_dig.at[1] = p[1];
+		fpa_dig.dist = i;
+		VectorSet (fpa_dig.mat, 0, 0, 0);
+		fpa_dig.mat[FPA_SNOW] = 255;
+		fpa_dig.takes = 1.5f / q_max (fpa_digspeed.value, 0.01f);
+		fpa_dig.much = CLAMP (DIG_STROKE, 0.5f * DIG_STROKE / fpa_dig.takes, 18.f);
+		fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
+		return true;
+	}
 	z = FPA_LandZ (trace.endpos[0], trace.endpos[1]);
 	if (trace.fraction == 1.f || trace.endpos[2] - z > 1.5f || trace.endpos[2] - z < -1.5f)
 		return false;
@@ -557,7 +609,8 @@ static qboolean FPA_DigAim (edict_t *ent)
 	k = (int) ((fpa_dig.at[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
 	m = fpa_land.mat[k * (fpa_land.w + 1) + i];
 	v = fpa_land.v[k * (fpa_land.w + 1) + i];
-	memcpy (fpa_dig.mat, m, 4);
+	memcpy (fpa_dig.mat, m, 3);
+	fpa_dig.mat[FPA_SNOW] = 0;
 	z = m[FPA_EARTH] + m[FPA_SAND] + m[FPA_STONY];
 	fpa_dig.mat[FPA_EARTH] = q_min (255, m[FPA_EARTH] + 255 - (int) z);		// under turf is earth
 	// the roots of turf hold, stones stop the blade; earth thrown up is loose
@@ -600,6 +653,8 @@ typedef struct
 	int			shape;
 	byte		mat[4];
 	qboolean	burnt, sunk;		// has fallen on a fire; into water
+	qboolean	onsnow, melts;		// lies on the snow; is snow, and it is warm there
+	float		snowed;				// how deep the snow was then, cm
 	edict_t		*on;				// what it sticks to, the world or a door, and where that was
 	float		onat;
 } fpaclod_t;
@@ -642,7 +697,9 @@ static void FPA_PileLay (void)
 	{
 		for (i = 0; i < 3; i++)
 			mat[i] = (byte) (fpa_pile.mat[i] / fpa_pile.vol + 0.5f);
-		FPA_LandHeap (fpa_pile.x, fpa_pile.y, q_max (10.f, 15.f * cbrtf (fpa_pile.vol / DIG_LITERS)), fpa_pile.vol, mat);
+		float	r = q_max (10.f, 15.f * cbrtf (fpa_pile.vol / DIG_LITERS));
+		FPA_SnowTake (fpa_pile.x, fpa_pile.y, r, 100.f);		// (what little there was)
+		FPA_LandHeap (fpa_pile.x, fpa_pile.y, r, fpa_pile.vol, mat);
 	}
 	memset (&fpa_pile, 0, sizeof (fpa_pile));
 }
@@ -652,6 +709,13 @@ static void FPA_ClodToLand (fpaclod_t *c)
 	float	all = fpa_pile.vol + c->vol;
 	int		i;
 
+	if (c->mat[FPA_SNOW] > 127)
+	{
+		if (!c->sunk && fpa_snowdepth.value >= 1.f)		// (else it has melted at once)
+			FPA_SnowLay (c->pos[0], c->pos[1], c->vol);
+		c->is = CLOD_NONE;
+		return;
+	}
 	if (fpa_pile.vol > 0.f && fabsf (c->pos[0] - fpa_pile.x) + fabsf (c->pos[1] - fpa_pile.y) > 36.f)
 	{
 		FPA_PileLay ();
@@ -690,7 +754,8 @@ static void FPA_ClodLies (fpaclod_t *c, const vec3_t n)
 	{
 		fpaclod_t	*h = &fpa_clods[i];
 		float		dx = c->pos[0] - h->pos[0], dy = c->pos[1] - h->pos[1], reach;
-		if (h == c || h->is != CLOD_LIES || h->vol > 3000.f || fabsf (c->pos[2] - h->pos[2]) > 2.f || DotProduct (n, h->n) < 0.98f)
+		if (h == c || h->is != CLOD_LIES || h->vol > 3000.f || fabsf (c->pos[2] - h->pos[2]) > (c->onsnow ? 6.f : 2.f) || DotProduct (n, h->n) < 0.98f
+			|| h->onsnow != c->onsnow || (h->mat[FPA_SNOW] ^ c->mat[FPA_SNOW]) > 127)
 			continue;
 		reach = 1.1f * cbrtf (h->vol + c->vol);
 		if (dx * dx + dy * dy > reach * reach)
@@ -817,7 +882,7 @@ static qboolean FPA_ClodStrikes (fpaclod_t *c, const trace_t *trace, edict_t *en
 		{	// into a splat already there, if it strikes near its middle
 			fpaclod_t	*h = &fpa_clods[i];
 			vec3_t		d;
-			if (h == s || h->is != CLOD_STICKS || h->shape == 3 || h->on != s->on || h->vol > 400.f || DotProduct (h->n, n) < 0.95f)
+			if (h == s || h->is != CLOD_STICKS || h->shape == 3 || (h->mat[FPA_SNOW] ^ s->mat[FPA_SNOW]) > 127 || h->on != s->on || h->vol > 400.f || DotProduct (h->n, n) < 0.95f)
 				continue;
 			VectorSubtract (s->pos, h->pos, d);
 			if (DotProduct (d, d) > 0.4f * FPA_HeapSize (h) * FPA_HeapSize (h))
@@ -909,6 +974,26 @@ static void FPA_ClodFlies (fpaclod_t *c, edict_t *ent, float dt)
 		VectorScale (c->vel, 0.25f, c->vel);
 		c->sunk = true;
 		c->wet = 1.f;
+	}
+	if (trace.fraction == 1.f || FPA_OnLand (trace.endpos))
+	{	// the snow is over the land: snow joins it, earth lies on it
+		float	z = FPA_LandZ (trace.endpos[0], trace.endpos[1]), over = z == FPA_NO_LAND || trace.endpos[2] > z + 60.f ? 0.f : FPA_SnowOver (trace.endpos[0], trace.endpos[1]);
+		if (over > 0.5f && trace.endpos[2] < z + over)
+		{
+			vec3_t	up = {0.f, 0.f, 1.f};
+			VectorSet (c->pos, trace.endpos[0], trace.endpos[1], z + over);
+			if (c->vel[2] < -60.f)
+				FPA_ClodBursts (c, up, c->vel[2]);
+			if (c->mat[FPA_SNOW] > 127)
+				FPA_ClodToLand (c);
+			else
+			{
+				c->onsnow = true;
+				c->snowed = fpa_snowdepth.value;
+				FPA_ClodLies (c, up);
+			}
+			return;
+		}
 	}
 	if (trace.fraction < 1.f)
 		FPA_ClodStrikes (c, &trace, ent);
@@ -1002,6 +1087,20 @@ static void FPA_ClodsFrame (edict_t *ent)
 			FPA_ClodFlies (c, ent, step = q_min (t, 0.02f));
 		if (c->is == CLOD_STICKS)
 			FPA_ClodSticks (c, ent, dt);
+		if (c->is == CLOD_LIES && c->onsnow)
+		{	// it sinks with the snow, comes to lie on the ground, or is snowed in
+			float	over = FPA_SnowOver (c->pos[0], c->pos[1]);
+			c->pos[2] = FPA_LandZ (c->pos[0], c->pos[1]) + over;
+			if (over < 0.5f || fpa_snowdepth.value > c->snowed + 4.f)
+				FPA_ClodToLand (c);
+		}
+		if (c->mat[FPA_SNOW] > 127 && (c->is == CLOD_LIES || c->is == CLOD_STICKS))
+		{	// under a roof or in mild air it melts away in some two minutes
+			if ((int) c->age != (int) (c->age - dt))
+				c->melts = fpa_temp.value > 0.f || FPA_SkyOver (c->pos) == 0.f;
+			if (c->melts && (c->vol -= (c->vol / 60.f + 0.3f) * dt) < 3.f)
+				c->is = CLOD_NONE;
+		}
 	}
 	R_FPAEarthFrame (FPA_GrainMove, FPA_SkyOver);
 	if (fpa_pile.vol > 0.f && (fpa_pile.age += dt) > 0.2f)
@@ -1028,7 +1127,7 @@ void FPA_DrawClods (void)
 		fpaclod_t	*c = &fpa_clods[i];
 		entity_t	*e = &c->ent;
 		float		r;
-		int			kind = c->mat[FPA_SAND] > q_max (c->mat[FPA_EARTH], c->mat[FPA_STONY]) ? 1 : c->mat[FPA_STONY] > c->mat[FPA_EARTH] ? 2 : 0;
+		int			kind = c->mat[FPA_SNOW] > 127 ? 3 : c->mat[FPA_SAND] > q_max (c->mat[FPA_EARTH], c->mat[FPA_STONY]) ? 1 : c->mat[FPA_STONY] > c->mat[FPA_EARTH] ? 2 : 0;
 		if (!c->is || c->is == CLOD_FLIES)
 			continue;
 		r = FPA_HeapSize (c);
@@ -1041,7 +1140,7 @@ void FPA_DrawClods (void)
 		else
 		{
 			e->frame = c->shape + (c->is == CLOD_LIES ? 4 : 8);
-			e->skinnum = kind * 4 + c->shape + (c->is == CLOD_LIES ? 3 : 15);
+			e->skinnum = kind * 4 + c->shape + (c->is == CLOD_LIES ? 4 : 20);
 		}
 		e->scale = CLAMP (1, (int) (ENTSCALE_DEFAULT * r * 0.5f + 0.5f), 255);
 		// its foot on what bears it, no two of them in one plane
@@ -1069,8 +1168,9 @@ static float FPA_DugWet (void)
 	return q_min (wet, 1.f);
 }
 
-// the load leaves the blade for what the player looks at, or as far that way as it will go
-static void FPA_DigToss (edict_t *ent)
+// the load leaves the blade: thrown at what the player looks at, or as far that way as it will go;
+// or let fall from where the blade is held out
+static void FPA_DigToss (edict_t *ent, qboolean thrown)
 {
 	vec3_t	eye, from, to, vel, fwd, right, up;
 	trace_t	trace;
@@ -1088,7 +1188,12 @@ static void FPA_DigToss (edict_t *ent)
 		to[1] = eye[1] + sin (yaw) * 36.f;
 	}
 	for (i = 0; i < 3; i++)
-		from[i] = eye[i] + fwd[i] * 34.f + right[i] * 2.f - up[i] * 4.f;
+		from[i] = eye[i] + fwd[i] * (thrown ? 34.f : 40.f) + right[i] * 2.f - up[i] * 4.f;
+	if (!thrown && (from[0] - eye[0]) * (from[0] - eye[0]) + (from[1] - eye[1]) * (from[1] - eye[1]) < 30.f * 30.f)
+	{	// beside one's feet, not on them
+		from[0] = eye[0] + cos (yaw) * 30.f;
+		from[1] = eye[1] + sin (yaw) * 30.f;
+	}
 	trace = SV_Move (eye, vec3_origin, vec3_origin, from, MOVE_NOMONSTERS, ent);
 	if (trace.fraction < 1.f)
 		VectorMA (trace.endpos, -6.f, fwd, from);
@@ -1097,6 +1202,8 @@ static void FPA_DigToss (edict_t *ent)
 	t = CLAMP (0.12f, d / 230.f, 0.7f);
 	VectorScale (vel, 1.f / t, vel);
 	vel[2] += 0.5f * CLOD_GRAVITY * t;
+	if (!thrown)
+		VectorCopy (vec3_origin, vel);
 	for (i = 0; i < n; i++)
 		all += part[i] = 0.4f + 1.2f * RND ();
 	for (i = 0; i < n; i++)
@@ -1110,7 +1217,7 @@ static void FPA_DigToss (edict_t *ent)
 		for (k = 0; k < 3; k++)
 		{
 			at[k] = from[k] + 8.f * (RND () - 0.5f);
-			c->vel[k] = vel[k] + (0.16f * d / t + 10.f) * (RND () - 0.5f);
+			c->vel[k] = vel[k] + (thrown ? 0.16f * d / t + 10.f : 16.f) * (RND () - 0.5f);
 		}
 		VectorCopy (from, c->pos);
 		if (SV_Move (from, vec3_origin, vec3_origin, at, MOVE_NOMONSTERS, ent).fraction == 1.f)
@@ -1118,6 +1225,34 @@ static void FPA_DigToss (edict_t *ent)
 		FPA_ClodSeen (c, (int) CLAMP (10.f, 150.f * fpa_dig.much / n, 50.f));
 	}
 	fpa_dig.got = 0.f;
+}
+
+// takes up the earth that lies on the snow round the place, no more than a load
+static float FPA_TakeClods (void)
+{
+	float	got = 0.f, most = DIG_LITERS * fpa_dig.much, d[2], part;
+	int		i;
+
+	for (i = 0; i < FPA_MAX_CLODS && got < most; i++)
+	{
+		fpaclod_t	*c = &fpa_clods[i];
+		if (c->is != CLOD_LIES || !c->onsnow)
+			continue;
+		d[0] = c->pos[0] - fpa_dig.at[0];
+		d[1] = c->pos[1] - fpa_dig.at[1];
+		if (d[0] * d[0] + d[1] * d[1] > 15.f * 15.f)
+			continue;
+		part = q_min (c->vol, most - got);
+		if (part > got)
+		{
+			memcpy (fpa_dig.mat, c->mat, 4);
+			fpa_dig.wet = c->wet;
+		}
+		got += part;
+		if ((c->vol -= part) < 1.f)
+			c->is = CLOD_NONE;
+	}
+	return got;
 }
 
 void FPA_DigFrame (edict_t *ent)
@@ -1138,11 +1273,13 @@ void FPA_DigFrame (edict_t *ent)
 		fpa_digheld += host_frametime;
 	if (ent->v.health <= 0.f && fpa_dig.got > 0.f)
 	{	// a dead hand lets it fall
-		FPA_DigToss (ent);
+		FPA_DigToss (ent, false);
 		fpa_dig.on = fpa_dig.loaded = false;
+		fpa_dig.drop = 0.f;
 	}
-	// one press, one deed: dig, or let the earth go
-	press = ((fpa_shovel || fpa_dig.loaded) && ent->v.button0) || (fpa_digkey && (fpa_dig.loaded || fpa_digheld >= DIG_TAP));
+	// one press, one deed: dig, let the load fall, or throw it (user, 2026-12-26: "left click should drop it down")
+	fpa_dig.tosses = fpa_dig.loaded && fpa_tosskey;
+	press = fpa_dig.tosses || ((fpa_shovel || fpa_dig.loaded) && ent->v.button0) || (fpa_digkey && (fpa_dig.loaded || fpa_digheld >= DIG_TAP));
 	if (!press && !fpa_digkey)
 		fpa_dig.spent = false;
 	if (!fpa_dig.on)
@@ -1159,6 +1296,7 @@ void FPA_DigFrame (edict_t *ent)
 			fpa_dig.was = ent->v.weaponmodel;
 		fpa_dig.inhand = true;
 		ent->v.weaponmodel = PR_SetEngineString ("progs/v_shovel.mdl");		// precached by our QuakeC
+		FPA_SnowOver (ent->v.origin[0], ent->v.origin[1]);		// asks for how it stands here, so it is known by the first stroke
 		// the attack button digs with an equipped shovel, or swings it (user, 2026-12-25)
 		if (fpa_shovelswing >= 0.f)
 		{
@@ -1186,6 +1324,20 @@ void FPA_DigFrame (edict_t *ent)
 			return;
 		fpa_dig.spent = true;
 		fpa_dig.loaded = false;
+		if (!fpa_dig.tosses)
+			fpa_dig.drop = 0.001f;
+	}
+	if (fpa_dig.drop > 0.f)
+	{
+		fpa_dig.drop += host_frametime / DIG_DROP;
+		if (fpa_dig.drop >= DIG_DROPS && fpa_dig.got > 0.f)
+			FPA_DigToss (ent, false);
+		if (fpa_dig.drop >= 1.f)
+		{
+			fpa_dig.drop = 0.f;
+			fpa_dig.on = false;
+		}
+		return;
 	}
 	if (fpa_dig.t < DIG_CARRY)
 	{
@@ -1193,8 +1345,19 @@ void FPA_DigFrame (edict_t *ent)
 		if (!fpa_dig.cut && fpa_dig.t >= DIG_CUT)
 		{
 			fpa_dig.cut = true;
-			fpa_dig.wet = FPA_DugWet ();
-			fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+			if (fpa_dig.snow)
+			{
+				fpa_dig.wet = fpa_temp.value > -1.f ? 0.5f : 0.15f;		// it packs near thawing, else it is powder
+				fpa_dig.got = FPA_TakeClods ();		// earth that lies on it is on top
+				if (!fpa_dig.got)
+					fpa_dig.got = FPA_SnowTake (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), DIG_SNOW * fpa_dig.much / DIG_STROKE);
+			}
+			else
+			{
+				fpa_dig.wet = FPA_DugWet ();
+				FPA_SnowTake (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), 100.f);		// the last of it goes along
+				fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+			}
 		}
 		if (fpa_dig.t >= DIG_CARRY)
 		{
@@ -1208,7 +1371,7 @@ void FPA_DigFrame (edict_t *ent)
 	{
 		fpa_dig.thrown = true;
 		if (fpa_dig.got > 0.f)
-			FPA_DigToss (ent);
+			FPA_DigToss (ent, true);
 	}
 	if (fpa_dig.t >= 1.f)
 		fpa_dig.on = false;

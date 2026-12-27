@@ -295,7 +295,7 @@ typedef struct
 	char				name[16];
 } maliasframedesc_t;
 
-#define	MAX_SKINS	32
+#define	MAX_SKINS	48
 typedef struct {
 	int			ident;
 	int			version;

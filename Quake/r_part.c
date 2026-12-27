@@ -429,18 +429,20 @@ particle_t *R_FPAEarth (const vec3_t org, const vec3_t vel, float spread, int ki
 	if (kind == pt_dust)
 	{
 		p->size = 0.7f + 0.6f * RAND1;
-		p->color = 13 * 16 + 5 + (rand () & 1);
+		p->color = mat[3] > 127 ? 12 + (rand () & 1) : 13 * 16 + 5 + (rand () & 1);
 	}
 	else
 	{
 		p->size = kind == pt_mud ? 0.25f + 0.6f * r * r : 0.22f + 0.75f * r * r * r * r * r;
-		if (of < mat[1])		// sand, stones, earth
+		if (mat[3] > 127)		// snow (fpa_land.h FPA_SNOW)
+			p->color = 11 + shade;
+		else if (of < mat[1])		// sand, stones, earth
 			p->color = 13 * 16 + 4 + shade;
 		else if (of < mat[1] + 0.3f * mat[2])
 			p->color = 3 + shade;
 		else
 			p->color = (rand () & 1 ? 13 * 16 : 16) + 2 + shade;
-		if (kind == pt_mud)
+		if (kind == pt_mud && mat[3] <= 127)
 			p->color = rand () % 16 ? p->color - 1 - (shade > 2) : 13 * 16 + 7;		// and here and there one shines
 	}
 	for (i = 0; i < 3; i++)

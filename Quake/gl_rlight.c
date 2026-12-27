@@ -1229,10 +1229,11 @@ because the sky moves on. The share goes by the clock and by how fast the sky ch
 by the frame: the faster the game ran, the more often all of it was worked out for nothing.
 A round is all of it once: eight seconds, less when the sky changes by more than a hundredth
 meanwhile. Where something else has changed (land dug, the hour set) it hurries for a while.
+While the game stands still (a menu is up) so does this, or shadows would creep on behind it.
 =============
 */
 #define FPA_ROUND_MOST	8.f		// seconds
-#define FPA_ROUND_TICKS	160.0	// the world shader's remembered light is kept for 60 to 123 of these
+#define FPA_ROUND_TICKS	160.0	// the world shader's remembered light is kept for up to 128 of these
 #define FPA_RUSH		130		// frames
 
 static float	fpa_lightstep;		// how much of a round this frame is
@@ -1255,9 +1256,11 @@ static void FPA_SkyNow (float now[12])
 static void FPA_LightClock (void)
 {
 	static float	was[12], rate;
-	float			now[12], dt = CLAMP (1e-4f, (float) host_rawframetime, 0.1f), most = 0.f;
+	static double	time;
+	float			now[12], dt = cl.time == time ? 1e-4f : CLAMP (1e-4f, (float) host_rawframetime, 0.1f), most = 0.f;
 	int				i;
 
+	time = cl.time;
 	FPA_SkyNow (now);
 	for (i = 0; i < 12; i++)
 		most = q_max (most, fabsf (now[i] - was[i]));
@@ -2520,6 +2523,15 @@ float FPA_SnowRise (void)
 	return fpa_snowrise;
 }
 
+// what was heaped up is less by that
+static void FPA_SnowEven (float left)
+{
+	int		i;
+
+	for (i = 0; fpa_land.snow && i < (fpa_land.w + 1) * (fpa_land.h + 1); i++)
+		fpa_land.snow[i] = fpa_land.snow[i] * left < 0.05f ? 0.f : fpa_land.snow[i] * left;
+}
+
 static void FPA_TreadFrame (void)
 {
 	static vec3_t	last;
@@ -2545,6 +2557,7 @@ static void FPA_TreadFrame (void)
 	if (fpa_treadsnow != (depth >= 1.f))
 	{
 		fpa_treadsnow = !fpa_treadsnow;
+		FPA_SnowEven (0.f);
 		FPA_TreadEase (fpa_treadused, 255, 0);
 		memset (fpa_pressed, 0, sizeof (fpa_pressed));
 		if (fpa_treadsnow)
@@ -2553,12 +2566,16 @@ static void FPA_TreadFrame (void)
 	}
 	else if (fpa_treadsnow && depth - fpa_treaddepth >= 1.f)
 	{	// 12 cm hides everything
+		FPA_SnowEven (1.f - q_min ((depth - fpa_treaddepth) / 12.f, 1.f));
 		FPA_TreadEase (fpa_treadused, (int) (255.f * q_min ((depth - fpa_treaddepth) / 12.f, 1.f)), 0);
 		FPA_TreadDoors ();
 		fpa_treaddepth = depth;
 	}
-	else
-		fpa_treaddepth = q_min (fpa_treaddepth, depth);		// melting: the prints stay
+	else if (depth < fpa_treaddepth)
+	{	// melting: the prints stay
+		FPA_SnowEven (depth / fpa_treaddepth);
+		fpa_treaddepth = depth;
+	}
 
 	// the first quarter of the year is spring (FPA_SetupSky)
 	year = fpa_turnnow / (4.0 * fpa_seasondays * fpa_dayturns);
@@ -6396,6 +6413,46 @@ static int FPA_SnowRings (void)
 	return i;
 }
 
+static float	fpa_snowheld[FPA_SNOW_POINTS];	// how high it stood on the nearest ring a few frames ago, untrodden
+static float	fpa_snowheldat[3];				// that ring; 0 units a quad while nothing is known
+static double	fpa_snowasked = -10.0;			// when anyone last wanted to know
+
+static void FPA_SnowTold (void)
+{
+	static GLuint	back;
+	static float	(*answers)[4], at[GL_FRAMES_IN_FLIGHT][3];
+	const GLsizeiptr	size = FPA_SNOW_POINTS * 16;
+	const GLbitfield	flags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+	int				i, slot = gl_frameserial % GL_FRAMES_IN_FLIGHT;
+
+	if (realtime - fpa_snowasked > 1.0 || !gl_buffer_storage_able)
+	{
+		memset (at, 0, sizeof (at));
+		fpa_snowheldat[2] = 0.f;
+		return;
+	}
+	if (!back)
+	{
+		GL_GenBuffersFunc (1, &back);
+		GL_BindBufferFunc (GL_COPY_WRITE_BUFFER, back);
+		GL_BufferStorageFunc (GL_COPY_WRITE_BUFFER, size * GL_FRAMES_IN_FLIGHT, NULL, flags | GL_CLIENT_STORAGE_BIT);
+		answers = (float (*)[4]) GL_MapBufferRangeFunc (GL_COPY_WRITE_BUFFER, 0, size * GL_FRAMES_IN_FLIGHT, flags);
+		if (!answers)
+			Sys_Error ("FPA_SnowTold: no room for the answers");
+	}
+	if (at[slot][2] > 0.f)
+	{
+		for (i = 0; i < FPA_SNOW_POINTS; i++)
+			fpa_snowheld[i] = answers[slot * FPA_SNOW_POINTS + i][1];
+		VectorCopy (at[slot], fpa_snowheldat);
+	}
+	GL_MemoryBarrierFunc (GL_BUFFER_UPDATE_BARRIER_BIT);
+	GL_BindBufferFunc (GL_COPY_READ_BUFFER, fpa_snowshape);
+	GL_BindBufferFunc (GL_COPY_WRITE_BUFFER, back);
+	GL_CopyBufferSubDataFunc (GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, slot * size, size);
+	VectorCopy (fpa_snowrings[0], at[slot]);
+}
+
 // A ring is worked out anew when the eye has moved it on, and one each frame by turns, for what
 // changes slowly: the snow's depth, the wind, the ground dug, the grid (at once when that moves on)
 static void FPA_ShapeSnow (float depth)
@@ -6440,7 +6497,148 @@ static void FPA_ShapeSnow (float depth)
 			GL_DispatchComputeFunc (FPA_SNOW_QUADS / 8 + 1, FPA_SNOW_QUADS / 8 + 1, 1);
 		}
 	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
+	FPA_SnowTold ();
 	GL_EndGroup ();
+}
+
+/*
+=============
+FPA_SnowOver, FPA_SnowTake, FPA_SnowLay
+
+The snow as a layer one can dig. How high it stands is worked out on the card; while anyone here
+asks, the nearest ring is copied back each frame, to be read once the card is done with it. What
+is taken goes into how trodden the snow is there, cell by cell, down to the bare ground; what is laid fills
+that again, and what is over raises the snow itself (fpa_land.snow, which the shape takes in).
+=============
+*/
+static float FPA_SnowFell (float x, float y)	// untrodden
+{
+	float	s = fpa_snowrings[0][2], u = 0.f, w = 0.f, h = 0.f;
+	int		i, a, b;
+
+	fpa_snowasked = realtime;
+	if (fpa_snowheldat[2] > 0.f)
+	{
+		u = (x - fpa_snowheldat[0]) / s;
+		w = (y - fpa_snowheldat[1]) / s;
+	}
+	a = (int) floorf (u);
+	b = (int) floorf (w);
+	if (fpa_snowheldat[2] <= 0.f || a < 0 || b < 0 || a >= FPA_SNOW_QUADS || b >= FPA_SNOW_QUADS)
+		return fpa_snowdepth.value >= 8.f ? fpa_snowdepth.value * 0.28f : 0.f;		// not known yet: as it lies in the open
+	u -= a;
+	w -= b;
+	for (i = 0; i < 4; i++)
+		h += q_max (fpa_snowheld[(b + (i >> 1)) * (FPA_SNOW_QUADS + 1) + a + (i & 1)], 0.f) * (i & 1 ? u : 1.f - u) * (i >> 1 ? w : 1.f - w);
+	return h;
+}
+
+static byte *FPA_TreadAt (float x, float y)
+{
+	int		i = (int) floorf ((x - fpa_gridorigin[0]) / fpa_treadunit), k = (int) floorf ((y - fpa_gridorigin[1]) / fpa_treadunit);
+	return fpa_tread && fpa_treadsnow && i >= 0 && k >= 0 && i < fpa_treadw && k < fpa_treadh ? &fpa_tread[(k * fpa_treadw + i) * 2] : NULL;
+}
+
+float FPA_SnowOver (float x, float y)
+{
+	float	t = 0.f;
+	int		i;
+
+	if (!fpa_land.on || !fpa_treadsnow || !r_framedata.fpasun[3])
+		return 0.f;
+	for (i = 0; i < 4; i++)		// as fpa_snow_vertex_shader
+	{
+		const byte	*b = FPA_TreadAt (x + (i & 1) * 6.f - 3.f, y + (i >> 1) * 6.f - 3.f);
+		t += b ? *b / 1020.f : 0.f;
+	}
+	return FPA_SnowFell (x, y) * (1.f - t);
+}
+
+static void FPA_SnowTouched (float x, float y, float r)
+{
+	int		box[4], k;
+
+	for (k = 0; k < 4; k++)
+		box[k] = CLAMP (0, (int) (((k & 1 ? y : x) + (k < 2 ? -r : r) - fpa_gridorigin[k & 1]) / fpa_treadunit) + (k < 2 ? 0 : 1), k & 1 ? fpa_treadh : fpa_treadw);
+	if (box[2] <= box[0] || box[3] <= box[1])
+		return;
+	FPA_TreadGrow (fpa_treaddirty, box[0], box[1], box[2], box[3]);
+	FPA_TreadGrow (fpa_treadused, box[0], box[1], box[2], box[3]);
+}
+
+float FPA_SnowTake (float x, float y, float r, float deep)
+{
+	float	dx, dy, vol = 0.f, unit = fpa_treadunit;
+
+	if (!fpa_land.on || !fpa_treadsnow)
+		return 0.f;
+	for (dy = -r; dy <= r; dy += unit)
+		for (dx = -r; dx <= r; dx += unit)
+		{
+			byte	*t = FPA_TreadAt (x + dx, y + dy);
+			float	d = 1.f - sqrtf (dx * dx + dy * dy) / r, h, fell;
+			if (!t || d <= 0.f)
+				continue;
+			fell = FPA_SnowFell (x + dx, y + dy);
+			h = fell * (1.f - *t / 255.f);
+			d = q_min (h, deep * q_min (1.f, 1.7f * d));
+			if (h - d < 0.5f)
+				d = h;
+			vol += d * unit * unit;
+			*t = fell > 0.1f ? (byte) CLAMP (*t, (int) (255.f * (1.f - (h - d) / fell) + 0.5f), 255) : 255;
+		}
+	FPA_SnowTouched (x, y, r);
+	return vol;
+}
+
+void FPA_SnowLay (float x, float y, float vol)
+{
+	float	r = q_max (14.f, 1.57f * cbrtf (vol)), deep = 3.f * vol / ((float) M_PI * r * r), dx, dy, unit = fpa_treadunit;
+	int		i, k, m, pass, x0, x1, y0, y1;
+
+	if (!fpa_land.on || !fpa_treadsnow)
+		return;
+	for (dy = -r; dy <= r; dy += unit)
+		for (dx = -r; dx <= r; dx += unit)
+		{
+			byte	*t = FPA_TreadAt (x + dx, y + dy);
+			float	d = deep * (1.f - sqrtf (dx * dx + dy * dy) / r), h, fell, u, w;
+			if (!t || d <= 0.f)
+				continue;
+			fell = FPA_SnowFell (x + dx, y + dy);
+			h = fell * (1.f - *t / 255.f) + d;
+			*t = fell > 0.3f ? (byte) CLAMP (0, (int) (255.f * (1.f - h / fell) + 0.5f), 255) : 0;
+			if ((h -= fell) <= 0.f)
+				continue;
+			u = (x + dx - fpa_land.org[0]) / FPA_LAND_CELL;
+			w = (y + dy - fpa_land.org[1]) / FPA_LAND_CELL;
+			if (u < 0.f || w < 0.f || u >= fpa_land.w || w >= fpa_land.h)
+				continue;
+			for (i = 0; i < 4; i++)
+				fpa_land.snow[((int) w + (i >> 1)) * (fpa_land.w + 1) + (int) u + (i & 1)] += h * unit * unit / (FPA_LAND_CELL * FPA_LAND_CELL)
+					* (i & 1 ? u - floorf (u) : 1.f - u + floorf (u)) * (i >> 1 ? w - floorf (w) : 1.f - w + floorf (w));
+		}
+	// what stands too steep slides, as much coming down as goes
+	x0 = q_max ((int) ((x - fpa_land.org[0]) / FPA_LAND_CELL) - 6, 0); x1 = q_min (x0 + 12, fpa_land.w);
+	y0 = q_max ((int) ((y - fpa_land.org[1]) / FPA_LAND_CELL) - 6, 0); y1 = q_min (y0 + 12, fpa_land.h);
+	for (pass = 0; pass < 16; pass++)
+		for (k = y0; k <= y1; k++)
+			for (i = x0; i <= x1; i++)
+				for (m = 0; m < 4; m++)
+				{
+					static const signed char	to[4][2] = {{1, 0}, {0, 1}, {1, 1}, {-1, 1}};
+					float	*a = &fpa_land.snow[k * (fpa_land.w + 1) + i], *b, over;
+					if (i + to[m][0] > x1 || i + to[m][0] < x0 || k + to[m][1] > y1)
+						continue;
+					b = a + to[m][1] * (fpa_land.w + 1) + to[m][0];
+					over = fabsf (*a - *b) - (m > 1 ? 1.414f : 1.f) * 5.f;		// 32 degrees
+					if (over <= 0.05f)
+						continue;
+					over *= *a > *b ? 0.4f : -0.4f;
+					*a -= over;
+					*b += over;
+				}
+	FPA_SnowTouched (x, y, r);
 }
 
 void FPA_DrawSnow (int pass)

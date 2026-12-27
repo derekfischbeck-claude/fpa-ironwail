@@ -28,7 +28,7 @@ static struct
 	int			w, h;				// corners
 	float		*d, *qx, *qy;		// depth; what runs to the next corner east, north, square units a second
 	float		(*show)[4];			// as drawn: surface, depth, speed east and north
-	float		(*calm)[2];			// its surface and depth without the waves: what the snow on its banks is shaped by
+	float		(*calm)[4];			// its surface and depth without the waves, and the snow heaped up there (fpa_land.snow): what the lying snow is shaped by
 	float		calmed;				// seconds since that was last brought on
 	byte		*home;				// wet as the map was made: its bed holds water
 	int			(*row)[2];			// each row's first and last wet corner
@@ -224,7 +224,7 @@ void FPA_WaterLoad (const byte *file, int size)
 	fpa_water.qy = (float *) calloc (n, sizeof (float));
 	fpa_water.home = (byte *) calloc (n, 1);
 	fpa_water.show = (float (*)[4]) calloc (n, sizeof (*fpa_water.show));
-	fpa_water.calm = (float (*)[2]) calloc (n, sizeof (*fpa_water.calm));
+	fpa_water.calm = (float (*)[4]) calloc (n, sizeof (*fpa_water.calm));
 	fpa_water.calmed = -1.f;		// (none yet)
 	fpa_water.row = (int (*)[2]) malloc (fpa_water.h * sizeof (*fpa_water.row));
 	fpa_water.time = -1.0;
@@ -326,6 +326,7 @@ static void FPA_WaterCalm (qboolean whole)
 		float		*c = fpa_water.calm[i], by = whole || (s[1] <= 0.f && c[1] < 0.01f && s[0] < fpa_land.v[i][0] - 2.9f) ? 1.f : fpa_water.calmed / WATER_CALM;
 		for (k = 0; k < 2; k++)
 			c[k] += (s[k] - c[k]) * by;
+		c[2] = fpa_land.snow[i];
 	}
 	fpa_water.calmed = 0.f;
 	if (!fpa_calmtexture)
@@ -333,7 +334,7 @@ static void FPA_WaterCalm (qboolean whole)
 	GL_BindNative (GL_TEXTURE31, GL_TEXTURE_2D, fpa_calmtexture);
 	if (whole)
 	{
-		glTexImage2D (GL_TEXTURE_2D, 0, GL_RG16F, fpa_water.w, fpa_water.h, 0, GL_RG, GL_FLOAT, fpa_water.calm);
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, fpa_water.w, fpa_water.h, 0, GL_RGBA, GL_FLOAT, fpa_water.calm);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -341,7 +342,7 @@ static void FPA_WaterCalm (qboolean whole)
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	}
 	else
-		glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_water.w, fpa_water.h, GL_RG, GL_FLOAT, fpa_water.calm);
+		glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_water.w, fpa_water.h, GL_RGBA, GL_FLOAT, fpa_water.calm);
 }
 
 /*
@@ -577,17 +578,21 @@ qboolean FPA_WaterHit (float *p, float hard)
 
 void FPA_WaterLit (const float *p, float sky, float *light)
 {
+	static const float	open[3] = {0.8f, 0.85f, 1.f};		// the open sky's, as on every surface (gl_shaders.h)
 	int		i, k;
 
 	for (k = 0; k < 3; k++)
-		light[k] = (0.08f + 0.92f * sky) * (0.35f * (r_framedata.fpaskyzenith[k] + r_framedata.fpaskyhorizon[k]) + 0.6f * q_max (0.f, r_framedata.fpasun[2]) * r_framedata.fpasuncolor[k] + 0.6f * q_max (0.f, r_framedata.fpamoon[2]) * r_framedata.fpamooncolor[k]);
+		light[k] = (0.08f + 0.92f * sky) * (1.5f * r_framedata.fpasuncolor[3] * open[k] + 0.6f * CLAMP (0.f, 8.f * r_framedata.fpasun[2], 1.f) * r_framedata.fpasuncolor[k] + 0.6f * CLAMP (0.f, 8.f * r_framedata.fpamoon[2], 1.f) * r_framedata.fpamooncolor[k]);
 	for (i = 0; i < r_framedata.numlights; i++)
 	{
 		gpulight_t	*l = &r_lightbuffer.lights[i];
 		vec3_t		d;
+		float		x, edge;
 		VectorSubtract (l->pos, p, d);
-		for (k = 0; k < 3; k++)
-			light[k] += q_max (0.f, l->radius - VectorLength (d)) / 256.f * l->color[k];
+		x = DotProduct (d, d) / (l->radius * l->radius);
+		edge = q_max (1.f - x, 0.f);
+		for (k = 0; k < 3; k++)		// as gl_shaders.h FPA_LampFall
+			light[k] += l->radius / 256.f * 1.1f * edge * edge / (1.f + x) * l->color[k];
 	}
 	for (k = 0; k < 3; k++)
 		light[k] = CLAMP (0.02f, light[k], 1.f);
