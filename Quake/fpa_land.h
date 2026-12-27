@@ -61,6 +61,8 @@ void		FPA_FarFrame (void);
 void		FPA_DrawFar (void);
 void		FPA_FarShadeUse (void);		// the hills' shadows for the trees' program
 typedef struct { float thick, spruce, wet, size; } fpawood_t;	// how likely a tree is at a place, how much of the wood is spruce and pine, how wet it stands, how big they grow
+const void	*FPA_FarHeld (void);		// that, and for a thread that shares its work
+void		FPA_FarUse (const void *held);
 void		FPA_FarHold (const float *mins, const float *maxs);	// for a thread of its own: the land's heights between them kept by it; NULL lets them go
 qboolean	FPA_FarGrows (float x, float y);	// grass would grow there
 qboolean	FPA_FarWood (float x, float y, fpawood_t *w);	// false: no tree may stand there

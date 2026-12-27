@@ -1626,11 +1626,28 @@ void FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace)
 =============
 FPA_PlantBits
 
-Every unit a plant's or stone's surface passes through, for the light's grid. Found by even
+Every unit a plant's or stone's surface passes through, for the light's grid; share: only strips of
+the map, from what y, how wide, one of how many, which. Found by even
 points over each triangle, those left out that the skin leaves clear.
 =============
 */
-void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec3_t at, const byte *color))
+// for the threads that share that work: what the one that started them uses; a map's models read before
+const void *FPA_PropsUsed (void)
+{
+	int		i;
+
+	for (i = 0; i < fpa_numprops && fpa_planted && !fpa_useprops; i++)
+		if (fpa_props[i].name[0])
+			FPA_ModelFile (fpa_props[i].name);
+	return fpa_useprops;
+}
+
+void FPA_PropsUse (const void *props)
+{
+	fpa_useprops = (const fpaprop_t *) props;
+}
+
+void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, const float share[4], void (*put) (const vec3_t at, const byte *color))
 {
 	int			i, j, k, l, n, size, season = FPA_PlantSeason ();
 	char		was[32] = "";
@@ -1689,6 +1706,13 @@ void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec
 				q[j][3] = st[n].s + (st[n].onseam && !tri[i].facesfront ? m->skinwidth / 2 : 0);
 				q[j][4] = st[n].t;
 			}
+			j = (int) floorf ((q_min (q[0][1], q_min (q[1][1], q[2][1])) - 0.1f - share[0]) / share[1]);
+			k = (int) floorf ((q_max (q[0][1], q_max (q[1][1], q[2][1])) + 0.1f - share[0]) / share[1]);
+			n = (int) share[2];
+			for (; j <= k && (j % n + n) % n != (int) share[3]; j++)
+				;
+			if (j > k)
+				continue;		// another thread's
 			VectorSubtract (q[1], q[0], e);		// about a unit apart along each of two sides
 			n = CLAMP (1, (int) (VectorLength (e) * 1.3f), 600);
 			VectorSubtract (q[2], q[0], e);

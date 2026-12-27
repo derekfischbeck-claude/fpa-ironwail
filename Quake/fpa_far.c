@@ -180,6 +180,16 @@ void FPA_FarHold (const float *mins, const float *maxs)
 	far_held.z = z;
 }
 
+const void *FPA_FarHeld (void)
+{
+	return &far_held;
+}
+
+void FPA_FarUse (const void *held)	// another thread's, which keeps it meanwhile
+{
+	memcpy (&far_held, held, sizeof (far_held));
+}
+
 static float FarCorner (int x, int y)	// of the finest ring's squares
 {
 	farring_t	*r = &far_rings[0];

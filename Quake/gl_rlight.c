@@ -189,6 +189,7 @@ static THREAD_LOCAL byte		*fpa_filled;		// how full each of them is, 0-255
 static THREAD_LOCAL GLuint	fpa_finetexture, fpa_leadtexture, fpa_seentexture;
 static THREAD_LOCAL qboolean	fpa_seenold;		// a new map: FPA_FindSeen is to run
 static THREAD_LOCAL byte		*fpa_occ;			// its bytes, till the card has them
+static THREAD_LOCAL int		*fpa_rowwork;		// row by row, layer by layer: how much work its cells are for fpa_seen_compute_shader (FPA_RowWork)
 static THREAD_LOCAL GLuint	fpa_occtexture;		// how solid the grid is around each cell (for ambient occlusion)
 
 /*
@@ -873,6 +874,8 @@ static void FPA_MakeFine (byte *cells, int i, int x, int y, int z, qboolean befo
 }
 
 static THREAD_LOCAL byte	*fpa_plantcells;	// the grid being built
+#define FPA_SHARE_ROWS	8
+static THREAD_LOCAL int		fpa_share[2] = {1, 0};	// of its strips of so many rows this thread does one of how many, which
 
 static void FPA_PlantPut (const vec3_t at, const byte *color)
 {
@@ -887,6 +890,8 @@ static void FPA_PlantPut (const vec3_t at, const byte *color)
 		if (u[k] < 0 || c[k] >= fpa_gridsize[k])
 			return;
 	}
+	if (c[1] / FPA_SHARE_ROWS % fpa_share[0] != fpa_share[1])
+		return;
 	i = c[0] + fpa_gridsize[0] * (c[1] + fpa_gridsize[1] * c[2]);
 	cell = fpa_plantcells + i * 4;
 	if (cell[3] && cell[3] != FPA_MIXED_ALPHA && cell[3] != FPA_LEAF_ALPHA)
@@ -922,9 +927,116 @@ int FPA_PlantSeason (void)
 	return skins[(int) floor (fpa_turnnow / (fpa_seasondays * fpa_dayturns)) & 3];
 }
 
+/*
+=============
+FPA_FineSlabs
+
+What the partly filled cells hold took three quarters of the time a new grid takes, so several
+threads share it, each some strips of the grid (narrow ones by turns, or one would have all the
+wood) with the words it finds in them. What comes out is the same as from one: a cell is one
+thread's, and they all go through the plants in the same order.
+=============
+*/
+typedef struct { byte b[24576]; } fpastate_t;
+static void FPA_StateCopy (fpastate_t *s, int way);
+static SDL_atomic_t	fpa_drop;	// the one being made isn't wanted any more
+
+typedef struct
+{
+	fpastate_t	*state;
+	const void	*props, *far_;
+	byte		*cells;
+	qboolean	apart;
+	int			share[2];
+	SDL_Thread	*thread;
+	unsigned	*words;		// what it found: its cells' places, then the bits
+	int			numwords, numfine, *spare, numspare;
+} fpaslab_t;
+
+static int FPA_FineSlab (void *arg)
+{
+	fpaslab_t	*s = (fpaslab_t *) arg;
+	int			n, x, y, z;
+	float		share[4];
+
+	if (s->apart)
+		SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
+	FPA_StateCopy (s->state, 1);
+	FPA_PropsUse (s->props);
+	FPA_FarUse (s->far_);
+	n = fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2];
+	fpa_sparewords = NULL;
+	fpa_numspare = fpa_roomspare = fpa_numfine = 0;
+	fpa_numwords = n;
+	fpa_maxwords = n + n / 4;
+	fpa_words = (unsigned *) calloc (fpa_maxwords, sizeof (unsigned));
+	for (z = 0; z < fpa_gridsize[2]; z++)
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0] && y / FPA_SHARE_ROWS % s->share[0] == s->share[1]; x++)
+				FPA_MakeFine (s->cells, x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z), x, y, z, false);
+	fpa_plantcells = s->cells;
+	fpa_share[0] = s->share[0];
+	fpa_share[1] = s->share[1];
+	share[0] = fpa_gridorigin[1];
+	share[1] = FPA_SHARE_ROWS * FPA_GRID_CELL;
+	share[2] = s->share[0];
+	share[3] = s->share[1];
+	if (!s->apart || !SDL_AtomicGet (&fpa_drop))
+		FPA_PlantBits (fpa_gridbox[0], fpa_gridbox[1], share, FPA_PlantPut);
+	s->words = fpa_words; s->numwords = fpa_numwords; s->numfine = fpa_numfine;
+	s->spare = fpa_sparewords; s->numspare = fpa_numspare;
+	return 0;
+}
+
+static void FPA_FineSlabs (byte *cells)
+{
+	fpaslab_t	slabs[8];
+	fpastate_t	state;
+	int			i, k, x, y, z, base, num = CLAMP (1, SDL_GetCPUCount () - 4, (int) countof (slabs)), n = fpa_numwords;
+
+	FPA_StateCopy (&state, 0);
+	memset (slabs, 0, sizeof (slabs));
+	for (i = 0; i < num; i++)
+	{
+		fpaslab_t	*s = &slabs[i];
+		s->state = &state;
+		s->props = FPA_PropsUsed ();
+		s->far_ = FPA_FarHeld ();
+		s->cells = cells;
+		s->apart = fpa_apart;
+		s->share[0] = num;
+		s->share[1] = i;
+		s->thread = SDL_CreateThread (FPA_FineSlab, "FPA grid slab", s);
+		if (!s->thread)
+			Sys_Error ("FPA_FineSlabs: no thread");
+	}
+	for (i = 0; i < num; i++)
+	{
+		fpaslab_t	*s = &slabs[i];
+		SDL_WaitThread (s->thread, NULL);
+		base = fpa_numwords - n;
+		FPA_AddWords (s->numwords - n);
+		memcpy (fpa_words + n + base, s->words + n, (s->numwords - n) * sizeof (unsigned));
+		for (z = 0; z < fpa_gridsize[2]; z++)
+			for (y = 0; y < fpa_gridsize[1]; y++)
+				for (x = 0, k = fpa_gridsize[0] * (y + fpa_gridsize[1] * z); x < fpa_gridsize[0] && y / FPA_SHARE_ROWS % num == i; x++, k++)
+					if (s->words[k])
+						fpa_words[k] = s->words[k] + base;
+		for (k = 0; k < s->numspare; k++)
+		{
+			if (fpa_numspare == fpa_roomspare)
+				fpa_sparewords = (int *) realloc (fpa_sparewords, (fpa_roomspare = fpa_roomspare * 2 + 256) * sizeof (int));
+			fpa_sparewords[fpa_numspare++] = s->spare[k] + base;
+		}
+		fpa_numfine += s->numfine;
+		free (s->words);
+		free (s->spare);
+	}
+}
+
 static void FPA_BuildFine (byte *cells)
 {
-	int			x, y, z, i, k, n, rows;
+	int			i, k, n, rows;
 	const char	*data;
 	char		key[128], value[128], cls[64], model[16];
 	vec3_t		hung;
@@ -943,12 +1055,7 @@ static void FPA_BuildFine (byte *cells)
 	if (fpa_gridcell != 8)
 		return;
 	FPA_AddWords (n);
-	for (z = 0, i = 0; z < fpa_gridsize[2]; z++)
-		for (y = 0; y < fpa_gridsize[1]; y++)
-			for (x = 0; x < fpa_gridsize[0]; x++, i++)
-				FPA_MakeFine (cells, i, x, y, z, false);
-	fpa_plantcells = cells;
-	FPA_PlantBits (fpa_gridbox[0], fpa_gridbox[1], FPA_PlantPut);
+	FPA_FineSlabs (cells);
 
 	data = cl.worldmodel->entities;
 	while (data && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
@@ -1338,6 +1445,7 @@ static THREAD_LOCAL int		*fpa_probelist, fpa_numprobes;	// the probes in open sp
 static THREAD_LOCAL byte		*fpa_probeair;	// by fpa_probelist's number: nothing near enough to take its light (1: but deep snow would be)
 static THREAD_LOCAL byte		*fpa_probelit;	// by the probe's own number: it has had light worked out. One that hasn't goes first, or deep snow, which stands up among those in the air, is black till their turn comes
 #define FPA_LIT_AT_ONCE	2048	// so many of those a frame
+#define FPA_AIR_AT_ONCE	512		// and of those in the open air, every eighth frame: their long rays cost as much for a few as for many
 #define FPA_AIR_SLOWER	12		// how many times less often those are refreshed: only what flies or falls is lit by them
 
 #define FPA_PROBE_FRAMES	10		// each probe is refreshed once in so many (at most 4096 a frame)
@@ -1696,7 +1804,7 @@ static void FPA_UpdateProbes (void)
 	gpulight_t	*all = fpa_probelights;
 	static double	slot;
 	static int	slotat;
-	int			i, n = 0, count, first = 0, *list, slots;
+	int			i, n = 0, count, first = 0, air = 0, *list, slots;
 	dlight_t	*l, *lit;
 	qboolean	rest = fpa_numfine && fpa_light_rest.value, newmap = fpa_numfine && fpa_seenold;
 
@@ -1759,14 +1867,14 @@ static void FPA_UpdateProbes (void)
 					list[count++] = fpa_probelist[i];
 	}
 	else for (i = 0; i < fpa_numprobes; i++)
-		if (!fpa_probelit[fpa_probelist[i]] ? first++ < FPA_LIT_AT_ONCE : fpa_probeair[i] > (r_framedata.fpaclouds[3] >= 8.f) ? (i + slotat) % (FPA_REST_SLOTS * FPA_AIR_SLOWER) < slots
+		if (!fpa_probelit[fpa_probelist[i]] ? (fpa_probeair[i] == 2 ? air++ < (fpa_probeframe & 7 ? 0 : FPA_AIR_AT_ONCE) : first++ < FPA_LIT_AT_ONCE) : fpa_probeair[i] > (r_framedata.fpaclouds[3] >= 8.f) ? (i + slotat) % (FPA_REST_SLOTS * FPA_AIR_SLOWER) < slots
 			: rest && fpa_stirred[i] <= fpa_probeframe ? (i + slotat) % FPA_REST_SLOTS < slots : FPA_RefreshNow (i))
 		{
 			list[count++] = fpa_probelist[i] | (fpa_probelit[fpa_probelist[i]] ? 0 : 1 << 30);
 			fpa_probelit[fpa_probelist[i]] = 1;
 		}
 	if (rest && fpa_stirlast <= fpa_probeframe)
-		fpa_probesdark = first > FPA_LIT_AT_ONCE;
+		fpa_probesdark = first > FPA_LIT_AT_ONCE || air > (fpa_probeframe & 7 ? 0 : FPA_AIR_AT_ONCE);
 	else
 		fpa_probesdark = true;
 	fpa_numprobelights = n;
@@ -3563,10 +3671,48 @@ FPA_GridMake
 The grid of fpa_gridbox and all that goes with it, but for what the card has
 =============
 */
-static SDL_atomic_t	fpa_drop;	// the one being made isn't wanted any more
+// what the snow has no need of, beside it
+typedef struct { fpastate_t state; byte *cells, *occ; int *work; qboolean apart; } fpabeside_t;
+
+// Which probes a cell sees, as measured (seen-bench.py), about two nanoseconds a point: 1 far from everything or
+// deep in the ground, 10 near something, 120 where leaves or part of a wall are in it. Counted alike, the empty
+// sky took seconds of frames that did nothing, and then all the rest came at once.
+static int *FPA_RowWork (const byte *cells)
+{
+	int		*work = (int *) calloc (fpa_gridsize[1] * fpa_gridsize[2], sizeof (int)), x, y, z, layer = fpa_gridsize[0] * fpa_gridsize[1] * 4;
+
+	for (z = 0; z < fpa_gridsize[2]; z++)
+		for (y = 0; y < fpa_gridsize[1]; y++)
+			for (x = 0; x < fpa_gridsize[0]; x++, cells += 4)
+				work[z * fpa_gridsize[1] + y] += !cells[3] ? (cells[0] > 5 ? 1 : 10) : cells[3] == FPA_MIXED_ALPHA || cells[3] == FPA_LEAF_ALPHA ? 120
+					: z && z < fpa_gridsize[2] - 1 && cells[3 - layer] == cells[3] && cells[3 + layer] == cells[3] ? 1 : 10;
+	return work;
+}
+
+static int FPA_GridBeside (void *arg)
+{
+	fpabeside_t	*b = (fpabeside_t *) arg;
+	int			x, y;
+
+	if (b->apart)
+		SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
+	FPA_StateCopy (&b->state, 1);
+	fpa_occ = NULL;
+	for (y = 0; y < fpa_gridsize[1] && fpa_landcells; y++)
+		for (x = 0; x < fpa_gridsize[0]; x++)
+			FPA_PaintLand (b->cells, x, y);
+	FPA_BuildOpenness (b->cells);
+	if (fpa_gridcell == 8)
+		FPA_BuildLeaps (b->cells);
+	b->occ = fpa_occ;
+	b->work = FPA_RowWork (b->cells);
+	return 0;
+}
 
 static void FPA_GridMake (void)
 {
+	fpabeside_t	beside;
+	SDL_Thread	*thread;
 	int		x, y, z, i, requested[3];
 	qboolean	clamped = false;
 	byte	*cells, *whole;
@@ -3626,26 +3772,26 @@ static void FPA_GridMake (void)
 	FPA_LandColumns ();
 	FPA_BuildFine (cells);			// finds the doors, which stop the snow
 	FPA_ThinRoofs (cells, whole);
+	FPA_PaintSurfaceColors (cells);		// (it may ask the card for a texture's color)
+	beside.cells = cells;
+	beside.apart = fpa_apart;
+	FPA_StateCopy (&beside.state, 0);
+	thread = SDL_CreateThread (FPA_GridBeside, "FPA grid beside", &beside);
+	if (!thread)
+		Sys_Error ("FPA_GridMake: no thread");
 	FPA_BuildSnowField (whole);
 	free (whole);
-	if (fpa_apart && SDL_AtomicGet (&fpa_drop))
-	{
-		free (cells);
-		return;
-	}
-	FPA_PaintSurfaceColors (cells);
-	for (y = 0; y < fpa_gridsize[1] && fpa_landcells; y++)
-		for (x = 0; x < fpa_gridsize[0]; x++)
-			FPA_PaintLand (cells, x, y);
-	FPA_BuildOpenness (cells);
-	if (fpa_gridcell == 8)
-		FPA_BuildLeaps (cells);
 	free (fpa_mapcells);
-	free (fpa_cells);
 	fpa_mapcells = cells;
+	FPA_BuildProbes ();
+	SDL_WaitThread (thread, NULL);
+	free (fpa_occ);
+	fpa_occ = beside.occ;
+	free (fpa_rowwork);
+	fpa_rowwork = beside.work;
+	free (fpa_cells);
 	fpa_cells = (byte *) malloc (fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
 	memcpy (fpa_cells, cells, fpa_gridsize[0] * fpa_gridsize[1] * fpa_gridsize[2] * 4);
-	FPA_BuildProbes ();
 	if (!fpa_apart)
 		(clamped ? Con_Warning : Con_DPrintf) ("fpa light grid: requested %d x %d x %d, %s %d x %d x %d cells, %d of them partly filled, %d fixed lights\n",
 			requested[0], requested[1], requested[2], clamped ? "clamped to" : "built",
@@ -3669,7 +3815,7 @@ once that there is no light yet, and it took some six seconds to make anew.
 */
 #define FPA_OWNED(X) \
 	X (fpa_mapcells) X (fpa_cells) X (fpa_words) X (fpa_sparewords) X (fpa_landcells) X (fpa_bare) X (fpa_filled) \
-	X (fpa_occ) X (fpa_probelist) X (fpa_probeair) X (fpa_probelit) X (fpa_stirred) X (fpa_roofs) X (fpa_columns) \
+	X (fpa_occ) X (fpa_rowwork) X (fpa_probelist) X (fpa_probeair) X (fpa_probelit) X (fpa_stirred) X (fpa_roofs) X (fpa_columns) \
 	X (fpa_tops) X (fpa_tread) X (fpa_grass) X (fpa_grasspatch) X (fpa_groundover) X (fpa_groundtop) \
 	X (fpa_groundunder) X (fpa_groundlook) X (fpa_flowerlook) X (fpa_flowered) X (fpa_groundmix) X (fpa_groundwood)
 #define FPA_ON_CARD(X) \
@@ -3682,24 +3828,27 @@ once that there is no light yet, and it took some six seconds to make anew.
 	X (fpa_treadw) X (fpa_treadh) X (fpa_treadunit) X (fpa_treaddirty) X (fpa_treadused) X (fpa_treadground) \
 	X (fpa_treaddepth) X (fpa_treadsnow) X (fpa_numgrasspatches) X (fpa_grassgone) X (fpa_grassdark) X (fpa_groundstale) \
 	X (fpa_ground) X (fpa_numflowered) X (fpa_grounddone) X (fpa_gridground)
+// of those, what the ground's past makes (FPA_GroundNow)
+#define FPA_GROUNDS(X) \
+	X (fpa_ground) X (fpa_grounddone) X (fpa_groundstale) X (fpa_groundlook) X (fpa_flowerlook) X (fpa_flowered) X (fpa_numflowered) \
+	X (fpa_groundmix) X (fpa_groundwood)
 #define FPA_STATE(X)	FPA_OWNED (X) FPA_ON_CARD (X) FPA_NUMBERS (X)
 
-// each a frame, or four times that when the player nears the edge of the one in use
-#define FPA_SEEN_AT_ONCE	16384		// cells (FPA_FindSeen)
-#define FPA_SENT_AT_ONCE	(3 << 19)	// bytes
-#define FPA_LIT_APART		128			// probes
+// each a frame, or twice that when the player nears the edge of the one in use
+#define FPA_SEEN_AT_ONCE	450000		// work (FPA_RowWork)
+#define FPA_SENT_AT_ONCE	(6 << 20)	// bytes
+#define FPA_LIT_APART		512			// probes
 #define FPA_GRASS_AT_ONCE	2048		// columns
 #define FPA_NEW_RIM			7			// so many cells inside its edge the old one's own rim still tells in what they see
-#define FPA_MOVE_AFTER	320.f		// units from its middle
+#define FPA_MOVE_AFTER	200.f		// units from its middle
 
-typedef struct { byte b[24576]; } fpastate_t;
 static fpastate_t	fpa_other;			// the one being made, or sent
 static struct
 {
 	SDL_Thread		*thread;
-	SDL_atomic_t	done;
+	SDL_atomic_t	done, ground_done;	// all but the ground's past; that too
 	int				doing;				// 0 nothing, 1 it is being made, 2 sent, 3 all there
-	int				part, row, lit;
+	int				part, sent, row, lit;	// which texture is being sent, how far; which step after that
 	int				piece, at;			// what is seen, or lit: which of its new boxes, how far in it
 	int				season, wore;		// its leaves', and those of the one in use
 	qboolean		kept;				// it was set aside (FPA_ApartHome), not made
@@ -3802,6 +3951,21 @@ void FPA_PlantMoved (void)
 	FPA_HomeForget ();
 }
 
+static byte		fpa_handed[4096];	// the ground's past, from that thread
+
+static void FPA_GroundHand (qboolean take)
+{
+	byte	*b = fpa_handed;
+
+#define X(v) \
+	if (take) memcpy (&v, b, sizeof (v)); else memcpy (b, &v, sizeof (v)); \
+	b += sizeof (v);
+	FPA_GROUNDS (X)
+#undef X
+	if (b > fpa_handed + sizeof (fpa_handed))
+		Sys_Error ("FPA_GroundHand: %d bytes", (int) (b - fpa_handed));
+}
+
 static int FPA_ApartMake (void *unused)
 {
 	int		k;
@@ -3831,12 +3995,26 @@ static int FPA_ApartMake (void *unused)
 	FPA_FarHold (fpa_gridbox[0], fpa_gridbox[1]);
 	FPA_PropsNext ();
 	FPA_GridMake ();
+	FPA_StateCopy (&fpa_other, 0);
+	SDL_AtomicSet (&fpa_new.done, 1);	// the card can begin with that
 	if (fpa_numgrasspatches && !SDL_AtomicGet (&fpa_drop))
 		FPA_GroundNow ();
 	FPA_FarHold (NULL, NULL);
-	FPA_StateCopy (&fpa_other, 0);
-	SDL_AtomicSet (&fpa_new.done, 1);
+	FPA_GroundHand (false);
+	SDL_AtomicSet (&fpa_new.ground_done, 1);
 	return 0;
+}
+
+// the thread has ended, or is as good as: what it made last joins the rest
+static void FPA_ApartJoin (void)
+{
+	if (!fpa_new.thread)
+		return;
+	SDL_WaitThread (fpa_new.thread, NULL);
+	fpa_new.thread = NULL;
+	FPA_StateCopy (&fpa_other, 2);
+	FPA_GroundHand (true);
+	FPA_StateCopy (&fpa_other, 2);
 }
 
 // whatever is being made goes
@@ -3845,9 +4023,7 @@ static void FPA_ApartDrop (void)
 	if (!fpa_new.doing)
 		return;
 	SDL_AtomicSet (&fpa_drop, 1);
-	if (fpa_new.thread)
-		SDL_WaitThread (fpa_new.thread, NULL);
-	fpa_new.thread = NULL;
+	FPA_ApartJoin ();
 	FPA_StateCopy (&fpa_other, 2);
 	FPA_StateFree ();
 	FPA_StateCopy (&fpa_other, 2);
@@ -4026,7 +4202,7 @@ static void FPA_ApartHome (int season)
 		if (!leapt)
 			return;
 		SDL_AtomicSet (&fpa_drop, 1);
-		if (fpa_new.doing == 1 && !SDL_AtomicGet (&fpa_new.done))
+		if (fpa_new.thread && !SDL_AtomicGet (&fpa_new.ground_done))
 			return;		// in a moment
 		FPA_ApartDrop ();
 	}
@@ -4135,7 +4311,7 @@ static void FPA_ApartFrame (int season, qboolean send)
 	if (!send && fpa_new.doing && FPA_ApartTurned ())
 	{
 		SDL_AtomicSet (&fpa_drop, 1);
-		if (fpa_new.doing == 2)
+		if (fpa_new.doing == 2 && (!fpa_new.thread || SDL_AtomicGet (&fpa_new.ground_done)))
 		{
 			FPA_ApartDrop ();
 			worn = fpa_new.wore;
@@ -4162,6 +4338,7 @@ static void FPA_ApartFrame (int season, qboolean send)
 		FPA_PropsMake (fpa_new.box[0], fpa_new.box[1], season);
 		FPA_StateCopy (&fpa_other, 0);
 		SDL_AtomicSet (&fpa_new.done, 0);
+		SDL_AtomicSet (&fpa_new.ground_done, 0);
 		SDL_AtomicSet (&fpa_drop, 0);
 		fpa_new.thread = SDL_CreateThread (FPA_ApartMake, "FPA grid", NULL);
 		fpa_new.doing = fpa_new.thread != NULL;
@@ -4171,38 +4348,40 @@ static void FPA_ApartFrame (int season, qboolean send)
 	{
 		if (SDL_AtomicGet (&fpa_drop))
 		{	// (FPA_ApartHome, or just above)
+			if (!SDL_AtomicGet (&fpa_new.ground_done))
+				return;
 			FPA_ApartDrop ();
 			worn = fpa_new.wore;
 			return;
 		}
-		SDL_WaitThread (fpa_new.thread, NULL);
-		fpa_new.thread = NULL;
 		fpa_new.doing = 2;
 		fpa_new.step[0] = Sys_DoubleTime ();
-		fpa_new.part = fpa_new.row = fpa_new.piece = fpa_new.at = fpa_new.lit = 0;
+		fpa_new.part = fpa_new.sent = fpa_new.row = fpa_new.piece = fpa_new.at = fpa_new.lit = 0;
 		Con_DPrintf ("FPA: a new light grid made in %.0f ms\n", (Sys_DoubleTime () - fpa_new.since) * 1000.0);
 	}
+	if (fpa_new.thread && SDL_AtomicGet (&fpa_new.ground_done))
+		FPA_ApartJoin ();
 	if (!send)
 		return;
 	fpa_new.worst = q_max (fpa_new.worst, (float) host_rawframetime);
-	if (FPA_ApartLate ())
-		much = 4;
-	for (i = 0; i < 2; i++)
-		if (r_refdef.vieworg[i] < fpa_gridbox[0][i] + 600.f || r_refdef.vieworg[i] > fpa_gridbox[1][i] - 600.f)
-			much = 4;
+	for (i = 0; i < 2; i++)		// it is needed soon
+		if (r_refdef.vieworg[i] < fpa_gridbox[0][i] + 500.f || r_refdef.vieworg[i] > fpa_gridbox[1][i] - 500.f)
+			much = 2;
 	FPA_GridCorner (oldorg);
 	memcpy (oldsize, fpa_gridsize, sizeof (oldsize));
 	oldseen = fpa_seentexture;
 	FPA_StateCopy (&fpa_other, 2);
 	if (fpa_new.part < FPA_PARTS)
 	{
-		if (FPA_SendSome (fpa_new.part, &fpa_new.row, FPA_SENT_AT_ONCE * much))
+		if (FPA_SendSome (fpa_new.part, &fpa_new.sent, FPA_SENT_AT_ONCE * much))
 		{
 			fpa_new.part++;
-			fpa_new.row = 0;
+			fpa_new.sent = 0;
+			if (fpa_new.part == FPA_PARTS)
+				fpa_new.step[1] = Sys_DoubleTime ();
 		}
 	}
-	else
+	if (fpa_new.part == FPA_PARTS || (fpa_new.part > FPA_PART_FINE && fpa_new.row < 2))
 	{	// which probes each place sees, some of them a frame, as if it were the one in use
 		GLuint	buf;
 		GLbyte	*ofs;
@@ -4225,7 +4404,6 @@ static void FPA_ApartFrame (int season, qboolean send)
 		num = FPA_NewBoxes (org, fpa_gridsize, oldorg, oldsize, box);
 		if (!fpa_new.row)
 		{	// only what the one in use hasn't: the rest is carried over
-			fpa_new.step[1] = Sys_DoubleTime ();
 			FPA_SeenTexture ();
 			FPA_Carry (oldseen, fpa_seentexture, GL_TEXTURE_3D, oldorg, org, oldsize, fpa_gridsize, 1, FPA_NEW_RIM);
 			fpa_new.row = 1;
@@ -4236,12 +4414,13 @@ static void FPA_ApartFrame (int season, qboolean send)
 			GL_BindImageTextureFunc (2, fpa_seentexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RG8UI);
 			for (i = 0; i < FPA_SEEN_AT_ONCE * much && fpa_new.piece < num; )
 			{
-				int		*b = box[fpa_new.piece], strips = (b[4] - b[1] + 7) / 8, y, n;
+				int		*b = box[fpa_new.piece], strips = (b[4] - b[1] + 7) / 8, y, n, z = b[2] + fpa_new.at / strips, k;
 				y = fpa_new.at % strips;
-				n = q_min (strips - y, 1 + (FPA_SEEN_AT_ONCE * much - i) / (8 * (b[3] - b[0] + 7)));
-				GL_Uniform3iFunc (0, b[0], b[1] + y * 8, b[2] + fpa_new.at / strips);
+				for (n = 0; n < strips - y && i < FPA_SEEN_AT_ONCE * much; n++)
+					for (k = b[1] + (y + n) * 8; k < q_min (b[1] + (y + n + 1) * 8, fpa_gridsize[1]); k++)
+						i += (int) ((float) fpa_rowwork[z * fpa_gridsize[1] + k] * (b[3] - b[0]) / fpa_gridsize[0]);
+				GL_Uniform3iFunc (0, b[0], b[1] + y * 8, z);
 				GL_DispatchComputeFunc ((b[3] - b[0] + 7) / 8, n, 1);
-				i += n * 8 * (b[3] - b[0]);
 				if ((fpa_new.at += n) >= strips * (b[5] - b[2]))
 				{
 					fpa_new.at = 0;
@@ -4251,15 +4430,16 @@ static void FPA_ApartFrame (int season, qboolean send)
 			if (fpa_new.piece >= num)
 			{
 				fpa_new.row = 2;
-				fpa_new.step[2] = Sys_DoubleTime ();
 			}
 		}
 		else if (fpa_new.row == 2)
-		{	// then the light of those that the one in use hasn't, or its ground would be black at first; three times,
-			// so it has bounced about, but for those in the open air
+		{	// then the light of those that the one in use hasn't, or its ground would be black at first; twice,
+			// so it has bounced. Those in the open air, most of them, light nothing that stands: they come after
 			int		k, count = 0, most = FPA_LIT_APART * much;
+			if (!fpa_new.lit)
+				fpa_new.step[2] = Sys_DoubleTime ();
 			list = (int *) malloc (most * sizeof (int));
-			for (; fpa_new.lit < fpa_numprobes * 3 && count < most; fpa_new.lit++)
+			for (; fpa_new.lit < fpa_numprobes * 2 && count < most; fpa_new.lit++)
 			{
 				int		id = fpa_probelist[fpa_new.lit % fpa_numprobes], q[3] = {id % fpa_probesize[0], id / fpa_probesize[0] % fpa_probesize[1], id / (fpa_probesize[0] * fpa_probesize[1])};
 				for (k = 0; k < 3; k++)
@@ -4268,17 +4448,17 @@ static void FPA_ApartFrame (int season, qboolean send)
 					if (i < old[k] + 1 || i >= old[k] + size[k] - 1)
 						break;
 				}
-				if (k < 3 && (fpa_new.lit < fpa_numprobes || !fpa_probeair[fpa_new.lit % fpa_numprobes]))
+				if (k < 3 && fpa_probeair[fpa_new.lit % fpa_numprobes] < 2)
 				{
 					fpa_probelit[id] = 1;
-					list[count++] = id | (fpa_new.lit < fpa_numprobes ? 1 << 30 : 0);
+					list[count++] = id | 1 << 30;
 				}
 			}
 			GL_BindNative (GL_TEXTURE15, GL_TEXTURE_3D, fpa_seentexture);
 			if (count)
 				FPA_LightProbes (list, count);
 			free (list);
-			if (fpa_new.lit >= fpa_numprobes * 3)
+			if (fpa_new.lit >= fpa_numprobes * 2)
 			{
 				fpa_seenold = false;
 				fpa_new.row = 3;
@@ -4286,6 +4466,8 @@ static void FPA_ApartFrame (int season, qboolean send)
 				fpa_new.piece = fpa_new.at = 0;
 			}
 		}
+		else if (fpa_new.row == 3 && fpa_new.thread)
+			;		// the ground's past is still being made
 		else if (fpa_new.row == 3 && fpa_numgrasspatches && glprogs.fpa_grasslight)
 		{	// and the light on its ground and grass
 			GL_BindNative (GL_TEXTURE4, GL_TEXTURE_3D, fpa_probetexture);

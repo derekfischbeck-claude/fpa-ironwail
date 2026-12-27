@@ -240,6 +240,8 @@ cvar_t	cl_backspeed = {"cl_backspeed","200", CVAR_ARCHIVE};
 cvar_t	cl_sidespeed = {"cl_sidespeed","350",CVAR_NONE};
 
 cvar_t	cl_movespeedkey = {"cl_movespeedkey","2.0",CVAR_NONE};
+cvar_t	fpa_walk = {"fpa_walk","0",CVAR_NONE};	// fpa: 1 a slow walk (Caps Lock)
+#define FPA_WALK_PACE	0.5f			// of the usual pace
 
 cvar_t	cl_yawspeed = {"cl_yawspeed","140",CVAR_NONE};
 cvar_t	cl_pitchspeed = {"cl_pitchspeed","150",CVAR_NONE};
@@ -363,6 +365,12 @@ void CL_BaseMove (usercmd_t *cmd)
 	{
 		cmd->forwardmove += cl_forwardspeed.value * CL_KeyState (&in_forward);
 		cmd->forwardmove -= cl_backspeed.value * CL_KeyState (&in_back);
+	}
+
+	if (fpa_walk.value)
+	{
+		cmd->forwardmove *= FPA_WALK_PACE;
+		cmd->sidemove *= FPA_WALK_PACE;
 	}
 
 //
