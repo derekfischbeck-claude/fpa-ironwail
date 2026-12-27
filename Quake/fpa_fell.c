@@ -34,6 +34,7 @@ typedef struct
 	float	z0, dz, top;
 	int		rows;
 	float	(*mid)[2], (*r)[FELL_ANG], (*uv)[FELL_ANG][2];
+	float	(*face)[FELL_ANG][3];	// which way the model has its bark face there: not quite straight out, and the cut's bark is lit as the rest
 } fellstem_t;
 typedef struct { const char *name; int skin; float weight, strong, hard, bark; } fellkind_t;
 typedef struct
@@ -161,9 +162,9 @@ static int FellRoot (int *up, int i)
 }
 
 // how the stem is where a level cut would go through it: its middle, and round it the bark's distance and place on the skin
-static void FellRow (const felltree_t *t, const byte *in, float z, float *mid, float *r, float (*uv)[2], const float *wasmid, const float *was, float (*wasuv)[2])
+static void FellRow (const felltree_t *t, const byte *in, float z, float *mid, float *r, float (*uv)[2], float (*face)[3], const float *wasmid, const float *was, float (*wasuv)[2], float (*wasface)[3])
 {
-	static float	seg[2048][2][4];
+	static float	seg[2048][2][7];
 	int				i, j, k, num = 0;
 	float			all = 0.f;
 
@@ -175,7 +176,7 @@ static void FellRow (const felltree_t *t, const byte *in, float z, float *mid, f
 			continue;
 		for (j = k = 0; j < 3 && k < 2; j++)
 		{
-			const float	*a = q->p[j], *b = q->p[(j + 1) % 3], *s = q->uv[j], *u = q->uv[(j + 1) % 3];
+			const float	*a = q->p[j], *b = q->p[(j + 1) % 3], *s = q->uv[j], *u = q->uv[(j + 1) % 3], *na = q->n[j], *nb = q->n[(j + 1) % 3];
 			float		f;
 			if ((a[2] > z) == (b[2] > z))
 				continue;
@@ -184,6 +185,9 @@ static void FellRow (const felltree_t *t, const byte *in, float z, float *mid, f
 			seg[num][k][1] = a[1] + (b[1] - a[1]) * f;
 			seg[num][k][2] = s[0] + (u[0] - s[0]) * f;
 			seg[num][k][3] = s[1] + (u[1] - s[1]) * f;
+			seg[num][k][4] = na[0] + (nb[0] - na[0]) * f;
+			seg[num][k][5] = na[1] + (nb[1] - na[1]) * f;
+			seg[num][k][6] = na[2] + (nb[2] - na[2]) * f;
 			k++;
 		}
 		if (k == 2)
@@ -222,12 +226,15 @@ static void FellRow (const felltree_t *t, const byte *in, float z, float *mid, f
 			r[j] = d;
 			uv[j][0] = seg[i][0][2] + (seg[i][1][2] - seg[i][0][2]) * f;
 			uv[j][1] = seg[i][0][3] + (seg[i][1][3] - seg[i][0][3]) * f;
+			for (k = 0; k < 3; k++)
+				face[j][k] = seg[i][0][4 + k] + (seg[i][1][4 + k] - seg[i][0][4 + k]) * f;
 		}
 		if (r[j] <= 0.f && was)
 		{
 			r[j] = was[j];
 			uv[j][0] = wasuv[j][0];
 			uv[j][1] = wasuv[j][1];
+			VectorCopy (wasface[j], face[j]);
 		}
 	}
 }
@@ -276,8 +283,9 @@ static void FellStems (felltree_t *t)		// each stem as rows, from the triangles 
 		s->mid = (float (*)[2]) calloc (s->rows, sizeof (*s->mid));
 		s->r = (float (*)[FELL_ANG]) calloc (s->rows, sizeof (*s->r));
 		s->uv = (float (*)[FELL_ANG][2]) calloc (s->rows, sizeof (*s->uv));
+		s->face = (float (*)[FELL_ANG][3]) calloc (s->rows, sizeof (*s->face));
 		for (i = 0; i < s->rows; i++)
-			FellRow (t, in, q_min (s->z0 + i * s->dz + 0.01f, s->top - 0.02f), s->mid[i], s->r[i], s->uv[i], i ? s->mid[i - 1] : NULL, i ? s->r[i - 1] : NULL, i ? s->uv[i - 1] : NULL);
+			FellRow (t, in, q_min (s->z0 + i * s->dz + 0.01f, s->top - 0.02f), s->mid[i], s->r[i], s->uv[i], s->face[i], i ? s->mid[i - 1] : NULL, i ? s->r[i - 1] : NULL, i ? s->uv[i - 1] : NULL, i ? s->face[i - 1] : NULL);
 	}
 	free (in);
 }
@@ -589,6 +597,18 @@ static float FellRadius (const fellstem_t *s, float z, float angle, float *uv, c
 	return r;
 }
 
+static void FellFace (const fellstem_t *s, float z, float angle, float *out)
+{
+	int		i = CLAMP (0, (int) ((z - s->z0) / s->dz + 0.5f), s->rows - 1), j, k;
+	float	a = angle * FELL_ANG / (2.f * (float) M_PI);
+
+	a -= floorf (a / FELL_ANG) * FELL_ANG;
+	j = (int) a;
+	a -= j;
+	for (k = 0; k < 3; k++)
+		out[k] = s->face[i][j % FELL_ANG][k] * (1.f - a) + s->face[i][(j + 1) % FELL_ANG][k] * a;
+}
+
 static float FellOuter (const fellstem_t *s, const float *p)
 {
 	float	mid[2], x, y;
@@ -869,8 +889,9 @@ static void FellPut (int which, const float *p, const float *n, float s, float t
 	o[7] = t;
 }
 
-// a trunk's triangle between two heights
-static void FellSlice (const felltri_t *q, float lo, float hi)
+// a trunk's triangle between two heights. tuck: a strip that leans into the block of a cut, from the height edge on:
+// the block's rim has other corners than the model's, and between them one saw through the tree
+static void FellSlice (const felltri_t *q, float lo, float hi, const fellstem_t *tuck, float edge)
 {
 	float	a[2][8][8], z;
 	int		i, k, n = 3, m, side;
@@ -902,6 +923,15 @@ static void FellSlice (const felltri_t *q, float lo, float hi)
 		n = m;
 		if (n < 3)
 			return;
+	}
+	for (i = 0; i < n && tuck; i++)
+	{
+		float	mid[2], r;
+		FellMid (tuck, a[0][i][2], mid);
+		r = q_max (hypotf (a[0][i][0] - mid[0], a[0][i][1] - mid[1]), 1e-3f);
+		r = q_max (1.f - 0.5f * fabsf (a[0][i][2] - edge) / r, 0.f);
+		a[0][i][0] = mid[0] + (a[0][i][0] - mid[0]) * r;
+		a[0][i][1] = mid[1] + (a[0][i][1] - mid[1]) * r;
 	}
 	for (i = 1; i < n - 1; i++)
 	{
@@ -1040,12 +1070,8 @@ static void FellNet (const fell_t *p, const fellzone_t *q, qboolean openlow, qbo
 						const float	*x = w[order[n]];
 						vec3_t		round;
 						VectorCopy (nn, round);
-						if (bark)
-						{	// round, not in facets
-							round[0] = x[0] - mid[0];
-							round[1] = x[1] - mid[1];
-							round[2] = 0.f;
-						}
+						if (bark)		// round, not in facets
+							FellFace (s, x[2], atan2f (x[1] - mid[1], x[0] - mid[0]), round);
 						FellPut (!bark || scar, x, round, uv[order[n]][0], uv[order[n]][1]);
 					}
 				}
@@ -1158,8 +1184,13 @@ static void FellMeshWhole (const fell_t *p)		// what of the model is as it was
 		for (j = p->cutlow ? 1 : 0; j <= p->numzones - (p->cuttop ? 1 : 0); j++)
 		{
 			float	lo = j ? (p->zone[j - 1].o[2] + p->zone[j - 1].n[2] - 1) * p->zone[j - 1].h : -1e5f, hi = j < p->numzones ? p->zone[j].o[2] * p->zone[j].h : 1e5f;
-			if (lo < hi)
-				FellSlice (q, lo, hi);
+			if (lo >= hi)
+				continue;
+			FellSlice (q, lo, hi, NULL, 0.f);
+			if (j)
+				FellSlice (q, lo - p->zone[j - 1].h, lo, &t->stem[p->stem], lo);
+			if (j < p->numzones)
+				FellSlice (q, hi, hi + p->zone[j].h, &t->stem[p->stem], hi);
 		}
 	}
 	fell_in = NULL;
