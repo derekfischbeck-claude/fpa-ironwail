@@ -752,9 +752,9 @@ NOISE_FUNCTIONS
 "	return much;\n"\
 "}\n"\
 "\n"\
-"// fpa: whether the sun shines on a (1) or not (0), by the strips, which know it near you with the\n"\
-"// sun low (gl_rlight.c FPA_BuildSunStrips); -1 where they can't tell\n"\
-"int FPA_SunStrip(vec3 a)\n"\
+"// fpa: true if the sun shines on a; near you and with the sun low, the strips say\n"\
+"// (gl_rlight.c FPA_BuildSunStrips)\n"\
+"bool FPA_SunVisible(vec3 a)\n"\
 "{\n"\
 "	vec4 s = FPASunStrips[0];\n"\
 "	if (s.w != 0. && a.z >= 0.1 && a.z < FPASkyView.z)\n"\
@@ -767,17 +767,12 @@ NOISE_FUNCTIONS
 "			vec2 stops = FPASunStrips[strip + 1].xy;\n"\
 "			float run = abs(FPASun.x) * (FPASkyView.z - a.z) / (FPAGrid.w * FPASun.z);\n"\
 "			if (stops.y > x + 1. && stops.y < x + run - 1. && stops.y < 650.)\n"\
-"				return 0;\n"\
+"				return false;\n"\
 "			if (x + run + 1. < stops.x && run * (1. + abs(s.z)) < 632.)\n"\
-"				return 1;\n"\
+"				return true;\n"\
 "		}\n"\
 "	}\n"\
-"	return -1;\n"\
-"}\n"\
-"bool FPA_SunVisible(vec3 a)\n"\
-"{\n"\
-"	int s = FPA_SunStrip(a);\n"\
-"	return s < 0 ? FPA_SkyVisible(a, FPASun.xyz) : s > 0;\n"\
+"	return FPA_SkyVisible(a, FPASun.xyz);\n"\
 "}\n"\
 
 #define FPA_PROBE_READ \
@@ -1775,7 +1770,8 @@ WORLD_VERTEX_BUFFER
 "// The sun and the moon are discs, not points: what stands near throws a sharp shadow, what stands\n"\
 "// far a soft one, and as they move its edge fades over the ground instead of jumping spot by spot.\n"\
 "// How much of the disc p sees, 0-127; 128 and up: through old glass, 0-126 of it. Its rays are spread\n"\
-"// over time: one to its middle at first sight (1, 126), two to its rim a moment later, and then, while\n"\
+"// over time: one at first sight (1, 126), each spot's to a place of its own, so that together they are\n"\
+"// as bright as they will be, only grainy; two to its rim a moment later, and then, while\n"\
 "// all is lit (127) or dark (0), one a look, to another place on the rim each time, which tells when an\n"\
 "// edge comes. Where one is, six over the disc, joined to what the last look said\n"\
 "bool fpa_rough = false, fpa_roughly = false;	// one ray will do for now; and it did\n"\
@@ -1783,12 +1779,9 @@ WORLD_VERTEX_BUFFER
 "{\n"\
 "	fpa_roughly = fpa_roughly || fpa_rough;\n"\
 "	uint was = fpa_was >> which & 255u, when = uint(FPABoxCount.y) / 60u;\n"\
-"	if (fpa_rough && which == 0u)\n"\
-"	{\n"\
-"		int s = FPA_SunStrip(p);\n"\
-"		if (s >= 0)\n"\
-"			return s == 0 ? 1u : 126u;\n"\
-"	}\n"\
+"	vec3 own = fract(floor(p + 0.25) * vec3(.1031, .1030, .0973));\n"\
+"	own += dot(own, own.yxz + 33.33);\n"\
+"	own.x = fract((own.x + own.y) * own.z);\n"\
 "	bool lit = was == 126u || was == 127u, agree = true;\n"\
 "	int n = fpa_rough ? 0 : was == 0u || was == 127u ? 1 : was == 1u || was == 126u ? 2 : was == 255u ? 3 : 0;\n"\
 "	vec3 r = normalize(cross(dir, abs(dir.z) < 0.9 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))) * 0.0175, u = cross(r, dir);\n"\
@@ -1798,7 +1791,8 @@ WORLD_VERTEX_BUFFER
 "		if (i == 3 && n > 0 && agree)\n"\
 "			return lit ? 127u : 0u;\n"\
 "		float a = i < 3 ? float(n == 1 ? int(when % 3u) : i) * 2.0944 : float((i - 3) * 2 + int(when & 1u)) * 2.39996;\n"\
-"		float m = fpa_rough ? 0. : i < 3 ? 1. : sqrt((float((i - 3) * 2 + int(when & 1u)) + 0.5) / 12.);\n"\
+"		a = fpa_rough ? own.x * 6.2832 : a;\n"\
+"		float m = fpa_rough ? sqrt(fract(own.x * 57.)) : i < 3 ? 1. : sqrt((float((i - 3) * 2 + int(when & 1u)) + 0.5) / 12.);\n"\
 "		bool see = FPA_SkyVisible(p, normalize(dir + (r * cos(a) + u * sin(a)) * m)), old = see && FPA_Tint.g < 1.;\n"\
 "		if (fpa_rough)\n"\
 "			return !see ? 1u : old ? 128u + uint(clamp(FPA_Tint.g, 0., 1.) * 126.) : 126u;\n"\
