@@ -1227,8 +1227,10 @@ FPA_LightClock
 What stands still keeps its light, and that is looked at again a share at a time, only
 because the sky moves on. The share goes by the clock and by how fast the sky changes, not
 by the frame: the faster the game ran, the more often all of it was worked out for nothing.
-A round is all of it once: eight seconds, less when the sky changes by more than a hundredth
-meanwhile. Where something else has changed (land dug, the hour set) it hurries for a while.
+A round is all of it once: eight seconds, less when the sky changes by more than two hundredths
+meanwhile. What sees the sun is another matter: that changes only as the sun moves, however fast its
+color goes at dusk, so the remembered rays have a clock of their own (user, 2026-12-27: by the house
+"the fps jumps all over the place": at sunset every ray was walked again each second, not each eighth). Where something else has changed (land dug, the hour set) it hurries for a while.
 While the game stands still (a menu is up) so does this, or shadows would creep on behind it.
 =============
 */
@@ -1237,6 +1239,9 @@ While the game stands still (a menu is up) so does this, or shadows would creep 
 #define FPA_RUSH		130		// frames
 
 static float	fpa_lightstep;		// how much of a round this frame is
+static int		fpa_dugrest;		// so many frames more the grass's light round what was dug is looked at again
+static float	fpa_dugrestat[4];	// there: lowest x, y, highest
+static double	fpa_dugtick[8];		// when each of r_framedata.fpadug was
 static double	fpa_lightrounds;	// all of them so far
 static int		fpa_lightrush;		// frames left
 
@@ -1255,24 +1260,37 @@ static void FPA_SkyNow (float now[12])
 
 static void FPA_LightClock (void)
 {
-	static float	was[12], rate;
+	static float	was[12], rate, moves;
 	static double	time;
-	float			now[12], dt = cl.time == time ? 1e-4f : CLAMP (1e-4f, (float) host_rawframetime, 0.1f), most = 0.f;
+	float			now[12], dt = cl.time == time ? 1e-4f : CLAMP (1e-4f, (float) host_rawframetime, 0.1f), most = 0.f, moved = 0.f;
 	int				i;
 
 	time = cl.time;
 	FPA_SkyNow (now);
 	for (i = 0; i < 12; i++)
+	{
 		most = q_max (most, fabsf (now[i] - was[i]));
+		if (i == 2)
+			moved = most;
+	}
 	memcpy (was, now, sizeof (was));
 	if (most > 0.01f)
 	{	// all at once
-		most = 0.f;
+		most = moved = 0.f;
 		fpa_lightrush = FPA_RUSH;
 	}
 	rate += (most / dt - rate) * dt;	// (over a second or so: the hour comes in steps)
-	fpa_lightstep = dt / CLAMP (1.f, 0.01f / q_max (rate, 1e-6f), FPA_ROUND_MOST);
-	fpa_lightticks += q_max (fpa_lightstep * FPA_ROUND_TICKS, fpa_lightrush ? 1.0 : 0.0);
+	moves += (moved / dt - moves) * dt;
+	fpa_lightstep = dt / CLAMP (1.f, 0.02f / q_max (rate, 1e-6f), FPA_ROUND_MOST);
+	fpa_lightticks += q_max (dt / CLAMP (1.f, 0.01f / q_max (moves, 1e-6f), FPA_ROUND_MOST) * FPA_ROUND_TICKS, fpa_lightrush ? 1.0 : 0.0);
+	for (i = 0; i < 8 && r_framedata.fpadug[i][3]; i++)
+		if (fpa_lightticks - fpa_dugtick[i] > 1000.0)		// all has been looked at since
+		{
+			memmove (&r_framedata.fpadug[i], &r_framedata.fpadug[i + 1], (7 - i) * sizeof (r_framedata.fpadug[0]));
+			memmove (&fpa_dugtick[i], &fpa_dugtick[i + 1], (7 - i) * sizeof (fpa_dugtick[0]));
+			r_framedata.fpadug[7][3] = 0.f;
+			i--;
+		}
 	if (fpa_lightrush)	// one round at once, and one more for what has bounced about meanwhile
 		fpa_lightstep = q_max (fpa_lightstep, fpa_lightrush > FPA_RUSH - 17 ? 1.f / 16.f : 1.f / (FPA_RUSH - 17));
 	fpa_lightrounds += fpa_lightstep;
@@ -3228,7 +3246,29 @@ void FPA_LandRelight (int x0, int y0, int x1, int y1)
 	if (!fpa_landcells || !fpa_mapcells || (x0 == 0 && y0 == 0 && x1 >= fpa_land.w && y1 >= fpa_land.h))
 		return;		// all of it: as the grid was made
 	FPA_ApartDug (x0, y0, x1, y1);
-	fpa_lightrush = FPA_RUSH;
+	{	// what is lit past there looks again, and only that: once every stroke had all the light there is
+		// worked out anew for two seconds, and the house in the distance cost twice as much (user, 2026-12-27)
+		float		at[3] = {fpa_land.org[0] + (x0 + x1) * 4.f, fpa_land.org[1] + (y0 + y1) * 4.f, 0.f};
+		int			r = CLAMP (3, (int) ceilf (sqrtf ((float) ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))) * 0.4f), 31);
+		at[2] = FPA_LandZ (at[0], at[1]);
+		for (i = 0; i < 8; i++)
+			if (r_framedata.fpadug[i][3] == 0.f || (fabsf (r_framedata.fpadug[i][0] - at[0]) + fabsf (r_framedata.fpadug[i][1] - at[1]) < 8.f && r_framedata.fpadug[i][3] < (r + 1) * 65536.f))
+				break;
+		if (i == 8)
+		{	// the oldest goes
+			i = 7;
+			memmove (&r_framedata.fpadug[0], &r_framedata.fpadug[1], 7 * sizeof (r_framedata.fpadug[0]));
+			memmove (&fpa_dugtick[0], &fpa_dugtick[1], 7 * sizeof (fpa_dugtick[0]));
+		}
+		fpa_dugtick[i] = fpa_lightticks;
+		VectorCopy (at, r_framedata.fpadug[i]);
+		r_framedata.fpadug[i][3] = r * 65536.f + (float) (int) fmod (fpa_lightticks, 65536.0);
+		fpa_dugrest = 150;
+		if (fpa_dugrestat[2] <= fpa_dugrestat[0])
+			fpa_dugrestat[0] = fpa_dugrestat[1] = 1e6f, fpa_dugrestat[2] = fpa_dugrestat[3] = -1e6f;
+		fpa_dugrestat[0] = q_min (fpa_dugrestat[0], at[0] - r * 8.f - 64.f); fpa_dugrestat[1] = q_min (fpa_dugrestat[1], at[1] - r * 8.f - 64.f);
+		fpa_dugrestat[2] = q_max (fpa_dugrestat[2], at[0] + r * 8.f + 64.f); fpa_dugrestat[3] = q_max (fpa_dugrestat[3], at[1] + r * 8.f + 64.f);
+	}
 	ox = (int) ((fpa_land.org[0] - fpa_gridorigin[0]) / 8.f);
 	oy = (int) ((fpa_land.org[1] - fpa_gridorigin[1]) / 8.f);
 	x0 = q_max (x0 - 1 + ox, 0); y0 = q_max (y0 - 1 + oy, 0);
@@ -3842,7 +3882,8 @@ FPA_GrassGrows
 Blades stand only on the light's grid, lower toward its edge, so when it moved a strip of them
 stood up in one frame, and another was gone (user, 2026-12-25). Now what isn't on the next grid
 too dies back while that one is made, and what wasn't on the last grows in after
-(gl_shaders.h FPA_STANDS).
+(gl_shaders.h FPA_STANDS). It stops dying as soon as the player comes back to it: else they stood
+on bare ground till the next was done (user, 2026-12-27; FPA_ApartTurned).
 =============
 */
 #define FPA_GROWS_IN	2.f		// seconds
@@ -3866,7 +3907,7 @@ static void FPA_GrassGrows (void)
 
 	if (!fpa_new.doing)
 		fpa_dying = false;
-	else if (!fpa_dying && fpa_grown >= 1.f)
+	else if (fpa_dying || fpa_grown >= 1.f)
 		fpa_dying = FPA_GrassOther (floorf (fpa_new.box[0][0] / 8.f) * 8.f, floorf (fpa_new.box[0][1] / 8.f) * 8.f, fpa_new.box[1][0], fpa_new.box[1][1]);
 	fpa_grown = CLAMP (0.f, fpa_grown + (fpa_dying ? -step : step), 1.f);
 	r_framedata.fpaground[1] = fpa_grown;
@@ -4058,6 +4099,14 @@ static void FPA_LightGrassUse (void);
 static void FPA_LightColumns (int x0, int y0, int x1, int y1, qboolean again);
 
 // before the frame's lights a new one is begun; some more of it is sent with what is done beside the drawing (FPA_LightKept)
+// have they turned back from where the one being made would be, to where the one in use serves them better?
+static qboolean FPA_ApartTurned (void)
+{
+	float	p[2] = {r_refdef.vieworg[0] + CLAMP (-1000.f, fpa_goes[0] * 5.f, 1000.f), r_refdef.vieworg[1] + CLAMP (-1000.f, fpa_goes[1] * 5.f, 1000.f)};
+
+	return !FPA_InBox (r_refdef.vieworg, fpa_new.box, 600.f) && !FPA_InBox (p, fpa_new.box, 600.f) && FPA_InBox (r_refdef.vieworg, fpa_gridbox, 600.f);
+}
+
 static void FPA_ApartFrame (int season, qboolean send)
 {
 	static int	worn = -1;
@@ -4074,6 +4123,15 @@ static void FPA_ApartFrame (int season, qboolean send)
 	{
 		fpa_goes[i] += (cl.velocity[i] - fpa_goes[i]) * q_min ((float) host_frametime, 1.f);
 		fpa_onward[i] += (cl.velocity[i] - fpa_onward[i]) * q_min ((float) host_frametime / 3.f, 1.f);
+	}
+	if (!send && fpa_new.doing && FPA_ApartTurned ())
+	{
+		SDL_AtomicSet (&fpa_drop, 1);
+		if (fpa_new.doing == 2)
+		{
+			FPA_ApartDrop ();
+			worn = fpa_new.wore;
+		}
 	}
 	if (send != (fpa_new.doing == 2))
 		return;
@@ -4103,8 +4161,9 @@ static void FPA_ApartFrame (int season, qboolean send)
 	if (fpa_new.doing == 1 && SDL_AtomicGet (&fpa_new.done))
 	{
 		if (SDL_AtomicGet (&fpa_drop))
-		{	// (FPA_ApartHome)
+		{	// (FPA_ApartHome, or just above)
 			FPA_ApartDrop ();
+			worn = fpa_new.wore;
 			return;
 		}
 		SDL_WaitThread (fpa_new.thread, NULL);
@@ -6414,6 +6473,7 @@ static int FPA_SnowRings (void)
 }
 
 static float	fpa_snowheld[FPA_SNOW_POINTS];	// how high it stood on the nearest ring a few frames ago, untrodden
+static float	fpa_snowground[FPA_SNOW_POINTS];	// and what it lay on
 static float	fpa_snowheldat[3];				// that ring; 0 units a quad while nothing is known
 static double	fpa_snowasked = -10.0;			// when anyone last wanted to know
 
@@ -6443,7 +6503,10 @@ static void FPA_SnowTold (void)
 	if (at[slot][2] > 0.f)
 	{
 		for (i = 0; i < FPA_SNOW_POINTS; i++)
+		{
+			fpa_snowground[i] = answers[slot * FPA_SNOW_POINTS + i][0];
 			fpa_snowheld[i] = answers[slot * FPA_SNOW_POINTS + i][1];
+		}
 		VectorCopy (at[slot], fpa_snowheldat);
 	}
 	GL_MemoryBarrierFunc (GL_BUFFER_UPDATE_BARRIER_BIT);
@@ -6531,6 +6594,21 @@ static float FPA_SnowFell (float x, float y)	// untrodden
 	for (i = 0; i < 4; i++)
 		h += q_max (fpa_snowheld[(b + (i >> 1)) * (FPA_SNOW_QUADS + 1) + a + (i & 1)], 0.f) * (i & 1 ? u : 1.f - u) * (i >> 1 ? w : 1.f - w);
 	return h;
+}
+
+// what the snow lies on there: the land, or a bridge over it
+float FPA_SnowBase (float x, float y)
+{
+	int		a, b;
+	float	z = FPA_LandZ (x, y);
+
+	if (z == FPA_NO_LAND || fpa_snowheldat[2] <= 0.f || !fpa_treadsnow)
+		return z;
+	a = (int) floorf ((x - fpa_snowheldat[0]) / fpa_snowheldat[2] + 0.5f);
+	b = (int) floorf ((y - fpa_snowheldat[1]) / fpa_snowheldat[2] + 0.5f);
+	if (a < 0 || b < 0 || a > FPA_SNOW_QUADS || b > FPA_SNOW_QUADS || fpa_snowheld[b * (FPA_SNOW_QUADS + 1) + a] <= 0.f || fpa_snowground[b * (FPA_SNOW_QUADS + 1) + a] < z + 3.f)
+		return z;
+	return fpa_snowground[b * (FPA_SNOW_QUADS + 1) + a];
 }
 
 static byte *FPA_TreadAt (float x, float y)
@@ -6763,6 +6841,13 @@ static void FPA_LightGrass (void)
 		}
 	}
 	fpa_grassdark = false;
+	if (fpa_dugrest > 0 && --fpa_dugrest % 15 == 0)
+	{
+		FPA_LightColumns ((int) floorf ((fpa_dugrestat[0] - fpa_gridorigin[0]) / FPA_GRID_CELL), (int) floorf ((fpa_dugrestat[1] - fpa_gridorigin[1]) / FPA_GRID_CELL),
+			(int) floorf ((fpa_dugrestat[2] - fpa_gridorigin[0]) / FPA_GRID_CELL), (int) floorf ((fpa_dugrestat[3] - fpa_gridorigin[1]) / FPA_GRID_CELL), true);
+		if (!fpa_dugrest)
+			memset (fpa_dugrestat, 0, sizeof (fpa_dugrestat));
+	}
 	// what flickers or moves, every frame, by what each column is known to see
 	n = q_min ((int) r_framedata.numlights, MAX_DLIGHTS);
 	for (i = 0; i < n; i++)

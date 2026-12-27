@@ -91,6 +91,7 @@ float		FPA_DigLean (void);				// how far a digger leans and steps in to the plac
 int			FPA_ShovelSkin (void);			// 1 snow on the blade
 
 // gl_rlight.c
+float		FPA_SnowBase (float x, float y);	// what the snow there lies on: the land, or a bridge over it
 float		FPA_SnowOver (float x, float y);	// how high the snow stands on the land there, trodden and dug as it is
 float		FPA_SnowTake (float x, float y, float r, float deep);	// digs into it, deepest in the middle; how much that was
 void		FPA_SnowLay (float x, float y, float vol);	// heaps some up

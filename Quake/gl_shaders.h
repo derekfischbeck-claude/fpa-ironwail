@@ -328,6 +328,7 @@ NOISE_FUNCTIONS
 "	vec4	FPABox[48];\n"\
 "	vec4	FPARain[4];\n"\
 "	vec4	FPALand;\n"\
+"	vec4	FPADug[8];\n"\
 "	vec4	FPAOther;\n"\
 "};\n"\
 "\n"\
@@ -1735,7 +1736,7 @@ WORLD_VERTEX_BUFFER
 "uint fpa_was = 0xffffu;		// fpa_sunmoon before it grew old\n"\
 "bool fpa_know = false, fpa_learned = false;\n"\
 "\n"\
-"// did a door move across the way from p along d (up to d itself) since this was kept?\n"\
+"// did a door move, or was land dug or laid, across the way from p along d (up to d itself) since this was kept?\n"\
 "bool FPA_DoorMoved(vec3 p, vec3 d)\n"\
 "{\n"\
 "	for (int i = 0; i < FPABoxCount.x; i++)\n"\
@@ -1744,6 +1745,17 @@ WORLD_VERTEX_BUFFER
 "			continue;\n"\
 "		vec3 o = FPABox[i * 3].xyz - p;\n"\
 "		float t = clamp(dot(o, d) / dot(d, d), 0., 1.), r = 2.2 * length(FPABox[i * 3 + 1].xyz);\n"\
+"		vec3 off = o - d * t;\n"\
+"		if (dot(off, off) < r * r)\n"\
+"			return true;\n"\
+"	}\n"\
+"	for (int i = 0; i < 8 && FPADug[i].w > 0.; i++)\n"\
+"	{\n"\
+"		uint w = uint(FPADug[i].w);\n"\
+"		if ((uint(FPABoxCount.y) - w & 0xffffu) > (uint(FPABoxCount.y) - fpa_since & 0xffffu))\n"\
+"			continue;\n"\
+"		vec3 o = FPADug[i].xyz - p;\n"\
+"		float t = clamp(dot(o, d) / dot(d, d), 0., 1.), r = float(w >> 16u) * 8.;\n"\
 "		vec3 off = o - d * t;\n"\
 "		if (dot(off, off) < r * r)\n"\
 "			return true;\n"\

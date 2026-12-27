@@ -487,6 +487,7 @@ typedef struct gpuframedata_s {
 	float	fpabox[48][4];			// fpa: each its middle, cosine; half its size, sine; its color
 	float	fparain[4][4];			// fpa: the storms' rain near by, two of them (gl_rlight.c FPA_SetRain): its middle on the ground from the eye (x, y, meters), how far it reaches (m), how thick it is (0 none); its seed
 	float	fpaland[4];				// fpa: the land's first corner (x, y), units a square (0: the map has none)
+	float	fpadug[8][4];			// fpa: where land was dug or laid of late: its middle; the light's tick then, and 65536 for every 8 units it reaches (gl_rlight.c FPA_LandRelight)
 	float	fpaother[4];			// fpa: the light's grid before this one, or the one being made: its corners (gl_rlight.c FPA_GrassGrows)
 } gpuframedata_t;
 

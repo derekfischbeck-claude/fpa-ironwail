@@ -3295,13 +3295,15 @@ void FPA_DrawRing (void)
 	float	lit = fpa_energy / 100.f;
 	int		i, n;
 
-	if (!FPA_Ready () || fpa_dead || cl.intermission)
+	if ((!FPA_Ready () && !fpa_land.on) || fpa_dead || cl.intermission)		// (a map of our own has no fight yet, but one aims there too)
 		return;
+	if (!FPA_Ready ())
+		lit = 1.f;
 	n = (int) ceil (M_PI * r / (th * 0.25f));	// steps up one side
 	for (i = 0; i <= n; i++)
 	{
 		float a = (float) M_PI * i / n, x = r * sin (a), y = r * cos (a);	// a = 0 at the bottom
-		const float *c = a <= lit * M_PI + 1e-4f ? (fpa_energy >= 100 ? full : filling) : empty;
+		const float *c = a <= lit * M_PI + 1e-4f ? (lit >= 1.f ? full : filling) : empty;
 		Draw_FillEx (-x - th / 2, y - th / 2, th, th, c, 1.f);
 		Draw_FillEx (x - th / 2, y - th / 2, th, th, c, 1.f);
 	}

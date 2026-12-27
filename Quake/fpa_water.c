@@ -374,7 +374,7 @@ static struct
 	int			steps;
 } fpa_rip;
 
-static float FPA_WaterDeep (float x, float y, float *run)
+float FPA_WaterDeep (float x, float y, float *run)
 {
 	int		ix, iy, k;
 	float	deep = 0.f;
@@ -573,6 +573,31 @@ qboolean FPA_WaterHit (float *p, float hard)
 	if (fabsf (p[0] - fpa_rip.at[0]) + fabsf (p[1] - fpa_rip.at[1]) < RIP_N * RIP_CELL * 0.6f)
 		FPA_RippleStart (fpa_rip.at[0], fpa_rip.at[1]);
 	FPA_Ripple (p[0], p[1], 3.f, -hard, hard * 0.2f);
+	return true;
+}
+
+/*
+=============
+FPA_WaterStruck
+
+What is thrown into water splashes piece by piece (user, 2026-12-27: "the splash pattern should vary
+based on distance from the water, angle, etc. ... for dry dirt, the splash should be lots of tiny
+splashes like rain sprinkles all at once in one place"). So there is no splash of a shovelful: each
+crumb makes its own small one and each lump a bigger. One that falls from high up strikes harder and
+throws drops higher; one that comes in flat sends them on ahead of it, one that comes down steep, up
+and all round.
+=============
+*/
+qboolean FPA_WaterStruck (float *p, const float *vel, float size, float hard)
+{
+	float	down = q_max (-vel[2], 0.f), flat = sqrtf (vel[0] * vel[0] + vel[1] * vel[1]), speed = sqrtf (down * down + flat * flat);
+	float	slant = flat / q_max (speed, 1.f), with[2] = {vel[0] * 0.35f * slant, vel[1] * 0.35f * slant}, much, z;
+
+	if (!FPA_WaterHit (p, hard * size * CLAMP (0.2f, speed / 200.f, 2.f) * (size > 1.5f ? 0.25f : 0.5f)))
+		return false;
+	z = FPA_WaterZ (p[0], p[1]);
+	much = hard * q_min (speed, 400.f) / 160.f * (size < 1.5f ? 0.6f + 1.2f * size : 2.f * size * size);
+	FPA_Splash (p[0], p[1], z, 0.4f * size, hard * (6.f + 0.10f * down) * (1.f + 0.12f * size), hard * (14.f + (0.20f * down + 0.06f * flat) * (1.f + 0.12f * size)), with, (int) (q_min (much, 70.f) + (rand () & 255) / 256.f));
 	return true;
 }
 

@@ -794,7 +794,7 @@ void CL_RunParticles (void)
 				p->vel[i] -= p->vel[i] * q_min (1.f, 0.35f / p->size * frametime);
 		case pt_mud:
 			p->vel[2] -= 275.f * frametime;
-			if (p->vel[2] < 0.f && FPA_WaterHit (p->org, 0.5f * p->size))
+			if (p->vel[2] < 0.f && FPA_WaterStruck (p->org, p->vel, p->size, p->color >= 11 && p->color < 16 ? 0.4f : 1.f))
 				p->die = -1;
 			break;
 
