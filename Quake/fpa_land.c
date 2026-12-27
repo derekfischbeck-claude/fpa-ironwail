@@ -384,6 +384,7 @@ loose earth does; past that it slides.
 #define DIG_SNOW		5.5f		// how deep a stroke goes into snow, which comes easier
 #define DIG_DROP		0.6f		// seconds to let the load fall
 #define DIG_DROPS		0.42f		// where in that it leaves the blade (shovel_blend.py DROPS)
+#define DIG_PRY			1.7f		// seconds to rock the blade among a plant's roots
 #define DIG_BANK		17.f		// the most a corner stands above the next: cut ground, 65 degrees
 #define DIG_LOOSE		7.f			// thrown earth, 41
 
@@ -409,7 +410,10 @@ static struct
 	float		at[3], dist, got;	// where (its height only for a pile); how far from the eye; cubic units on the blade
 	byte		mat[4];				// of what
 	string_t	was;				// what was in the hands
+	float		pry;				// through loosening a plant's roots, 0-1
+	int			plant, side;		// the one loosened, dug round or carried, 0 none, else its number and one; which side of it, 100 it comes up
 } fpa_dig;
+static qboolean	fpa_tosswas;
 
 static float	fpa_soaked;			// the ground, by the rain, 0-1
 
@@ -443,8 +447,21 @@ static void FPA_ShovelMode_f (void)
 		fpa_shovelswings = !fpa_shovelswings;
 }
 
+// testing aids: fpa_plantup <command> runs it only while a plant is carried, fpa_plantset only once one has been set down since
+static void FPA_PlantTest_f (void)
+{
+	static qboolean	was;
+	qboolean		up = fpa_dig.plant && FPA_PlantUp (fpa_dig.plant - 1), set = !strcmp (Cmd_Argv (0), "fpa_plantset");
+
+	if (set ? was && !up : up)
+		Cbuf_InsertText (va ("%s\n", Cmd_Args ()));
+	was = up || (was && !set);
+}
+
 void FPA_DigInit (void)
 {
+	Cmd_AddCommand ("fpa_plantup", FPA_PlantTest_f);
+	Cmd_AddCommand ("fpa_plantset", FPA_PlantTest_f);
 	Cmd_AddCommand ("fpa_shovelmode", FPA_ShovelMode_f);
 	Cmd_AddCommand ("+fpa_dig", FPA_DigDown_f);
 	Cmd_AddCommand ("-fpa_dig", FPA_DigUp_f);
@@ -458,10 +475,10 @@ float FPA_DigFraction (void)
 	return fpa_dig.on && !fpa_dig.loaded ? fpa_dig.t : -1.f;
 }
 
-// frames 0-32 of its model are a stroke, 32-48 a swing, 49-65 the load let fall (shovel_blend.py)
+// frames 0-32 of its model are a stroke, 32-48 a swing, 49-65 the load let fall, 66-90 roots loosened (shovel_blend.py)
 float FPA_ShovelFrame (void)
 {
-	return fpa_dig.drop > 0.f ? 49.f + fpa_dig.drop * 16.f : fpa_dig.on ? fpa_dig.t * 32.f : fpa_shovelswing >= 0.f ? 32.f + fpa_shovelswing * 16.f : -1.f;
+	return fpa_dig.pry > 0.f ? 66.f + fpa_dig.pry * 24.f : fpa_dig.drop > 0.f ? 49.f + fpa_dig.drop * 16.f : fpa_dig.on ? fpa_dig.t * 32.f : fpa_shovelswing >= 0.f ? 32.f + fpa_shovelswing * 16.f : -1.f;
 }
 
 float FPA_DigLean (void)
@@ -473,7 +490,12 @@ float FPA_DigLean (void)
 		u = CLAMP (0.f, fpa_dig.drop / 0.3f, 1.f) * CLAMP (0.f, (1.f - fpa_dig.drop) / 0.4f, 1.f);
 		push = 0.f;
 	}
-	return fpa_dig.on ? u * u * (3.f - 2.f * u) * CLAMP (0.f, fpa_dig.dist - DIG_ARMS, 24.f) + 1.5f * push : 0.f;
+	if (fpa_dig.pry > 0.f)
+	{
+		u = CLAMP (0.f, fpa_dig.pry / 0.25f, 1.f) * CLAMP (0.f, (1.f - fpa_dig.pry) / 0.2f, 1.f);
+		push = CLAMP (0.f, 1.f - fabsf (fpa_dig.pry - 0.30f) / 0.05f, 1.f);
+	}
+	return fpa_dig.on || fpa_dig.pry > 0.f ? u * u * (3.f - 2.f * u) * CLAMP (0.f, fpa_dig.dist - DIG_ARMS, 24.f) + 1.5f * push : 0.f;
 }
 
 int FPA_ShovelSkin (void)
@@ -587,18 +609,63 @@ static void FPA_DigSnowAt (float x, float y, float dist)
 	fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
 }
 
-// What the digger looks at: what was thrown there before, snow, or ground. Who looks farther
+// the ground itself at a place, by what it is
+static void FPA_DigLandAt (float x, float y, float dist)
+{
+	byte	*m;
+	float	z, *v, secs;
+	int		i, k;
+
+	fpa_dig.at[0] = x;
+	fpa_dig.at[1] = y;
+	fpa_dig.dist = dist;
+	i = (int) ((x - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f);
+	k = (int) ((y - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
+	m = fpa_land.mat[k * (fpa_land.w + 1) + i];
+	v = fpa_land.v[k * (fpa_land.w + 1) + i];
+	memcpy (fpa_dig.mat, m, 3);
+	fpa_dig.mat[FPA_SNOW] = 0;
+	z = m[FPA_EARTH] + m[FPA_SAND] + m[FPA_STONY];
+	fpa_dig.mat[FPA_EARTH] = q_min (255, m[FPA_EARTH] + 255 - (int) z);		// under turf is earth
+	// the roots of turf hold, stones stop the blade; earth thrown up is loose, or loosened round a plant
+	secs = (4.f * m[FPA_EARTH] + 3.f * m[FPA_SAND] + 8.f * m[FPA_STONY] + 6.f * (255.f - z)) / 255.f;
+	if (v[0] > v[3] + 1.f || fpa_dig.plant)
+		secs = q_min (secs, 2.5f);
+	fpa_dig.takes = secs / q_max (fpa_digspeed.value, 0.01f);
+	fpa_dig.much = CLAMP (DIG_STROKE, 0.5f * DIG_STROKE / fpa_dig.takes, 18.f);		// faster than half a second: more at a time
+	fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
+}
+
+// What the digger looks at: a plant whose roots are loose, what was thrown there before, snow, or ground. Who looks farther
 // ahead than the shovel reaches digs as far that way as it does reach
 static qboolean FPA_DigAim (edict_t *ent)
 {
 	vec3_t	eye, end, fwd, right, up;
 	trace_t	trace;
-	byte	*m;
-	float	z, *v, secs;
-	int		i, k;
+	float	z, secs;
+	int		i;
 
 	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
 	AngleVectors (ent->v.v_angle, fwd, right, up);
+	fpa_dig.plant = 0;
+	if (FPA_PlantLoose (i = FPA_PlantAt (eye, fwd, DIG_REACH)))
+	{
+		float	flat = fwd[0] * fwd[0] + fwd[1] * fwd[1], ball = FPA_PlantBall (i, up), t = fwd[2] < -0.05f ? (up[2] - eye[2]) / fwd[2] : 0.f;
+		// where his look meets the ground it stands on, or the plant
+		VectorMA (eye, t, fwd, end);
+		if (t <= 0.f || (end[0] - up[0]) * (end[0] - up[0]) + (end[1] - up[1]) * (end[1] - up[1]) > (ball + 24.f) * (ball + 24.f) || flat < 1e-4f)
+			VectorCopy (up, end);
+		fpa_dig.side = FPA_PlantSide (i, end, eye);
+		if (fpa_dig.side >= 0 && FPA_LandZ (end[0], end[1]) != FPA_NO_LAND)
+		{
+			fpa_dig.plant = i + 1;
+			fpa_dig.snow = fpa_dig.pile = false;
+			end[2] = FPA_LandZ (end[0], end[1]);
+			VectorSubtract (end, eye, up);
+			FPA_DigLandAt (end[0], end[1], VectorLength (up));
+			return true;
+		}
+	}
 	VectorMA (eye, DIG_REACH, fwd, end);
 	trace = SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent);
 	if (trace.fraction == 1.f && fwd[2] < -0.17f)		// (10 degrees down)
@@ -641,24 +708,7 @@ static qboolean FPA_DigAim (edict_t *ent)
 	z = FPA_LandZ (trace.endpos[0], trace.endpos[1]);
 	if (trace.fraction == 1.f || z == FPA_NO_LAND || fabsf (trace.endpos[2] - z) > 5.f)		// (on a steep bank it is off by a little)
 		return false;
-	fpa_dig.at[0] = trace.endpos[0];
-	fpa_dig.at[1] = trace.endpos[1];
-	fpa_dig.dist = secs;
-	i = (int) ((fpa_dig.at[0] - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f);
-	k = (int) ((fpa_dig.at[1] - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
-	m = fpa_land.mat[k * (fpa_land.w + 1) + i];
-	v = fpa_land.v[k * (fpa_land.w + 1) + i];
-	memcpy (fpa_dig.mat, m, 3);
-	fpa_dig.mat[FPA_SNOW] = 0;
-	z = m[FPA_EARTH] + m[FPA_SAND] + m[FPA_STONY];
-	fpa_dig.mat[FPA_EARTH] = q_min (255, m[FPA_EARTH] + 255 - (int) z);		// under turf is earth
-	// the roots of turf hold, stones stop the blade; earth thrown up is loose
-	secs = (4.f * m[FPA_EARTH] + 3.f * m[FPA_SAND] + 8.f * m[FPA_STONY] + 6.f * (255.f - z)) / 255.f;
-	if (v[0] > v[3] + 1.f)
-		secs = q_min (secs, 2.5f);
-	fpa_dig.takes = secs / q_max (fpa_digspeed.value, 0.01f);
-	fpa_dig.much = CLAMP (DIG_STROKE, 0.5f * DIG_STROKE / fpa_dig.takes, 18.f);		// faster than half a second: more at a time
-	fpa_dig.takes = q_max (fpa_dig.takes, 0.5f);
+	FPA_DigLandAt (trace.endpos[0], trace.endpos[1], secs);
 	return true;
 }
 
@@ -1537,9 +1587,50 @@ static float FPA_TakeClods (void)
 	return got;
 }
 
+// the plant on the blade is stood where one looks, its ball of earth round it: in a hole that fills the hole, on
+// flat ground it makes a mound. On a floor the earth falls about it
+static void FPA_PlantDown (edict_t *ent)
+{
+	vec3_t	eye, end, fwd, right, up;
+	trace_t	trace;
+	float	d, ball, z, yaw = DEG2RAD (ent->v.v_angle[1]);
+
+	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+	AngleVectors (ent->v.v_angle, fwd, right, up);
+	VectorMA (eye, DIG_REACH, fwd, end);
+	VectorCopy (SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent).endpos, end);
+	VectorMA (end, -2.f, fwd, end);
+	ball = FPA_PlantBall (fpa_dig.plant - 1, up);
+	d = sqrtf ((end[0] - eye[0]) * (end[0] - eye[0]) + (end[1] - eye[1]) * (end[1] - eye[1]));
+	if (d < 22.f + ball)
+	{	// not on one's own feet
+		end[0] = eye[0] + cos (yaw) * (22.f + ball);
+		end[1] = eye[1] + sin (yaw) * (22.f + ball);
+		end[2] = eye[2] - 10.f;
+		VectorCopy (SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent).endpos, end);
+	}
+	VectorCopy (end, up);
+	up[2] -= 200.f;
+	trace = SV_Move (end, vec3_origin, vec3_origin, up, MOVE_NOMONSTERS, ent);
+	z = trace.endpos[2];
+	if (FPA_OnLand (trace.endpos))
+	{
+		int		x = (int) ((end[0] - fpa_land.org[0]) / FPA_LAND_CELL), y = (int) ((end[1] - fpa_land.org[1]) / FPA_LAND_CELL);
+		FPA_SnowTake (end[0], end[1], ball * 1.5f, 100.f);
+		FPA_LandHeap (end[0], end[1], q_max (9.f, ball * 1.5f), fpa_dig.got, fpa_dig.mat);
+		FPA_RainMark (x - 6, y - 6, x + 6, y + 6);
+		z = FPA_LandZ (end[0], end[1]) - 0.5f;
+		fpa_dig.got = 0.f;
+	}
+	else
+		FPA_DigToss (ent, false);
+	FPA_PlantSet (fpa_dig.plant - 1, end[0], end[1], z);
+	fpa_dig.plant = 0;
+}
+
 void FPA_DigFrame (edict_t *ent)
 {
-	qboolean	press;
+	qboolean	press, tap = fpa_tosskey && !fpa_tosswas;
 
 	if (!fpa_land.on)
 	{
@@ -1551,11 +1642,17 @@ void FPA_DigFrame (edict_t *ent)
 	// it soaks in seconds and dries slowly, as the straw does (gl_rlight.c)
 	fpa_soaked += CLAMP (-1.f, r_framedata.fpaskyhorizon[3] - fpa_soaked, 1.f) * q_min ((float) host_frametime * (r_framedata.fpaskyhorizon[3] > 0.f ? 0.2f : 0.005f), 1.f);
 	FPA_ClodsFrame (ent);
+	fpa_tosswas = fpa_tosskey;
+	if (fpa_dig.loaded && fpa_dig.plant && !FPA_PlantUp (fpa_dig.plant - 1))
+		fpa_dig.plant = 0;		// another map
 	if (fpa_digkey)
 		fpa_digheld += host_frametime;
 	if (ent->v.health <= 0.f && fpa_dig.got > 0.f)
 	{	// a dead hand lets it fall
-		FPA_DigToss (ent, false);
+		if (fpa_dig.plant && FPA_PlantUp (fpa_dig.plant - 1))
+			FPA_PlantDown (ent);
+		else
+			FPA_DigToss (ent, false);
 		fpa_dig.on = fpa_dig.loaded = false;
 		fpa_dig.drop = 0.f;
 	}
@@ -1569,6 +1666,27 @@ void FPA_DigFrame (edict_t *ent)
 	{
 		fpa_dig.again = sv.qcvm.time;
 		fpa_dig.spent = true;
+	}
+	if (fpa_dig.pry > 0.f)
+	{	// the blade among a plant's roots, rocked to and fro, and the plant with it
+		int		i = fpa_dig.plant - 1;
+		float	u = CLAMP (0.f, (fpa_dig.pry - 0.30f) / 0.46f, 1.f), was = fpa_dig.pry;
+		if (ent->v.button0 && !fpa_dig.spent)
+		{
+			fpa_dig.again = sv.qcvm.time;
+			fpa_dig.spent = true;
+		}
+		FPA_PlantSway (i, ent->v.origin, u > 0.f && u < 1.f ? 7.f * sinf (u * 5.f * (float) M_PI) * (1.f - 0.4f * u) : 0.f);
+		fpa_dig.pry += host_frametime / DIG_PRY * q_max (1.f, fpa_digspeed.value);
+		if (was < 0.7f && fpa_dig.pry >= 0.7f)
+			FPA_PlantLoosen (i, ent->v.origin);
+		if (fpa_dig.pry >= 1.f || ent->v.health <= 0.f)
+		{
+			FPA_PlantSway (i, ent->v.origin, 0.f);
+			fpa_dig.pry = 0.f;
+			fpa_dig.plant = 0;
+		}
+		return;
 	}
 	if (!fpa_dig.on)
 	{
@@ -1598,6 +1716,22 @@ void FPA_DigFrame (edict_t *ent)
 			fpa_shovelswing = 0.f;		// nothing on a map of our own to hit yet
 			return;
 		}
+		if (tap)
+		{	// the other button loosens the roots of the plant he looks at (user, 2026-12-27)
+			vec3_t	eye, fwd, right, up;
+			float	ball;
+			VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+			AngleVectors (ent->v.v_angle, fwd, right, up);
+			fpa_dig.plant = FPA_PlantAt (eye, fwd, DIG_REACH) + 1;
+			if (fpa_dig.plant)
+			{
+				ball = FPA_PlantBall (fpa_dig.plant - 1, up);
+				VectorSubtract (up, eye, up);
+				fpa_dig.dist = q_max (VectorLength (up) - ball, 0.f);
+				fpa_dig.pry = 0.001f;
+				return;
+			}
+		}
 		if (sv.qcvm.time - fpa_dig.again < 0.5 && sv.qcvm.time >= fpa_dig.again && fpa_dig.again > 0.0)
 			fpa_dig.spent = !(press = true);
 		fpa_dig.again = 0.0;
@@ -1615,7 +1749,7 @@ void FPA_DigFrame (edict_t *ent)
 			return;
 		fpa_dig.spent = true;
 		fpa_dig.loaded = false;
-		if (!fpa_dig.tosses)
+		if (!fpa_dig.tosses || fpa_dig.plant)		// (a plant isn't thrown)
 		{
 			vec3_t	eye, fwd, right, up, end;
 			VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
@@ -1628,7 +1762,9 @@ void FPA_DigFrame (edict_t *ent)
 	if (fpa_dig.drop > 0.f)
 	{
 		fpa_dig.drop += host_frametime / DIG_DROP;
-		if (fpa_dig.drop >= DIG_DROPS && fpa_dig.got > 0.f)
+		if (fpa_dig.drop >= DIG_DROPS && fpa_dig.plant)
+			FPA_PlantDown (ent);
+		else if (fpa_dig.drop >= DIG_DROPS && fpa_dig.got > 0.f)
 			FPA_DigToss (ent, false);
 		if (fpa_dig.drop >= 1.f)
 		{
@@ -1654,15 +1790,29 @@ void FPA_DigFrame (edict_t *ent)
 			}
 			else
 			{
+				float	r = 9.f * cbrtf (fpa_dig.much), vol = DIG_LITERS * fpa_dig.much;
 				fpa_dig.wet = FPA_DugWet ();
-				FPA_SnowTake (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), 100.f);		// the last of it goes along
-				fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], 9.f * cbrtf (fpa_dig.much), -DIG_LITERS * fpa_dig.much, fpa_dig.mat);
+				if (fpa_dig.plant && fpa_dig.side == 100)
+				{	// out it comes, the ball of its roots with it
+					vec3_t	at;
+					r = FPA_PlantBall (fpa_dig.plant - 1, at);
+					vol = 1.6f * r * r * r;
+					r += 5.f;
+					FPA_PlantTake (fpa_dig.plant - 1);
+				}
+				else if (fpa_dig.plant)
+				{
+					FPA_PlantCut (fpa_dig.plant - 1, fpa_dig.side);
+					fpa_dig.plant = 0;
+				}
+				FPA_SnowTake (fpa_dig.at[0], fpa_dig.at[1], r, 100.f);		// the last of it goes along
+				fpa_dig.got = FPA_LandHeap (fpa_dig.at[0], fpa_dig.at[1], r, -vol, fpa_dig.mat);
 			}
 		}
 		if (fpa_dig.t >= DIG_CARRY)
 		{
 			fpa_dig.t = DIG_CARRY;
-			fpa_dig.loaded = fpa_dig.got > 0.f;		// nothing came: the shovel goes back
+			fpa_dig.loaded = fpa_dig.got > 0.f || fpa_dig.plant;		// nothing came: the shovel goes back
 		}
 		return;
 	}

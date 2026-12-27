@@ -76,6 +76,18 @@ void		FPA_GrassLightUse (int unit);	// gl_rlight.c: the light on the ground roun
 void		FPA_LightBox (vec3_t mins, vec3_t maxs);	// gl_rlight.c: the light's grid, where they are models and no pictures
 
 // fpa_link.c
+// plants dug up and set in the ground again; a plant is its number, -1 none
+int			FPA_PlantAt (const vec3_t eye, const vec3_t fwd, float reach);	// the one looked at
+qboolean	FPA_PlantLoose (int i);		// its roots have been loosened somewhere
+float		FPA_PlantBall (int i, float *at);	// how big the ball of its roots is; where it stands
+void		FPA_PlantLoosen (int i, const vec3_t from);	// on the side of who stands there
+int			FPA_PlantSide (int i, float *at, const vec3_t from);	// the side dug for a stroke at that place, which moves to the ring round it; -1 none there; 100 it is free
+void		FPA_PlantCut (int i, int side);
+void		FPA_PlantSway (int i, const vec3_t from, float degrees);
+void		FPA_PlantTake (int i);
+void		FPA_PlantSet (int i, float x, float y, float z);
+qboolean	FPA_PlantUp (int i);		// it is being carried
+void		FPA_PlantMoved (void);		// gl_rlight.c: the light's grid is made anew without it, or with it where it is now
 void		FPA_StonesNear (float x0, float y0, float x1, float y1);
 float		FPA_StoneZ (float x, float y);
 void		FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace);	// the trunks and fences in the way of something small

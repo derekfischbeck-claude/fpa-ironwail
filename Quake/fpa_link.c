@@ -128,6 +128,10 @@ typedef struct
 	float		origin[2], yaw, z;
 	int			look;				// the skin its place gives it, -1 the season's
 	int			size;				// an entity's scale; 0 as it was made
+	float		trunk, trunkhigh;	// what stops a body: half its width, 0 nothing
+	byte		sides, left[8], loose;	// its roots: how many sides they are dug on, 0 not begun; strokes left on each; those loosened, a bit each
+	qboolean	up;					// it is carried
+	float		lean[2], sway[2];	// degrees along the world's x and y: as it stands, and as the shovel rocks it
 	entity_t	ent;
 } fpaprop_t;
 
@@ -135,7 +139,12 @@ static fpaprop_t	fpa_propsets[2][FPA_MAX_PROPS], *fpa_props = fpa_propsets[0];	/
 
 qboolean FPA_IsProp (const entity_t *e)
 {
-	return ((const byte *) e >= (const byte *) fpa_propsets && (const byte *) e < (const byte *) (fpa_propsets + 2)) || FPA_IsClod (e) == 2;
+	if ((const byte *) e >= (const byte *) fpa_propsets && (const byte *) e < (const byte *) (fpa_propsets + 2))
+	{	// (one that is carried or rocked moves)
+		const fpaprop_t	*p = (const fpaprop_t *) ((const byte *) e - offsetof (fpaprop_t, ent));
+		return !p->up && !p->sway[0] && !p->sway[1];
+	}
+	return FPA_IsClod (e) == 2;
 }
 int FPA_PropNumber (const entity_t *e)
 {
@@ -856,6 +865,11 @@ static void FPA_PropLine (const char *line)
 	fpa_numposts = -1;
 }
 
+static float FPA_Rand (float lo, float hi)
+{
+	return lo + (hi - lo) * (rand () / (float) RAND_MAX);
+}
+
 // each prop's posts (progs/<model>.posts, made by make_viewmodel.py: a line a
 // post, "x y radius height" in the model's units), turned and placed with it
 static void FPA_FindPosts (void)
@@ -868,6 +882,8 @@ static void FPA_FindPosts (void)
 	fpa_numposts = 0;
 	for (i = 0; i < fpa_numprops; i++)
 	{
+		if (fpa_props[i].up)
+			continue;
 		q_snprintf (path, sizeof (path), "progs/%s.posts", fpa_props[i].name);
 		buf = (char *) COM_LoadMallocFile (path, NULL);
 		if (!buf)
@@ -1053,7 +1069,7 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 	int			num = cl.worldmodel && fpa_planted != FPA_IsLevel (cl.worldmodel->name) ? (fpa_useprops ? fpa_nextprops : fpa_numprops) : 0;	// no other map shows them
 
 	for (i = 0; i < num; i++)
-		now = now * 31 + props[i].ent.skinnum + (int) props[i].origin[0] * 7 + (int) props[i].origin[1];
+		now = now * 31 + props[i].ent.skinnum + (props[i].up ? 1 : (int) props[i].origin[0] * 7 + (int) props[i].origin[1]);
 	if (!all && done == num && mark == now)
 		return false;
 	done = num;
@@ -1065,11 +1081,11 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 	for (i = 0; i < num; i++)
 	{
 		const fpaprop_t		*p = &props[i];
-		const fpacrown_t	*c = FPA_CrownOf (p);
+		const fpacrown_t	*c = p->up ? NULL : FPA_CrownOf (p);
 		float	co = cos (DEG2RAD (p->yaw)), si = sin (DEG2RAD (p->yaw)), size = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, reach = FPA_CROWN_SIDE * FPA_CROWN_CELL * 0.5f * size;
 		int		x0 = q_max (0, (int) ((p->origin[0] - reach - origin[0]) / cell)), x1 = q_min (nx - 1, (int) ((p->origin[0] + reach - origin[0]) / cell));
 		int		y0 = q_max (0, (int) ((p->origin[1] - reach - origin[1]) / cell)), y1 = q_min (ny - 1, (int) ((p->origin[1] + reach - origin[1]) / cell));
-		for (y = y0; y <= y1; y++)
+		for (y = y0; y <= y1 && c; y++)
 			for (x = x0; x <= x1; x++) for (k = 0; k < n * n; k++)
 			{
 				float	dx = origin[0] + (x + (k % n + 0.5f) / n) * cell - p->origin[0], dy = origin[1] + (y + (k / n + 0.5f) / n) * cell - p->origin[1], cs = FPA_CROWN_CELL * size, *o = out + (y * nx + x) * 3, l;
@@ -1091,10 +1107,10 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 Plants and stones of a map of our own
 
 maps/<name>.plants, written with the map (game/tools/make_farmhouse.py): a line each, "model x y
-z yaw look". Look: the skin its place gives it, or -1: the season's. They stand in the light's
+z yaw look", and of a trunk how wide and high it stops a body. Look: the skin its place gives it, or -1: the season's. They stand in the light's
 grid too, leaf by leaf (FPA_PlantBits), so the sun falls through a crown in patches, a torch
 throws a tree's shadow, and what the grid shows, a pond's mirror, has them. A trunk stops a body
-by a brush in the map.
+(FPA_TrunkClip).
 =============
 */
 static void FPA_StonesLoad (void);
@@ -1123,7 +1139,11 @@ void FPA_PlantsLoad (const char *mapname)
 	{
 		p = &fpa_props[fpa_numprops];
 		memset (p, 0, sizeof (*p));
-		if (sscanf (t, "%31s %f %f %f %f %d%n", p->name, &p->origin[0], &p->origin[1], &p->z, &p->yaw, &p->look, &n) != 6)
+		char	line[160];
+		n = (int) strcspn (t, "\n");
+		q_strlcpy (line, t, q_min (n + 1, (int) sizeof (line)));
+		n += t[n] == '\n';
+		if (sscanf (line, "%31s %f %f %f %f %d %f %f", p->name, &p->origin[0], &p->origin[1], &p->z, &p->yaw, &p->look, &p->trunk, &p->trunkhigh) < 6)
 			break;
 		fpa_numprops++;
 	}
@@ -1217,9 +1237,10 @@ void FPA_PropsTake (int season)
 	int		i, n;
 
 	for (i = n = 0; i < cl_numvisedicts; i++)	// this frame's list has the old ones, which may be written over from now on
-		if (!FPA_IsProp (cl_visedicts[i]) || FPA_IsClod (cl_visedicts[i]))
+		if ((const byte *) cl_visedicts[i] < (const byte *) fpa_propsets || (const byte *) cl_visedicts[i] >= (const byte *) (fpa_propsets + 2))
 			cl_visedicts[n++] = cl_visedicts[i];
 	cl_numvisedicts = n;
+	memcpy (fpa_propsets[fpa_props == fpa_propsets[0]], fpa_props, fpa_numown * sizeof (*fpa_props));	// (dug up or set down meanwhile)
 	fpa_props = fpa_propsets[fpa_props == fpa_propsets[0]];
 	fpa_numprops = fpa_nextprops;
 	fpa_wears = season;
@@ -1233,7 +1254,7 @@ void FPA_PropsTake (int season)
 =============
 FPA_TrunkClip
 
-The trunks of the wood's trees near by, which no brush of the map stands for: a move stops at
+The trunks of the trees near by, the map's own and the woods': a move stops at
 them (fpa_land.c FPA_LandClip)
 =============
 */
@@ -1241,12 +1262,15 @@ void FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, co
 {
 	int		i, k;
 
-	for (i = fpa_numown; i < fpa_numprops && fpa_planted; i++)
+	for (i = 0; i < fpa_numprops && fpa_planted; i++)
 	{
 		const fpaprop_t	*p = &fpa_props[i];
-		float	high = p->ent.model ? p->ent.model->maxs[2] * p->size / ENTSCALE_DEFAULT : 0.f, r = CLAMP (3.f, high * 0.022f, 11.f), in = -1.f, out = 1.f;
+		qboolean	own = i < fpa_numown;
+		float	high = own ? p->trunkhigh / 0.7f : p->ent.model ? p->ent.model->maxs[2] * p->size / ENTSCALE_DEFAULT : 0.f, r = own ? p->trunk : CLAMP (3.f, high * 0.022f, 11.f), in = -1.f, out = 1.f;
 		float	lo[3] = {p->origin[0] - r - maxs[0], p->origin[1] - r - maxs[1], p->z - 30.f - maxs[2]}, hi[3] = {p->origin[0] + r - mins[0], p->origin[1] + r - mins[1], p->z + high * 0.7f - mins[2]};
 		int		side = -1;
+		if (own && (p->up || !p->trunk))
+			continue;
 		for (k = 0; k < 3; k++)
 		{
 			float	d = end[k] - start[k], a, b;
@@ -1523,7 +1547,7 @@ void FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace)
 		float	big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw));
 		float	dx = start[0] - p->origin[0], dy = start[1] - p->origin[1], best = 1.f;
 		vec3_t	a, b, d, n = {0.f, 0.f, 0.f};
-		if (dx * dx + dy * dy > 250.f * 250.f || !strncmp (p->name, "stone_", 6) || !(f = FPA_StemShape (p->name)) || !f->num)
+		if (p->up || dx * dx + dy * dy > 250.f * 250.f || !strncmp (p->name, "stone_", 6) || !(f = FPA_StemShape (p->name)) || !f->num)
 			continue;
 		if (dx * dx + dy * dy > (f->reach * big + 20.f) * (f->reach * big + 20.f) || start[2] > p->z + f->high * big + 20.f)
 			continue;		// (a step is never longer than that)
@@ -1595,6 +1619,8 @@ void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec
 	{
 		const fpaprop_t	*p = &props[l];
 		float		big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, c = cos (DEG2RAD (p->yaw)) * big, s = sin (DEG2RAD (p->yaw)) * big;
+		if (p->up)
+			continue;
 		if (fpa_far && (p->origin[0] < mins[0] - 400.f || p->origin[1] < mins[1] - 400.f || p->origin[0] > maxs[0] + 400.f || p->origin[1] > maxs[1] + 400.f))
 			continue;
 		if (strcmp (was, p->name))
@@ -1655,6 +1681,215 @@ void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec
 	}
 }
 
+/*
+=============
+Plants dug up
+
+The user, 2026-12-27: "size of plant should dictate how much digging to remove it (should also be a
+bit of randomness ...)", "digging around it in circle fashion", and first the shovel rocked in the
+ground "to loosen the soil/roots". The roots hold on so many sides; each is loosened by whoever
+stands there, then dug, some more than once. When none holds any more the next stroke lifts the
+plant with the ball of its roots. Trees over PLANT_MOST are too big to carry.
+=============
+*/
+#define PLANT_MOST	100.f		// units high, 3.6 m
+
+static float FPA_PlantBig (const fpaprop_t *p)		// by its height, or what it spreads
+{
+	return p->ent.model ? q_max (p->ent.model->maxs[2], 0.8f * p->ent.model->maxs[0]) : 0.f;
+}
+
+static fpaprop_t *FPA_PlantOf (int i)
+{
+	return i >= 0 && i < fpa_numown && fpa_planted ? &fpa_props[i] : NULL;
+}
+
+static qboolean FPA_PlantDigs (const fpaprop_t *p)
+{
+	return p->ent.model && !p->up && strncmp (p->name, "stone_", 6) && strncmp (p->name, "shed", 4) && strncmp (p->name, "house", 5) && strncmp (p->name, "fence", 5)
+		&& p->ent.model->maxs[2] <= PLANT_MOST;
+}
+
+float FPA_PlantBall (int i, float *at)
+{
+	const fpaprop_t	*p = FPA_PlantOf (i);
+
+	if (!p)
+		return 0.f;
+	at[0] = p->origin[0];
+	at[1] = p->origin[1];
+	at[2] = p->z;
+	return CLAMP (4.f, 2.f + 0.17f * FPA_PlantBig (p), 17.f);
+}
+
+int FPA_PlantAt (const vec3_t eye, const vec3_t fwd, float reach)
+{
+	int		i, best = -1;
+	float	t, at[3];
+
+	for (i = 0; i < fpa_numown && fpa_planted; i++)
+	{
+		const fpaprop_t	*p = &fpa_props[i];
+		float	ball, wide;
+		if (fabsf (p->origin[0] - eye[0]) + fabsf (p->origin[1] - eye[1]) > 200.f || !FPA_PlantDigs (p))
+			continue;
+		ball = FPA_PlantBall (i, at);
+		wide = CLAMP (5.f, p->ent.model->maxs[0] * 0.5f, 18.f);
+		for (t = 4.f; t <= reach + ball; t += 2.f)
+		{
+			float	x = eye[0] + fwd[0] * t - at[0], y = eye[1] + fwd[1] * t - at[1], z = eye[2] + fwd[2] * t - at[2], r = z < 8.f ? q_max (wide, ball + (p->sides ? 22.f : 10.f)) : wide;
+			if (z > -12.f && z < p->ent.model->maxs[2] && x * x + y * y < r * r)
+			{
+				reach = t - ball;
+				best = i;
+				break;
+			}
+		}
+	}
+	return best;
+}
+
+qboolean FPA_PlantLoose (int i)
+{
+	const fpaprop_t	*p = FPA_PlantOf (i);
+
+	return p && p->loose;
+}
+
+qboolean FPA_PlantUp (int i)
+{
+	const fpaprop_t	*p = FPA_PlantOf (i);
+
+	return p && p->up;
+}
+
+static float FPA_SideOff (const fpaprop_t *p, int side, float angle)	// degrees from a side's middle
+{
+	return fabsf (anglemod (side * 360.f / p->sides - angle + 180.f) - 180.f);
+}
+
+void FPA_PlantLoosen (int i, const vec3_t from)
+{
+	fpaprop_t	*p = FPA_PlantOf (i);
+	int			k, digs, all = 0;
+	float		angle;
+
+	if (!p)
+		return;
+	if (!p->sides)
+	{	// a weed one to three strokes, a bush some eight, no two alike; then the one that lifts it
+		digs = CLAMP (1, (int) (2.2f * FPA_PlantBig (p) / 28.f * FPA_Rand (0.75f, 1.35f) + 0.5f), 12);
+		p->sides = q_min (digs, 8);
+		p->loose = 0;
+		for (k = 0; k < 8; k++)
+			p->left[k] = k < p->sides;
+		for (k = p->sides; k < digs; k++)
+			p->left[rand () % p->sides]++;
+	}
+	for (k = 0; k < p->sides; k++)
+		all += p->left[k];
+	angle = RAD2DEG (atan2 (from[1] - p->origin[1], from[0] - p->origin[0]));
+	for (k = 0; k < p->sides; k++)		// three sides' worth or so at a time
+		if (p->sides <= 3 || FPA_SideOff (p, k, angle) <= 65.f)
+			p->loose |= 1 << k;
+	Con_DPrintf ("FPA: %s loosened, sides %d loose %x, %d strokes to go\n", p->name, p->sides, p->loose, all);
+}
+
+int FPA_PlantSide (int i, float *at, const vec3_t from)
+{
+	const fpaprop_t	*p = FPA_PlantOf (i);
+	float	ball, mid[3], x, y, angle, off = 1e6f;
+	int		k, all = 0, side = -1;
+
+	if (!p || !p->loose)
+		return -1;
+	ball = FPA_PlantBall (i, mid);
+	for (k = 0; k < p->sides; k++)
+		all += p->left[k];
+	if (!all)
+	{
+		at[0] = mid[0];
+		at[1] = mid[1];
+		return 100;
+	}
+	x = at[0] - mid[0];
+	y = at[1] - mid[1];
+	if (x * x + y * y < ball * ball * 0.5f)
+	{	// at the plant itself: this side of it
+		x = from[0] - mid[0];
+		y = from[1] - mid[1];
+	}
+	angle = RAD2DEG (atan2 (y, x));
+	for (k = 0; k < p->sides; k++)
+		if (p->left[k] && (p->loose >> k & 1) && FPA_SideOff (p, k, angle) < off)
+		{
+			off = FPA_SideOff (p, k, angle);
+			side = k;
+		}
+	if (side < 0 || (p->sides > 3 && off > 65.f))
+		return -1;		// round the other side
+	angle = DEG2RAD (side * 360.f / p->sides);
+	at[0] = mid[0] + cos (angle) * (ball + 9.f);
+	at[1] = mid[1] + sin (angle) * (ball + 9.f);
+	return side;
+}
+
+void FPA_PlantCut (int i, int side)
+{
+	fpaprop_t	*p = FPA_PlantOf (i);
+	float		angle;
+
+	if (!p || side >= p->sides || !p->left[side])
+		return;
+	p->left[side]--;
+	angle = DEG2RAD (side * 360.f / p->sides);		// it settles a little that way
+	p->lean[0] = CLAMP (-7.f, p->lean[0] + cos (angle) * 2.5f, 7.f);
+	p->lean[1] = CLAMP (-7.f, p->lean[1] + sin (angle) * 2.5f, 7.f);
+}
+
+void FPA_PlantSway (int i, const vec3_t from, float degrees)
+{
+	fpaprop_t	*p = FPA_PlantOf (i);
+	float		x, y, d;
+
+	if (!p)
+		return;
+	x = p->origin[0] - from[0];
+	y = p->origin[1] - from[1];
+	d = degrees * CLAMP (0.35f, 40.f / q_max (p->ent.model->maxs[2], 1.f), 1.f) / sqrtf (x * x + y * y + 1.f);
+	p->sway[0] = x * d;
+	p->sway[1] = y * d;
+}
+
+void FPA_PlantTake (int i)
+{
+	fpaprop_t	*p = FPA_PlantOf (i);
+
+	if (!p)
+		return;
+	p->up = true;
+	Con_DPrintf ("FPA: %s lifted\n", p->name);
+	p->lean[0] = p->lean[1] = p->sway[0] = p->sway[1] = 0.f;
+	fpa_numposts = -1;
+	FPA_PlantMoved ();
+}
+
+void FPA_PlantSet (int i, float x, float y, float z)
+{
+	fpaprop_t	*p = FPA_PlantOf (i);
+
+	if (!p)
+		return;
+	p->up = false;
+	p->sides = p->loose = 0;
+	p->origin[0] = x;
+	p->origin[1] = y;
+	p->z = z;
+	Con_DPrintf ("FPA: %s set at %.0f %.0f %.0f\n", p->name, x, y, z);
+	fpa_numposts = -1;
+	FPA_PlantMoved ();
+}
+
 static void FPA_DrawProps (void)
 {
 	int			i;
@@ -1677,6 +1912,21 @@ static void FPA_DrawProps (void)
 		p->ent.origin[1] = p->origin[1];
 		p->ent.origin[2] = p->z;
 		p->ent.angles[1] = p->yaw;
+		{
+			float	x = p->lean[0] + p->sway[0], y = p->lean[1] + p->sway[1], c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw));
+			if (p->up)
+			{	// on the blade as it is carried (shovel_blend.py CARRY), its crown held away
+				vec3_t	fwd, right, up;
+				float	*o = cl_entities[cl.viewentity].origin;
+				AngleVectors (cl.viewangles, fwd, right, up);
+				for (int k = 0; k < 3; k++)
+					p->ent.origin[k] = o[k] + (k == 2 ? cl.viewheight : 0.f) + fwd[k] * 30.f - right[k] * 9.f - up[k] * 13.f;
+				x = cos (DEG2RAD (cl.viewangles[1] + 40.f)) * 40.f;
+				y = sin (DEG2RAD (cl.viewangles[1] + 40.f)) * 40.f;
+			}
+			p->ent.angles[0] = -(x * c + y * s);
+			p->ent.angles[2] = -(y * c - x * s);
+		}
 		cl_visedicts[cl_numvisedicts++] = &p->ent;
 	}
 }
@@ -1701,11 +1951,6 @@ what burns goes on burning for a few seconds, its light with it.
 */
 static int			fpa_nextpiece;
 static double		fpa_piecetime;
-
-static float FPA_Rand (float lo, float hi)
-{
-	return lo + (hi - lo) * (rand () / (float) RAND_MAX);
-}
 
 // how fast what strikes the torch is going: the weapon in view, else a missile
 static void FPA_Blow (const fpalight_t *l, char how, vec3_t blow)

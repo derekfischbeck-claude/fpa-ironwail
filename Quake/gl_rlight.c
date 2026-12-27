@@ -3794,6 +3794,14 @@ static void FPA_HomeForget (void)
 	FPA_StateCopy (&fpa_aside, 2);
 }
 
+static qboolean	fpa_replant;		// a plant stands elsewhere than the grid has it
+
+void FPA_PlantMoved (void)
+{
+	fpa_replant = true;
+	FPA_HomeForget ();
+}
+
 static int FPA_ApartMake (void *unused)
 {
 	int		k;
@@ -4142,8 +4150,9 @@ static void FPA_ApartFrame (int season, qboolean send)
 		if (worn < 0)
 			worn = season;
 		move = FPA_ApartWhere ();
-		if (!move && season == worn)
+		if (!move && season == worn && !fpa_replant)
 			return;
+		fpa_replant = false;
 		fpa_new.since = Sys_DoubleTime ();
 		fpa_new.wore = worn;
 		worn = fpa_new.season = season;
