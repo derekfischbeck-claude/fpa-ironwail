@@ -1166,7 +1166,10 @@ void R_DrawViewModel (void)
 	// hack the depth range to prevent view model from poking into walls
 	// fpa: but a shovel goes into the ground
 	GL_DepthRange (FPA_DigFraction () >= 0.f ? ZRANGE_FULL : ZRANGE_VIEWMODEL);
+	if (FPA_AxeLeft ())		// fpa: mirrored
+		glFrontFace (GL_CCW);
 	R_DrawAliasModels (&e, 1);
+	glFrontFace (GL_CW);
 	GL_DepthRange (ZRANGE_FULL);
 
 	GL_EndGroup ();

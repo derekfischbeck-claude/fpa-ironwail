@@ -108,6 +108,9 @@ qboolean	FPA_ShovelAway (void);		// false: his hands are full
 void		FPA_AxeAway (void);			// fpa_fell.c
 float		FPA_AxeFrame (void);
 float		FPA_AxeLean (void);
+void		FPA_AxeAside (float *right, float *up);
+qboolean	FPA_AxeLeft (void);			// from his left: the model mirrored
+float		FPA_AxeFade (float *was);
 qboolean	FPA_AxeMode (void);			// chops, or swings as in a fight; false: it isn't in the hands
 int			FPA_ShovelSkin (void);			// 1 snow on the blade
 

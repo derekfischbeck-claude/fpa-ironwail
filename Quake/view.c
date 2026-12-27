@@ -767,7 +767,7 @@ void V_CalcRefdef (void)
 	int			i;
 	vec3_t		forward, right, up;
 	vec3_t		angles;
-	float		bob;
+	float		bob, aside[2];	// fpa: aside
 	static float oldz = 0;
 
 	V_DriftPitch ();
@@ -822,9 +822,10 @@ void V_CalcRefdef (void)
 
 	VectorCopy (ent->origin, view->origin);
 	view->origin[2] += cl.viewheight + FPA_SnowRise ();	// fpa
+	FPA_AxeAside (&aside[0], &aside[1]);
 
 	for (i=0 ; i<3 ; i++)
-		view->origin[i] += forward[i]*(bob*0.4 + FPA_DigLean ());	// fpa: the shovel with him
+		view->origin[i] += forward[i]*(bob*0.4 + FPA_DigLean ()) + right[i]*aside[0] + up[i]*aside[1];	// fpa: the shovel with him
 	view->origin[2] += bob;
 
 	//johnfitz -- removed all gun position fudging code (was used to keep gun from getting covered by sbar)

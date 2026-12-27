@@ -173,10 +173,16 @@ void R_SetupAliasFrame (entity_t *e, aliashdr_t *paliashdr, lerpdata_t *lerpdata
 	// fpa: the shovel follows its stroke or its swing (fpa_land.c)
 	if (e == &cl.viewent && FPA_ShovelFrame () >= 0.f)
 	{
-		float p = q_min (FPA_ShovelFrame (), paliashdr->numframes - 1.0001f);
+		float p = q_min (FPA_ShovelFrame (), paliashdr->numframes - 1.0001f), fade, from;
 		lerpdata->pose1 = paliashdr->frames[(int) p].firstpose;
 		lerpdata->pose2 = paliashdr->frames[(int) p + 1].firstpose;
 		lerpdata->blend = p - (int) p;
+		if ((fade = FPA_AxeFade (&from)) > 0.f)
+		{	// (between frames he goes over by whole ones)
+			lerpdata->pose1 = paliashdr->frames[(int) (p + 0.5f)].firstpose;
+			lerpdata->pose2 = paliashdr->frames[CLAMP (0, (int) (from + 0.5f), paliashdr->numframes - 1)].firstpose;
+			lerpdata->blend = fade;
+		}
 		e->previouspose = e->currentpose = lerpdata->pose2;
 		e->lerpstart = 0;
 	}
@@ -669,6 +675,8 @@ static void R_DrawAliasModel_Real (entity_t *e, aliasmode_t mode)
 	// transform it
 	//
 	R_EntityMatrix (model_matrix, lerpdata.origin, lerpdata.angles, e->scale);
+	if (e == &cl.viewent && FPA_AxeLeft ())		// fpa (R_DrawViewModel turns the faces round)
+		ApplyScale (model_matrix, 1.f, -1.f, 1.f);
 	ApplyTranslation (model_matrix, paliashdr->scale_origin[0], paliashdr->scale_origin[1] * fovscale, paliashdr->scale_origin[2] * fovscale);
 	ApplyScale (model_matrix, paliashdr->scale[0], paliashdr->scale[1] * fovscale, paliashdr->scale[2] * fovscale);
 

@@ -172,7 +172,7 @@ static qboolean		FPA_FellDigs (const fpaprop_t *p);
 static void			FPA_FellSet (const fpaprop_t *p);
 static void			FPA_FellBits (const fpaprop_t *p, const byte *skin, const mdl_t *m, void (*put) (const vec3_t at, const byte *color));
 float				FPA_FellZ (float x, float y);
-float				FPA_AxeAim (void);
+float				FPA_AxeMark (const vec3_t **mark, const byte **seen, const float **from, int *num);
 
 // lights: the torches on the dungeon's walls (the server's fpa-lights.c)
 #define FPA_MAX_LIGHTS	256		// the server's FPA_LIGHTS_MAX
@@ -3605,25 +3605,57 @@ void FPA_DrawRing (void)
 	float	s = CLAMP (1.0f, scr_crosshairscale.value, 10.0f);
 	float	r = 0.015f * vid.guiheight / s, th = q_max (2.f, vid.guiheight / 360.f) / s;
 	float	lit = fpa_energy / 100.f;
-	int		i, n;
+	int		i, n, num;
+	float	bright;
+	const vec3_t	*mark;
+	const byte	*seen;
+	const float		*from;
 
 	if ((!FPA_Ready () && !fpa_land.on) || fpa_dead || cl.intermission)		// (a map of our own has no fight yet, but one aims there too)
 		return;
 	if (!FPA_Ready ())
 		lit = 1.f;
-	if (FPA_AxeAim () > 0.f)
-	{	// where the axe is to land: a pale cut on the wood, as long as it would be, and nothing else
+	if ((bright = FPA_AxeMark (&mark, &seen, &from, &num)) > 0.f)
+	{	// where the axe is to land: a pale cut lying on the bark, as long and as slanting as it would be, a fainter streak the way it comes, and the dot
 		static const float	cut[3] = {205 / 255.f, 180 / 255.f, 130 / 255.f}, under[3] = {20 / 255.f, 14 / 255.f, 10 / 255.f};
-		float	w = FPA_AxeAim () * 0.5f * vid.guiheight / s / tanf (DEG2RAD (r_refdef.fov_y * 0.5f)), px = q_max (1.f, vid.guiheight / 540.f) / s;
-		n = (int) (w / px);
-		for (i = -n / 2; i <= n / 2; i++)
-		{
-			float	t = px * (1.f + 1.6f * (1.f - fabsf (i) * 2.f / q_max (n, 1)));
-			Draw_FillEx (i * px, -t / 2, px, t, cut, 0.85f);
-			Draw_FillEx (i * px, t / 2, px, px, under, 0.6f);
+		float	k = 0.5f * vid.guiheight / s / tanf (DEG2RAD (r_refdef.fov_y * 0.5f)), px = q_max (1.f, vid.guiheight / 540.f) / s, was[2] = {0.f, 0.f};
+		for (i = 0; i < num + 5; i++)
+		{	// the edge's points, then five out along the way it comes
+			vec3_t		d;
+			float		at[2], f, l;
+			qboolean	tail = i >= num;
+			if (tail)
+				VectorMA (mark[num / 2], -(i - num) * 2.2f - 1.2f, from, d);
+			else
+				VectorCopy (mark[i], d);
+			VectorSubtract (d, r_refdef.vieworg, d);
+			if ((f = DotProduct (d, vpn)) < 4.f)
+				continue;
+			at[0] = DotProduct (d, vright) * k / f;
+			at[1] = -DotProduct (d, vup) * k / f;
+			if (tail ? i > num : i > 0 && seen[i] && seen[i - 1])
+			{
+				float	dx = at[0] - was[0], dy = at[1] - was[1];
+				n = (int) ceilf (q_max (fabsf (dx), fabsf (dy)) / px);
+				for (int j = 0; j < n; j++)
+				{
+					float	u = (float) j / n, along = tail ? 0.f : 1.f - fabsf ((i - 1 + u) * 2.f / (num - 1) - 1.f), a = tail ? 0.45f * (1.f - (i - num - 1 + u) / 4.f) : seen[i] + seen[i - 1] == 4 ? 0.9f : 0.35f;
+					float	x = floorf ((was[0] + dx * u) / px) * px, y = floorf ((was[1] + dy * u) / px) * px;
+					qboolean	steep = fabsf (dy) > fabsf (dx);
+					l = tail ? px : px * (1.f + 1.8f * along);
+					Draw_FillEx (steep ? x - l / 2 : x, steep ? y : y - l / 2, steep ? l : px, steep ? px : l, cut, a * bright);
+					if (!tail)
+						Draw_FillEx (steep ? x + l / 2 : x, steep ? y : y + l / 2, px, px, under, 0.65f * bright);
+				}
+			}
+			was[0] = at[0];
+			was[1] = at[1];
 		}
+		Draw_FillEx (-th / 2, -th / 2, th, th, dot, 0.5f);
 		return;
 	}
+	if (bright < 0.f)
+		return;
 	n = (int) ceil (M_PI * r / (th * 0.25f));	// steps up one side
 	for (i = 0; i <= n; i++)
 	{
