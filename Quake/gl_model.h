@@ -515,6 +515,7 @@ typedef struct qmodel_s
 // additional model data
 //
 	cache_user_t	cache;		// only access through Mod_Extradata
+	void		*fpa_made;		// fpa: made in the game (fpa_fell.c), kept here instead
 
 } qmodel_t;
 

@@ -125,6 +125,8 @@ void *Mod_Extradata (qmodel_t *mod)
 {
 	void	*r;
 
+	if (mod->fpa_made)
+		return mod->fpa_made;
 	r = Cache_Check (&mod->cache);
 	if (r)
 		return r;

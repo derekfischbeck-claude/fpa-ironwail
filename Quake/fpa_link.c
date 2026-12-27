@@ -132,6 +132,10 @@ typedef struct
 	byte		sides, left[8], loose;	// its roots: how many sides they are dug on, 0 not begun; strokes left on each; those loosened, a bit each
 	qboolean	up;					// it is carried
 	float		lean[2], sway[2];	// degrees along the world's x and y: as it stands, and as the shovel rocks it
+	int			fell;				// it has been cut: its piece (fpa_fell.c) and one, 0 none
+	struct fellmesh_s	*mesh;		// then: how it looks
+	float		turn[3][3];			// how it is turned
+	qboolean	bare, moves;		// no crown over the ground; it falls or rolls
 	entity_t	ent;
 } fpaprop_t;
 
@@ -142,7 +146,7 @@ qboolean FPA_IsProp (const entity_t *e)
 	if ((const byte *) e >= (const byte *) fpa_propsets && (const byte *) e < (const byte *) (fpa_propsets + 2))
 	{	// (one that is carried or rocked moves)
 		const fpaprop_t	*p = (const fpaprop_t *) ((const byte *) e - offsetof (fpaprop_t, ent));
-		return !p->up && !p->sway[0] && !p->sway[1];
+		return !p->up && !p->moves && !p->sway[0] && !p->sway[1];
 	}
 	return FPA_IsClod (e) == 2;
 }
@@ -160,6 +164,14 @@ static int			fpa_numposts = -1;			// -1 until worked out for these props
 static qboolean		fpa_planted;				// they are the map's own (FPA_PlantsLoad)
 static void			FPA_PlantsDress (void);
 static void			FPA_DrawProps (void);
+static void			FPA_FellClear (void);
+static void			FPA_FellFrame (edict_t *ent);
+static void			FPA_FellInit (void);
+static int			FPA_FellPlaces (void);
+static qboolean		FPA_FellDigs (const fpaprop_t *p);
+static void			FPA_FellSet (const fpaprop_t *p);
+static void			FPA_FellBits (const fpaprop_t *p, const byte *skin, const mdl_t *m, void (*put) (const vec3_t at, const byte *color));
+float				FPA_FellZ (float x, float y);
 
 // lights: the torches on the dungeon's walls (the server's fpa-lights.c)
 #define FPA_MAX_LIGHTS	256		// the server's FPA_LIGHTS_MAX
@@ -882,7 +894,7 @@ static void FPA_FindPosts (void)
 	fpa_numposts = 0;
 	for (i = 0; i < fpa_numprops; i++)
 	{
-		if (fpa_props[i].up)
+		if (fpa_props[i].up || fpa_props[i].fell || !fpa_props[i].name[0])
 			continue;
 		q_snprintf (path, sizeof (path), "progs/%s.posts", fpa_props[i].name);
 		buf = (char *) COM_LoadMallocFile (path, NULL);
@@ -1069,7 +1081,7 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 	int			num = cl.worldmodel && fpa_planted != FPA_IsLevel (cl.worldmodel->name) ? (fpa_useprops ? fpa_nextprops : fpa_numprops) : 0;	// no other map shows them
 
 	for (i = 0; i < num; i++)
-		now = now * 31 + props[i].ent.skinnum + (props[i].up ? 1 : (int) props[i].origin[0] * 7 + (int) props[i].origin[1]);
+		now = now * 31 + props[i].ent.skinnum + (props[i].up || props[i].bare || !props[i].name[0] ? 1 : (int) props[i].origin[0] * 7 + (int) props[i].origin[1]);
 	if (!all && done == num && mark == now)
 		return false;
 	done = num;
@@ -1081,7 +1093,7 @@ qboolean FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell
 	for (i = 0; i < num; i++)
 	{
 		const fpaprop_t		*p = &props[i];
-		const fpacrown_t	*c = p->up ? NULL : FPA_CrownOf (p);
+		const fpacrown_t	*c = p->up || p->bare || !p->name[0] ? NULL : FPA_CrownOf (p);
 		float	co = cos (DEG2RAD (p->yaw)), si = sin (DEG2RAD (p->yaw)), size = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, reach = FPA_CROWN_SIDE * FPA_CROWN_CELL * 0.5f * size;
 		int		x0 = q_max (0, (int) ((p->origin[0] - reach - origin[0]) / cell)), x1 = q_min (nx - 1, (int) ((p->origin[0] + reach - origin[0]) / cell));
 		int		y0 = q_max (0, (int) ((p->origin[1] - reach - origin[1]) / cell)), y1 = q_min (ny - 1, (int) ((p->origin[1] + reach - origin[1]) / cell));
@@ -1122,6 +1134,7 @@ void FPA_PlantsLoad (const char *mapname)
 	fpaprop_t	*p;
 	int			n;
 
+	FPA_FellClear ();
 	if (FPA_IsLevel (mapname))
 	{
 		if (fpa_planted)
@@ -1148,9 +1161,13 @@ void FPA_PlantsLoad (const char *mapname)
 		fpa_numprops++;
 	}
 	free (buf);
+	n = fpa_numprops;
+	fpa_numprops = q_min (fpa_numprops, FPA_MAX_PROPS - FPA_FellPlaces ()) + FPA_FellPlaces ();		// nameless ones, for what is cut off the others
+	if (n < fpa_numprops)
+		memset (&fpa_props[n], 0, (fpa_numprops - n) * sizeof (*fpa_props));
 	fpa_numown = fpa_numprops;
 	fpa_wears = FPA_PlantSeason ();
-	for (n = 0; n < fpa_numprops; n++)
+	for (n = 0; n < fpa_numprops && fpa_props[n].name[0]; n++)
 		FPA_ModelFile (fpa_props[n].name);
 	for (n = 0; fpa_far && FPA_WoodName (n); n++)
 		FPA_ModelFile (FPA_WoodName (n));
@@ -1461,6 +1478,11 @@ float FPA_StoneZ (float x, float y)
 		if (z != FPA_NOSTONE)
 			best = q_max (best, l->at[2] + z / sqrtf (l->c * l->c + l->s * l->s));
 	}
+	if (fpa_planted)
+	{	// and the trunks that lie there
+		float	z = FPA_FellZ (x, y);
+		best = q_max (best, z);
+	}
 	return best;
 }
 
@@ -1547,7 +1569,7 @@ void FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace)
 		float	big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw));
 		float	dx = start[0] - p->origin[0], dy = start[1] - p->origin[1], best = 1.f;
 		vec3_t	a, b, d, n = {0.f, 0.f, 0.f};
-		if (p->up || dx * dx + dy * dy > 250.f * 250.f || !strncmp (p->name, "stone_", 6) || !(f = FPA_StemShape (p->name)) || !f->num)
+		if (p->up || !p->name[0] || p->moves || (p->fell && (p->turn[2][2] < 0.99f || !p->trunk || start[2] > p->z + p->trunkhigh)) || dx * dx + dy * dy > 250.f * 250.f || !strncmp (p->name, "stone_", 6) || !(f = FPA_StemShape (p->name)) || !f->num)
 			continue;
 		if (dx * dx + dy * dy > (f->reach * big + 20.f) * (f->reach * big + 20.f) || start[2] > p->z + f->high * big + 20.f)
 			continue;		// (a step is never longer than that)
@@ -1619,7 +1641,7 @@ void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec
 	{
 		const fpaprop_t	*p = &props[l];
 		float		big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f, c = cos (DEG2RAD (p->yaw)) * big, s = sin (DEG2RAD (p->yaw)) * big;
-		if (p->up)
+		if (p->up || p->moves || !p->name[0])
 			continue;
 		if (fpa_far && (p->origin[0] < mins[0] - 400.f || p->origin[1] < mins[1] - 400.f || p->origin[0] > maxs[0] + 400.f || p->origin[1] > maxs[1] + 400.f))
 			continue;
@@ -1641,6 +1663,11 @@ void FPA_PlantBits (const vec3_t mins, const vec3_t maxs, void (*put) (const vec
 		}
 		if (!buf)
 			continue;
+		if (p->mesh)
+		{
+			FPA_FellBits (p, skin, m, put);
+			continue;
+		}
 		for (i = 0; i < m->numtris; i++)
 		{
 			float	q[3][5], e[3];
@@ -1706,7 +1733,7 @@ static fpaprop_t *FPA_PlantOf (int i)
 
 static qboolean FPA_PlantDigs (const fpaprop_t *p)
 {
-	return p->ent.model && !p->up && strncmp (p->name, "stone_", 6) && strncmp (p->name, "shed", 4) && strncmp (p->name, "house", 5) && strncmp (p->name, "fence", 5)
+	return p->ent.model && !p->up && (!p->fell || FPA_FellDigs (p)) && strncmp (p->name, "stone_", 6) && strncmp (p->name, "shed", 4) && strncmp (p->name, "house", 5) && strncmp (p->name, "fence", 5)
 		&& p->ent.model->maxs[2] <= PLANT_MOST;
 }
 
@@ -1886,6 +1913,8 @@ void FPA_PlantSet (int i, float x, float y, float z)
 	p->origin[0] = x;
 	p->origin[1] = y;
 	p->z = z;
+	if (p->fell)
+		FPA_FellSet (p);
 	Con_DPrintf ("FPA: %s set at %.0f %.0f %.0f\n", p->name, x, y, z);
 	fpa_numposts = -1;
 	FPA_PlantMoved ();
@@ -1899,6 +1928,8 @@ static void FPA_DrawProps (void)
 
 	for (i = 0, p = fpa_props; i < fpa_numprops; i++, p++)
 	{
+		if (!p->name[0])
+			continue;
 		if (!p->ent.model)
 		{
 			q_snprintf (path, sizeof (path), "progs/%s.mdl", p->name);
@@ -1927,6 +1958,12 @@ static void FPA_DrawProps (void)
 			}
 			p->ent.angles[0] = -(x * c + y * s);
 			p->ent.angles[2] = -(y * c - x * s);
+			if (p->fell && !p->up)
+			{	// any way at all (gl_rmain.c R_EntityMatrix)
+				p->ent.angles[0] = RAD2DEG (asinf (CLAMP (-1.f, p->turn[2][0], 1.f)));
+				p->ent.angles[1] = RAD2DEG (atan2f (p->turn[1][0], p->turn[0][0]));
+				p->ent.angles[2] = RAD2DEG (atan2f (p->turn[2][1], p->turn[2][2]));
+			}
 		}
 		cl_visedicts[cl_numvisedicts++] = &p->ent;
 	}
@@ -3606,7 +3643,10 @@ void FPA_ServerFrame (void)
 	{
 		FPA_SyncFlames ();
 		if (svs.maxclients > 0 && svs.clients[0].active && svs.clients[0].spawned)
+		{
 			FPA_DigFrame (svs.clients[0].edict);
+			FPA_FellFrame (svs.clients[0].edict);
+		}
 	}
 	edict_t		*ent;
 	const char	*reply;
@@ -3994,6 +4034,7 @@ static void FPA_TestSwing_f (void)
 void FPA_Init (void)
 {
 	FPA_DigInit ();
+	FPA_FellInit ();
 	Cmd_AddCommand ("fpa_connect", FPA_Connect_f);
 	Cmd_AddCommand ("fpa_use", FPA_Use_f);
 	Cmd_AddCommand ("fpa_ask", FPA_Ask_f);
@@ -4013,3 +4054,5 @@ void FPA_Init (void)
 	Cmd_AddCommand ("fpa_checklevel", FPA_CheckLevel_f);
 	Cmd_AddCommand ("fpa_testswing", FPA_TestSwing_f);
 }
+
+#include "fpa_fell.c"

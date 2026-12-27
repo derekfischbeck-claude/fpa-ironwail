@@ -875,6 +875,20 @@ NOISE_FUNCTIONS
 "	float occ = texture(FPAOccTex, uvw).r;\n"\
 "	return clamp(1. - (occ - 0.4) * 2., 0., 1.);\n"\
 "}\n"\
+"// a cut in a trunk is smaller than the grid can tell from wood: where no light is found at all, that\n"\
+"// of the air beside it, as much as gets in\n"\
+"vec3 FPA_BounceIn(vec3 p, vec3 n)\n"\
+"{\n"\
+"	vec3 b = FPA_Bounce(p, n);\n"\
+"	b *= mix(1., FPA_Openness(p, n), FPABounce.y);\n"\
+"	if (max(b.r, max(b.g, b.b)) < 0.012)\n"\
+"		for (int i = 0; i < 4; i++)\n"\
+"		{\n"\
+"			vec3 d = vec3(i & 1, 1 - (i & 1), 0.) * (i < 2 ? 1. : -1.);\n"\
+"			b = max(b, FPA_Bounce(p + d * 22., d) * (0.3 + 0.2 * dot(d, n)));\n"\
+"		}\n"\
+"	return b;\n"\
+"}\n"\
 
 ////////////////////////////////////////////////////////////////
 
@@ -3933,9 +3947,7 @@ FPA_SPOTS_BUFFER
 "	}\n"
 "	if (FPAProbeSize.w != 0)\n"
 "	{\n"
-"		vec3 bounce = FPA_Bounce(p, n) * FPABounce.x;\n"
-"		if (FPABounce.y > 0.)\n"
-"			bounce *= mix(1., FPA_Openness(p, n), FPABounce.y);\n"
+"		vec3 bounce = FPA_BounceIn(p, n) * FPABounce.x;\n"
 "		total += max(min(bounce, 1. - total), 0.);\n"
 "	}\n"
 "	return total * 2.;\n"
@@ -5584,9 +5596,7 @@ FPA_OFF_WALL
 "	}\n"
 "	if (FPAProbeSize.w != 0)\n"
 "	{\n"
-"		vec3 bounce = FPA_Bounce(p, n);\n"
-"		if (FPABounce.y > 0.)\n"
-"			bounce *= mix(1., FPA_Openness(p, n), FPABounce.y);\n"
+"		vec3 bounce = prop != 0u ? FPA_BounceIn(p, n) : FPA_Bounce(p, n) * mix(1., FPA_Openness(p, n), FPABounce.y);\n"
 "		light += bounce * FPABounce.x;\n"
 "	}\n"
 "	if (s.open == 2u && FPAClouds.w > 0.5 && n.z > 0.35 && !FPA_Beyond(p))\n"
