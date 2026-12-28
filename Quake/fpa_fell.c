@@ -306,7 +306,7 @@ static int FellRead (void *data)		// (one at a time: FellRow)
 
 	for (t->kind = fell_kinds; strncmp (name, t->kind->name, strlen (t->kind->name)); t->kind++)
 		;
-	if (!strncmp (name, "stone_", 6) || !strncmp (name, "weed_", 5) || !strncmp (name, "fence", 5) || !strncmp (name, "shed", 4) || !strncmp (name, "house", 5))
+	if (!strncmp (name, "stone_", 6) || !strncmp (name, "weed_", 5) || !strncmp (name, "fence", 5) || !strncmp (name, "boat_", 5) || !strncmp (name, "shed", 4) || !strncmp (name, "house", 5))
 		return 0;
 	m = (mdl_t *) buf;
 	st = (stvert_t *) (buf + sizeof (*m) + m->numskins * (m->skinwidth * m->skinheight + 4));
@@ -2431,7 +2431,7 @@ static qboolean FellStemLine (int i, float *a, float *b, float *ra, float *rb)	/
 		FellToWorld (p->org, (float (*)[3]) p->turn, mid, b);
 		return true;
 	}
-	if (!q->ent.model || (i < fpa_numown && !q->trunk))
+	if (!q->ent.model || !q->trunk)
 		return false;
 	a[0] = b[0] = q->origin[0];
 	a[1] = b[1] = q->origin[1];
@@ -4455,7 +4455,7 @@ static void FPA_LimbTest_f (void)
 
 // testing: beside a tree of the wide land, one on the steepest ground, looking at its foot; fpa_woodtest again: the same one, from the side
 static float	fell_steepest[4];
-static void FellSteeper (const char *name, float x, float y, float z, float yaw, float size)
+static void FellSteeper (const char *name, float x, float y, float z, float yaw, float size, qboolean tree)
 {
 	float	s[2], l;
 

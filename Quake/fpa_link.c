@@ -1128,6 +1128,8 @@ throws a tree's shadow, and what the grid shows, a pond's mirror, has them. A tr
 =============
 */
 static void FPA_StonesLoad (void);
+static void FPA_PropsWood (const char *name, float x, float y, float z, float yaw, float size, qboolean tree);
+static fpaprop_t	*fpa_propsinto;		// the set that function adds to
 
 void FPA_PlantsLoad (const char *mapname)
 {
@@ -1171,8 +1173,22 @@ void FPA_PlantsLoad (const char *mapname)
 	fpa_wears = FPA_PlantSeason ();
 	for (n = 0; n < fpa_numprops && fpa_props[n].name[0]; n++)
 		FPA_ModelFile (fpa_props[n].name);
-	for (n = 0; fpa_far && FPA_WoodName (n); n++)
-		FPA_ModelFile (FPA_WoodName (n));
+	if (fpa_far)
+	{
+		vec3_t	lo = {fpa_land.org[0] - 16.f, fpa_land.org[1] - 16.f, 0.f}, hi = {lo[0] + fpa_land.w * FPA_LAND_CELL + 32.f, lo[1] + fpa_land.h * FPA_LAND_CELL + 32.f, 0.f};	// (gl_rlight.c FPA_BuildLightGrid)
+		FPA_WoodStart (mapname);
+		for (n = 0; FPA_WoodName (n); n++)
+			FPA_ModelFile (FPA_WoodName (n));
+		for (n = 0; FPA_ThingName (n); n++)
+			FPA_ModelFile (FPA_ThingName (n));
+		// the light's first grid has them as each later one does (FPA_PropsMake)
+		fpa_nextprops = fpa_numown;
+		fpa_propsinto = fpa_props;
+		FPA_ThingsIn (lo, hi, FPA_PropsWood);
+		FPA_WoodIn (lo, hi, FPA_PropsWood);
+		fpa_numprops = fpa_nextprops;
+		FPA_PlantsDress ();
+	}
 	FPA_StonesLoad ();
 }
 
@@ -1208,13 +1224,13 @@ static void FPA_PlantsDress (void)
 FPA_PropsMake, FPA_PropsNext, FPA_PropsTake
 
 The plants of the light's next grid (gl_rlight.c FPA_ApartFrame): the map's own, and in a wide
-land the trees of its woods that stand inside it, which are models there and flat pictures
-elsewhere. Made, given to the thread that puts their leaves in the grid, and shown with it
+land the trees of its woods and what was placed there (fpa_trees.c) that stand inside it, which are
+models there and flat pictures elsewhere. Made, given to the thread that puts their leaves in the grid, and shown with it
 =============
 */
-static void FPA_PropsWood (const char *name, float x, float y, float z, float yaw, float size)
+static void FPA_PropsWood (const char *name, float x, float y, float z, float yaw, float size, qboolean tree)
 {
-	fpaprop_t	*p = &fpa_propsets[fpa_props == fpa_propsets[0]][fpa_nextprops];
+	fpaprop_t	*p = &fpa_propsinto[fpa_nextprops];
 
 	if (fpa_nextprops == FPA_MAX_PROPS)
 		return;
@@ -1226,6 +1242,8 @@ static void FPA_PropsWood (const char *name, float x, float y, float z, float ya
 	p->yaw = yaw;
 	p->look = -1;
 	p->size = (int) (size * ENTSCALE_DEFAULT + 0.5f);
+	p->trunk = tree ? 1.f : 0.f;		// (how wide: FPA_TrunkClip)
+	FPA_ThingLean (name, x, y, yaw, size, p->lean);
 	fpa_nextprops++;
 }
 
@@ -1238,8 +1256,12 @@ void FPA_PropsMake (const vec3_t mins, const vec3_t maxs, int season)
 		fpa_crownlock = SDL_CreateMutex ();
 	memcpy (next, fpa_props, fpa_numown * sizeof (*next));
 	fpa_nextprops = fpa_numown;
+	fpa_propsinto = next;
 	if (fpa_far)
+	{	// (the placed first: if there is no room for all, it is the woods that go short)
+		FPA_ThingsIn (mins, maxs, FPA_PropsWood);
 		FPA_WoodIn (mins, maxs, FPA_PropsWood);
+	}
 	for (i = 0; i < fpa_nextprops; i++)
 		next[i].ent.skinnum = FPA_PropSkin (&next[i], season);
 }
@@ -1267,9 +1289,64 @@ void FPA_PropsTake (int season)
 			fpa_props[i].name[0] = 0;
 	fpa_wears = season;
 	FPA_PlantsDress ();
+	if (fpa_far && FPA_ThingName (0))
+		FPA_StonesLoad ();		// those placed near by now
 	if (n < i)
 		FPA_DrawProps ();
 	FPA_Crowns (NULL, 0, 0, vec3_origin, 8.f, true);
+}
+
+// a length of fence placed on the map, from its post along its own x: a wall as high as its top rail
+static void FPA_FenceClip (const fpaprop_t *p, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace)
+{
+	float	big = p->size / (float) ENTSCALE_DEFAULT, c = cos (DEG2RAD (p->yaw)), s = sin (DEG2RAD (p->yaw)), up = -(p->lean[0] * c + p->lean[1] * s), in = -1.f, out = 1.f;
+	float	r = 0.5f * (maxs[0] - mins[0]) * (fabsf (c) + fabsf (s)), from[3], to[3], lo[3], hi[3], at;		// (a body is square)
+	int		k, side = -1;
+
+	for (k = 0; k < 2; k++)
+	{
+		const float	*v = k ? end : start;
+		float		dx = v[0] + 0.5f * (mins[0] + maxs[0]) - p->origin[0], dy = v[1] + 0.5f * (mins[1] + maxs[1]) - p->origin[1], *o = k ? to : from;
+		o[0] = dx * c + dy * s;
+		o[1] = dy * c - dx * s;
+		o[2] = v[2];
+	}
+	lo[0] = -3.f - r;
+	hi[0] = 133.f * big + r;
+	lo[1] = -3.f - r;
+	hi[1] = 3.f + r;
+	at = p->z + tan (DEG2RAD (up)) * CLAMP (0.f, from[0], 130.f * big);
+	lo[2] = at - 30.f - maxs[2];
+	hi[2] = at + 34.f * big - mins[2];
+	for (k = 0; k < 3; k++)
+	{
+		float	d = to[k] - from[k], a, b;
+		if (fabsf (d) < 1e-6f)
+		{
+			if (from[k] <= lo[k] || from[k] >= hi[k])
+				return;
+			continue;
+		}
+		a = ((d > 0.f ? lo[k] : hi[k]) - from[k]) / d;
+		b = ((d > 0.f ? hi[k] : lo[k]) - from[k]) / d;
+		if (a > in)
+		{
+			in = a;
+			side = k;
+		}
+		out = q_min (out, b);
+	}
+	if (side < 0 || in < 0.f || in >= out || in >= trace->fraction)
+		return;			// (whoever is in it already may leave)
+	in = q_max (in - 0.03125f / q_max (fabsf (to[side] - from[side]), 0.03125f), 0.f);
+	trace->fraction = in;
+	for (k = 0; k < 3; k++)
+		trace->endpos[k] = start[k] + (end[k] - start[k]) * in;
+	r = to[side] > from[side] ? -1.f : 1.f;
+	trace->plane.normal[0] = side == 0 ? r * c : side == 1 ? -r * s : 0.f;
+	trace->plane.normal[1] = side == 0 ? r * s : side == 1 ? r * c : 0.f;
+	trace->plane.normal[2] = side == 2 ? r : 0.f;
+	trace->plane.dist = DotProduct (trace->endpos, trace->plane.normal);
 }
 
 /*
@@ -1291,7 +1368,9 @@ void FPA_TrunkClip (const vec3_t start, const vec3_t mins, const vec3_t maxs, co
 		float	high = own ? p->trunkhigh / 0.7f : p->ent.model ? p->ent.model->maxs[2] * p->size / ENTSCALE_DEFAULT : 0.f, r = own ? p->trunk : CLAMP (3.f, high * 0.022f, 11.f), in = -1.f, out = 1.f;
 		float	lo[3] = {p->origin[0] - r - maxs[0], p->origin[1] - r - maxs[1], p->z - 30.f - maxs[2]}, hi[3] = {p->origin[0] + r - mins[0], p->origin[1] + r - mins[1], p->z + high * 0.7f - mins[2]};
 		int		side = -1;
-		if (!p->name[0] || (own && (p->up || !p->trunk)))
+		if (!own && !strncmp (p->name, "fence", 5))
+			FPA_FenceClip (p, start, mins, maxs, end, trace);
+		if (!p->name[0] || p->up || !p->trunk)
 			continue;
 		for (k = 0; k < 3; k++)
 		{
@@ -1421,15 +1500,17 @@ static const fpastone_t *FPA_StoneShape (const char *name)
 
 static void FPA_StonesLoad (void)
 {
-	int			i;
+	int			i, boats;
 
 	fpa_numstones = fpa_numstonesnear = 0;
-	for (i = 0; i < fpa_numown && fpa_numstones < FPA_MAX_STONES; i++)
+	for (boats = 0; boats < 2; boats++)
+	{
+	for (i = 0; i < fpa_numprops && fpa_numstones < FPA_MAX_STONES; i++)
 	{
 		const fpaprop_t	*p = &fpa_props[i];
 		fpalies_t		*l = &fpa_stones[fpa_numstones];
 		float			big = p->size ? p->size / (float) ENTSCALE_DEFAULT : 1.f;
-		if (strncmp (p->name, "stone_", 6) || !(l->shape = FPA_StoneShape (p->name)))
+		if (strncmp (p->name, boats ? "boat_" : "stone_", boats ? 5 : 6) || !(l->shape = FPA_StoneShape (p->name)))
 			continue;
 		l->at[0] = p->origin[0];
 		l->at[1] = p->origin[1];
@@ -1439,7 +1520,9 @@ static void FPA_StonesLoad (void)
 		l->reach = l->shape->reach * big;
 		fpa_numstones++;
 	}
-	FPA_WaterStones ();
+	if (!boats)
+		FPA_WaterStones ();		// (the water runs round stones, not round a boat)
+	}
 }
 
 // those that reach into the box are the ones FPA_StoneZ asks, till the next call

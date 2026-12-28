@@ -2469,6 +2469,21 @@ static void FPA_FindGrass (void)
 				if (k == 9)
 					fpa_grass[y * fpa_gridsize[0] + x] = 255;
 			}
+	if (fpa_land.on)
+	{	// nor in a boat drawn up on it
+		float	at[2], along[2], across[2], u, v;
+		for (i = 0; (i = FPA_BoatNext (i, at, along, across)) != 0; )
+			for (u = -1.f; u <= 1.f; u += 0.04f)
+				for (v = -1.f; v <= 1.f; v += 0.1f)
+				{
+					if (fabs (v) > 1.05f - u * u * u * u)
+						continue;
+					x = (int) floor ((at[0] + along[0] * u + across[0] * v - fpa_gridorigin[0]) / FPA_GRID_CELL);
+					y = (int) floor ((at[1] + along[1] * u + across[1] * v - fpa_gridorigin[1]) / FPA_GRID_CELL);
+					if (x >= 0 && y >= 0 && x < fpa_gridsize[0] && y < fpa_gridsize[1])
+						fpa_grass[y * fpa_gridsize[0] + x] = 0;
+				}
+	}
 
 	// for the standing grass (FPA_DrawGrass)
 	i = q_max (FPA_GRASS_PATCH / FPA_GRID_CELL, 1);

@@ -959,6 +959,11 @@ qboolean FPA_FarGrows (float x, float y)
 		&& q_max (s[4], s[7]) < 0.3f + 0.7f * FarNoise (x, y, 60.f, 31);
 }
 
+qboolean FPA_FarKinds (float x, float y, float *s)
+{
+	return fpa_far && FarSeen (x, y, s);
+}
+
 qboolean FPA_FarWood (float x, float y, fpawood_t *w)
 {
 	float		m[3], z, slope[2], copse, s[8];

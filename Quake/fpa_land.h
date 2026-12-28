@@ -78,16 +78,21 @@ void		FPA_FarUse (const void *held);
 void		FPA_FarHold (const float *mins, const float *maxs);	// for a thread of its own: the land's heights between them kept by it; NULL lets them go
 qboolean	FPA_FarGrows (float x, float y);	// grass would grow there
 qboolean	FPA_FarWood (float x, float y, fpawood_t *w);	// false: no tree may stand there
+qboolean	FPA_FarKinds (float x, float y, float s[8]);	// the way to the nearest road (0-1, 2); how much forest, fields, swamp, stone, hills, desert, 0-1
 
 // fpa_trees.c: far trees, as flat pictures of themselves
 struct entity_s;
+void		FPA_WoodStart (const char *mapname);	// a map is opened: its woods and the things placed on it
 void		FPA_TreesFrame (void);
 qboolean	FPA_TreeFar (const struct entity_s *e, float dist);
 void		FPA_DrawTrees (void);
 void		FPA_WoodTake (float x, float y);	// the tree there is the map's own from now on
 qboolean	FPA_WoodGone (float x, float y);
 const char	*FPA_WoodName (int i);		// the woods' kinds, NULL after the last
-void		FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*tree) (const char *name, float x, float y, float z, float yaw, float size));	// every tree of the woods between them
+void		FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*thing) (const char *name, float x, float y, float z, float yaw, float size, qboolean tree));	// every tree of the woods between them
+void		FPA_ThingsIn (const vec3_t mins, const vec3_t maxs, void (*thing) (const char *name, float x, float y, float z, float yaw, float size, qboolean tree));	// and what was placed there by hand
+void		FPA_ThingLean (const char *name, float x, float y, float yaw, float size, float lean[2]);	// how what lies along the land leans, degrees
+const char	*FPA_ThingName (int i);		// its models, NULL after the last
 void		FPA_GrassLightUse (int unit);	// gl_rlight.c: the light on the ground round the player, for the wide land
 void		FPA_LightBox (vec3_t mins, vec3_t maxs);	// gl_rlight.c: the light's grid, where they are models and no pictures
 
@@ -104,6 +109,7 @@ void		FPA_PlantTake (int i);
 void		FPA_PlantSet (int i, float x, float y, float z);
 qboolean	FPA_PlantUp (int i);		// it is being carried
 void		FPA_PlantMoved (void);		// gl_rlight.c: the light's grid is made anew without it, or with it where it is now
+int			FPA_BoatNext (int i, float *at, float *along, float *across);
 void		FPA_StonesNear (float x0, float y0, float x1, float y1);
 float		FPA_StoneZ (float x, float y);
 void		FPA_StemClip (const vec3_t start, const vec3_t end, trace_t *trace);	// the trunks and fences in the way of something small

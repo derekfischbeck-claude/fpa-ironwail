@@ -19,7 +19,7 @@ of the License, or (at your option) any later version.
 #define TREE_SIDE	160			// dots a picture is wide and high (gl_shaders.h too)
 #define TREE_KINDS	96			// models by their skins that have pictures at once
 #define TREE_SEEN	190.f		// drawn as a picture when no higher on a 1440 high screen than this
-#define TREE_MAX	4096		// of the farm's own, a frame
+#define TREE_MAX	16384		// of the farm's own and those placed, a frame
 
 typedef struct { float at[3], yaw, layer, wide, high, size; } fartree_t;	// its middle on the ground, facing, picture; its box
 
@@ -41,7 +41,7 @@ typedef struct { int at[2], num; qboolean made; float low, high; } wood_t;
 static wood_t		woods[WOOD_ACROSS * WOOD_ACROSS];
 static GLuint		wood_buffer;
 static qmodel_t		*wood_models[WOOD_KINDS];
-static char			wood_map[MAX_QPATH];
+static qboolean		wood_fresh;		// a map was just opened: none of its stretches is made
 
 static float TreeBox (const qmodel_t *m)
 {
@@ -105,6 +105,398 @@ static void TreePicture (int kind)
 	tree_kinds[kind].taken = true;
 }
 
+/*
+=============
+Things placed by hand
+
+maps/<name>.things, from the map editor (game/tools/worldedit/main.cpp exportWorld): a line each, "kind x
+y turn wide deep number": where its middle is, which way it is turned (degrees, 0 its own right to the
+east), how wide and deep its place on the map is, and a number that stays its own, from which all
+that is left to chance comes. Any number of them, anywhere. What a kind is made of is told here (ThingMake); one
+we have no models of yet is passed over. What it is made of are pieces, models that stand on the ground
+where they are: near by they are props as the woods' trees are (FPA_ThingsIn), farther off pictures.
+=============
+*/
+typedef struct { float at[3], yaw, size, room; short model; qboolean gone; } thing_t;	// yaw in degrees; how near the woods' own trees may come
+typedef struct { int at[2], first, num; float lo[3], hi[3]; } thingspot_t;		// those of one stretch of land, WOOD_WIDE each way
+
+static thing_t		*things;
+static int			thing_num, thing_room;
+static thingspot_t	*thing_spots;
+static int			thing_numspots;
+static struct { char name[32]; qmodel_t *model; qboolean tree, hard; } thing_models[512];	// hard: no leaves. (No model: there is no such file)
+static int			thing_nummodels;
+
+static float ThingDice (unsigned *seed)
+{
+	*seed = *seed * 1664525u + 1013904223u;
+	return (*seed >> 8 & 0xffff) / 65536.f;
+}
+
+static int ThingModel (const char *name)
+{
+	int		i;
+
+	for (i = 0; i < thing_nummodels; i++)
+		if (!strcmp (thing_models[i].name, name))
+			return thing_models[i].model ? i : -1;
+	if (i == (int) countof (thing_models))
+		return -1;
+	q_strlcpy (thing_models[i].name, name, sizeof (thing_models[i].name));
+	thing_models[i].model = Mod_ForName (va ("progs/%s.mdl", name), false);
+	thing_models[i].tree = false;
+	thing_models[i].hard = !strncmp (name, "stone_", 6) || !strncmp (name, "boat_", 5) || !strncmp (name, "fence_", 6);
+	thing_nummodels++;
+	return thing_models[i].model ? i : -1;
+}
+
+static void ThingPiece (int model, float x, float y, float z, float yaw, float size, float room)
+{
+	thing_t	*q;
+
+	if (thing_num == thing_room)
+		things = (thing_t *) realloc (things, (thing_room = q_max (256, thing_room * 2)) * sizeof (*things));
+	q = &things[thing_num++];
+	q->at[0] = x;
+	q->at[1] = y;
+	q->at[2] = z;
+	q->yaw = anglemod (yaw);
+	q->size = CLAMP (1.f, floorf (size * ENTSCALE_DEFAULT + 0.5f), 255.f) / ENTSCALE_DEFAULT;		// (as an entity's is kept)
+	q->room = room;
+	q->model = model;
+	q->gone = false;
+}
+
+// a tree whose crown is so wide: a young one for a small place, not a full-grown one shrunk
+static void ThingTree (const char *kind, float x, float y, float yaw, float wide, unsigned *seed)
+{
+	int		age, m = -1, side = ThingDice (seed) < 0.5f;
+	float	is = 1.f;
+
+	for (age = 6; age > 1; age--)
+	{
+		if ((m = ThingModel (va ("%s_%d%c", kind, age, 'a' + side))) < 0)
+			continue;
+		is = 2.f * TreeBox (thing_models[m].model);
+		if (wide > 0.7f * is)
+			break;
+	}
+	if (m >= 0)
+	{
+		thing_models[m].tree = true;
+		ThingPiece (m, x, y, FPA_FarZ (x, y) - 6.f * wide / is, yaw, wide / is, 0.35f * wide + 30.f);
+	}
+}
+
+// a bush or a wild plant (progs/weed_*), in the same way; what grows wild round it may stay
+static void ThingBush (const char *kind, int age, float x, float y, float yaw, float wide, unsigned *seed)
+{
+	int		m = -1, side = ThingDice (seed) < 0.5f;
+	float	is = 1.f;
+
+	for (; age > 0; age--)
+	{
+		if ((m = ThingModel (va ("%s_%d%c", kind, age, 'a' + side))) < 0 && (m = ThingModel (va ("%s_%d", kind, age))) < 0)
+			continue;
+		is = 2.f * TreeBox (thing_models[m].model);
+		if (wide > 0.7f * is)
+			break;
+	}
+	if (m >= 0)
+		ThingPiece (m, x, y, FPA_FarZ (x, y) - wide / is, yaw, wide / is, 0.35f * wide);
+}
+
+// so many lengths of it as fill its place, the last with a post at its end. They follow the land (FPA_ThingLean)
+static void ThingFence (const char *name, float x, float y, float turn, float wide)
+{
+	const float	is = 130.f;			// from post to post
+	int			i, m, n = CLAMP (1, (int) (wide / is + 0.5f), 400);
+	float		c = cosf (DEG2RAD (turn)), s = sinf (DEG2RAD (turn)), step = wide / n;
+
+	for (i = 0; i < n; i++)
+	{
+		float	u = i * step - 0.5f * wide, at[2] = {x + u * c, y + u * s};
+		if ((m = ThingModel (i == n - 1 ? "fence_end" : name)) >= 0)
+			ThingPiece (m, at[0], at[1], FPA_FarZ (at[0], at[1]), turn, step / is, 40.f);
+	}
+}
+
+static void ThingBoat (const char *name, float x, float y, float turn, float wide)		// afloat, or drawn up on the land
+{
+	int		m = ThingModel (name);
+	float	size, water = FPA_FarWater (x, y);
+
+	if (m < 0)
+		return;
+	size = wide / (thing_models[m].model->maxs[0] - thing_models[m].model->mins[0]);
+	ThingPiece (m, x, y, water != FPA_NO_LAND ? water - 1.5f * size : FPA_FarZ (x, y), turn, size, 70.f);		// (no deeper: its floor is 2 up, and no water stands in it)
+}
+
+// the boats, one after the other: the first from the i-th thing on, its middle, half its length and
+// width along x and y; the next to ask for, 0 after the last (gl_rlight.c FPA_FindGrass)
+int FPA_BoatNext (int i, float *at, float *along, float *across)
+{
+	for (; i < thing_num; i++)
+	{
+		const thing_t	*q = &things[i];
+		const float		*most = thing_models[q->model].model->maxs;
+		float			c = cosf (DEG2RAD (q->yaw)) * q->size, s = sinf (DEG2RAD (q->yaw)) * q->size;
+		if (strncmp (thing_models[q->model].name, "boat_", 5))
+			continue;
+		at[0] = q->at[0]; at[1] = q->at[1];
+		along[0] = c * most[0]; along[1] = s * most[0];
+		across[0] = -s * most[1]; across[1] = c * most[1];
+		return i + 1;
+	}
+	return 0;
+}
+
+// what lies along the land instead of standing: how far it leans, degrees along x and y (fpa_link.c fpaprop_t)
+void FPA_ThingLean (const char *name, float x, float y, float yaw, float size, float *lean)
+{
+	qboolean	fence = !strncmp (name, "fence", 5);
+	float		c = cosf (DEG2RAD (yaw)), s = sinf (DEG2RAD (yaw)), a, b = 0.f, r;
+
+	if (!fence && (strncmp (name, "boat_", 5) || FPA_FarWater (x, y) != FPA_NO_LAND))
+		return;
+	r = (fence ? 130.f : 40.f) * size;
+	a = RAD2DEG (atanf ((FPA_FarZ (x + r * c, y + r * s) - (fence ? FPA_FarZ (x, y) : FPA_FarZ (x - r * c, y - r * s))) / (fence ? r : 2.f * r)));
+	if (!fence)
+	{
+		r = 14.f * size;
+		b = RAD2DEG (atanf ((FPA_FarZ (x - r * s, y + r * c) - FPA_FarZ (x + r * s, y - r * c)) / (2.f * r)));
+	}
+	lean[0] = b * s - a * c;
+	lean[1] = -b * c - a * s;
+}
+
+static const char *ThingLeafy (float x, float y, float wide, unsigned *seed)		// which grows there
+{
+	float	s[8], dice = ThingDice (seed);
+	int		i;
+
+	if (FPA_FarKinds (x, y, s) && s[4] > 0.5f)
+		return "willow";
+	for (i = 0; i < 6; i++)		// (FPA_FarSoak knows it better, but takes half a millisecond)
+		if (FPA_FarWater (x + 280.f * cosf (i * 1.0472f), y + 280.f * sinf (i * 1.0472f)) != FPA_NO_LAND)
+			return "willow";
+	return dice < 0.45f ? "oak" : dice < 0.7f ? "birch" : dice < 0.9f || wide > 210.f ? "redmaple" : "rowan";
+}
+
+static void ThingStone (const char *kind, float x, float y, float yaw, float wide, unsigned *seed)		// kind: NULL for what lies there
+{
+	float	s[8], z = FPA_FarZ (x, y), lo = z, is;
+	int		i, m, big = wide > 90.f ? 6 : wide > 42.f ? 5 : wide > 20.f ? 4 : 3;
+
+	if (!kind)
+		kind = FPA_FarWater (x, y) != FPA_NO_LAND ? "river" : !FPA_FarKinds (x, y, s) ? "field" : s[7] > 0.5f ? "dry" : s[5] > 0.4f ? "broken" : "field";
+
+	if ((m = ThingModel (va ("stone_%s_%d%c", kind, big, 'a' + (int) (ThingDice (seed) * 3.f)))) < 0)
+		return;
+	is = 2.f * TreeBox (thing_models[m].model);
+	for (i = 0; i < 6; i++)		// it lies in a slope, not on it
+		lo = q_min (lo, FPA_FarZ (x + 0.3f * wide * cosf (i * 1.0472f), y + 0.3f * wide * sinf (i * 1.0472f)));
+	ThingPiece (m, x, y, lo, yaw + 360.f * ThingDice (seed), wide / is, 0.5f * wide + 25.f);
+}
+
+static void ThingMake (const char *kind, float x, float y, float turn, float wide, float deep, unsigned seed)
+{
+	float	c = cosf (DEG2RAD (turn)), s = sinf (DEG2RAD (turn)), mean = 0.5f * (wide + deep);
+	char	weed[40];
+	int		i;
+
+	seed = (seed * 2654435761u ^ seed >> 7) + 77u;
+	if (!strncmp (kind, "tree_", 5))		// one of a kind chosen in the editor (game/tools/worldedit/models.py)
+		ThingTree (kind + 5, x, y, turn, mean, &seed);
+	else if (!strncmp (kind, "bush_", 5))
+		ThingBush (kind + 5, 5, x, y, turn, mean, &seed);
+	else if (!strncmp (kind, "plant_", 6))
+	{
+		q_snprintf (weed, sizeof (weed), "weed_%s", kind + 6);
+		ThingBush (weed, 2, x, y, turn, mean, &seed);
+	}
+	else if (!strncmp (kind, "stone_", 6))
+		ThingStone (kind + 6, x, y, turn, mean, &seed);
+	else if (!strncmp (kind, "fence_", 6))
+		ThingFence (kind, x, y, turn, wide);
+	else if (!strncmp (kind, "boat_", 5))
+		ThingBoat (kind, x, y, turn, wide);
+	else if (!strcmp (kind, "tree"))
+		ThingTree (ThingLeafy (x, y, mean, &seed), x, y, turn, mean, &seed);
+	else if (!strcmp (kind, "spruce"))
+		ThingTree ("spruce", x, y, turn, mean, &seed);
+	else if (!strcmp (kind, "copse"))
+	{	// a larger one has more trees, not larger ones, as the editor draws it (icons.h copseTrees)
+		int			n = CLAMP (1, (int) (wide * deep / (28.f * 28.f) * 14.f / 1280.f + 0.5f), 400);
+		fpawood_t	wood;
+		for (i = 0; i < n; i++)
+		{
+			float	a = i * 2.4f, r = sqrtf ((i + 0.5f) / n) * 0.4f, u = cosf (a) * wide * r + 90.f * (ThingDice (&seed) - 0.5f), v = sinf (a) * deep * r + 90.f * (ThingDice (&seed) - 0.5f);
+			float	big = 28.f * (6.5f + 5.f * ThingDice (&seed)), at[2] = {x + u * c - v * s, y + u * s + v * c};
+			if (FPA_FarWood (at[0], at[1], &wood))		// (not in the road through it, nor in water)
+				ThingTree (ThingLeafy (at[0], at[1], big, &seed), at[0], at[1], 360.f * ThingDice (&seed), big, &seed);
+		}
+	}
+	else if (!strcmp (kind, "rock"))
+	{	// one large, two by it
+		static const float	lies[3][3] = {{-0.125f, 0.f, 0.6f}, {0.275f, -0.175f, 0.34f}, {0.225f, 0.275f, 0.26f}};
+		for (i = 0; i < 3; i++)
+		{
+			float	u = lies[i][0] * wide, v = lies[i][1] * deep;
+			ThingStone (NULL, x + u * c - v * s, y + u * s + v * c, turn, lies[i][2] * wide, &seed);
+		}
+	}
+}
+
+static int ThingOrder (const void *a, const void *b)
+{
+	const thing_t	*p = (const thing_t *) a, *q = (const thing_t *) b;
+	int		py = (int) floorf (p->at[1] / WOOD_WIDE), qy = (int) floorf (q->at[1] / WOOD_WIDE), px = (int) floorf (p->at[0] / WOOD_WIDE), qx = (int) floorf (q->at[0] / WOOD_WIDE);
+
+	return py != qy ? (py > qy) - (py < qy) : (px > qx) - (px < qx);
+}
+
+static void ThingsLoad (const char *mapname)
+{
+	char			path[MAX_QPATH], line[160], kind[32], *buf;
+	const char		*t;
+	float			v[5];
+	unsigned		seed;
+	int				i, k, n, given = 0;
+	thingspot_t		*spot = NULL;
+	double			began = Sys_DoubleTime ();
+
+	thing_num = thing_nummodels = thing_numspots = 0;
+	COM_StripExtension (mapname, path, sizeof (path));
+	q_strlcat (path, ".things", sizeof (path));
+	buf = (char *) COM_LoadMallocFile (path, NULL);
+	for (t = buf; t && *t; t += n)
+	{
+		n = (int) strcspn (t, "\n");
+		q_strlcpy (line, t, q_min (n + 1, (int) sizeof (line)));
+		n += t[n] == '\n';
+		if (sscanf (line, "%31s %f %f %f %f %f %u", kind, &v[0], &v[1], &v[2], &v[3], &v[4], &seed) != 7)
+			continue;
+		ThingMake (kind, v[0], v[1], v[2], v[3], v[4], seed);
+		given++;
+	}
+	free (buf);
+	if (!thing_num)
+		return;
+	qsort (things, thing_num, sizeof (*things), ThingOrder);
+	thing_spots = (thingspot_t *) realloc (thing_spots, thing_num * sizeof (*thing_spots));
+	for (i = 0; i < thing_num; i++)
+	{
+		const thing_t	*q = &things[i];
+		const qmodel_t	*m = thing_models[q->model].model;
+		int		at[2] = {(int) floorf (q->at[0] / WOOD_WIDE), (int) floorf (q->at[1] / WOOD_WIDE)};
+		float	wide = TreeBox (m) * q->size;
+		if (!spot || spot->at[0] != at[0] || spot->at[1] != at[1])
+		{
+			spot = &thing_spots[thing_numspots++];
+			spot->at[0] = at[0];
+			spot->at[1] = at[1];
+			spot->first = i;
+			spot->num = 0;
+			VectorSet (spot->lo, 1e6f, 1e6f, 1e6f);
+			VectorSet (spot->hi, -1e6f, -1e6f, -1e6f);
+		}
+		spot->num++;
+		for (k = 0; k < 3; k++)
+		{
+			spot->lo[k] = q_min (spot->lo[k], q->at[k] + (k < 2 ? -wide : m->mins[2] * q->size));
+			spot->hi[k] = q_max (spot->hi[k], q->at[k] + (k < 2 ? wide : m->maxs[2] * q->size));
+		}
+	}
+	Con_DPrintf ("FPA: %d things placed, %d pieces of %d models, %.0f ms\n", given, thing_num, thing_nummodels, (Sys_DoubleTime () - began) * 1000.0);
+}
+
+static const thingspot_t *ThingSpot (int x, int y)
+{
+	int		lo = 0, hi = thing_numspots - 1;
+
+	while (lo <= hi)
+	{
+		int					mid = (lo + hi) / 2;
+		const thingspot_t	*s = &thing_spots[mid];
+		if (s->at[0] == x && s->at[1] == y)
+			return s;
+		if (s->at[1] < y || (s->at[1] == y && s->at[0] < x))
+			lo = mid + 1;
+		else
+			hi = mid - 1;
+	}
+	return NULL;
+}
+
+static thing_t *ThingAt (float x, float y)		// the very one that stands there
+{
+	const thingspot_t	*s = ThingSpot ((int) floorf (x / WOOD_WIDE), (int) floorf (y / WOOD_WIDE));
+	int					i;
+
+	for (i = 0; s && i < s->num; i++)
+		if (things[s->first + i].at[0] == x && things[s->first + i].at[1] == y)
+			return &things[s->first + i];
+	return NULL;
+}
+
+static qboolean ThingNear (float x, float y)	// too near for a tree of the woods
+{
+	int		i, k, cx = (int) floorf (x / WOOD_WIDE), cy = (int) floorf (y / WOOD_WIDE);
+
+	for (k = 0; k < 9 && thing_num; k++)
+	{
+		const thingspot_t	*s = ThingSpot (cx + k % 3 - 1, cy + k / 3 - 1);
+		for (i = 0; s && i < s->num; i++)
+		{
+			const thing_t	*q = &things[s->first + i];
+			if ((q->at[0] - x) * (q->at[0] - x) + (q->at[1] - y) * (q->at[1] - y) < q->room * q->room)
+				return true;
+		}
+	}
+	return false;
+}
+
+// those that are no models now, as pictures
+static void ThingsFar (int season)
+{
+	int		i, j, layers[countof (thing_models)];
+	vec3_t	lo, hi;
+
+	for (i = 0; i < thing_nummodels; i++)
+		layers[i] = -2;			// not asked for yet
+	FPA_LightBox (lo, hi);
+	for (i = 0; i < thing_numspots; i++)
+	{
+		thingspot_t	*s = &thing_spots[i];
+		if (hypotf ((s->at[0] + 0.5f) * WOOD_WIDE - r_refdef.vieworg[0], (s->at[1] + 0.5f) * WOOD_WIDE - r_refdef.vieworg[1]) > 86000.f || R_CullBox (s->lo, s->hi))
+			continue;
+		for (j = 0; j < s->num && tree_num < TREE_MAX; j++)
+		{
+			const thing_t	*q = &things[s->first + j];
+			const qmodel_t	*m = thing_models[q->model].model;
+			fartree_t		*t = &tree_near[tree_num];
+			if (q->gone || (q->at[0] > lo[0] && q->at[1] > lo[1] && q->at[0] < hi[0] && q->at[1] < hi[1]))
+				continue;
+			if (m->maxs[2] * q->size * 960.f < 2.f * hypotf (q->at[0] - r_refdef.vieworg[0], q->at[1] - r_refdef.vieworg[1]))
+				continue;		// lower than two dots of a 1440 high screen
+			if (layers[q->model] == -2)
+				layers[q->model] = TreeKind (thing_models[q->model].model, strncmp (thing_models[q->model].name, "stone_", 6) ? season : fpa_snowdepth.value >= 3.f ? 2 : r_framedata.fpaskyhorizon[3] > 0.f);
+			if (layers[q->model] < 0)
+				continue;
+			t->at[0] = q->at[0];
+			t->at[1] = q->at[1];
+			t->at[2] = q->at[2] + m->mins[2] * q->size;
+			t->yaw = DEG2RAD (q->yaw);
+			t->layer = layers[q->model] + (thing_models[q->model].hard ? 0.5f : 0.f);
+			t->wide = TreeBox (m);
+			t->high = m->maxs[2] - m->mins[2];
+			t->size = q->size;
+			tree_num++;
+		}
+	}
+}
+
 static int WoodAt (int i)
 {
 	return ((i % WOOD_ACROSS) + WOOD_ACROSS) % WOOD_ACROSS;
@@ -133,7 +525,13 @@ void FPA_WoodTake (float x, float y)
 {
 	const float	step = (float) WOOD_WIDE / WOOD_ROW;
 	int			at[2] = {(int) floorf (x / step), (int) floorf (y / step)}, c[2] = {(int) floorf (x / WOOD_WIDE), (int) floorf (y / WOOD_WIDE)};
+	thing_t		*q = ThingAt (x, y);
 
+	if (q)
+	{
+		q->gone = true;
+		return;
+	}
 	if (wood_numtaken < (int) countof (wood_taken))
 	{
 		wood_taken[wood_numtaken][0] = at[0];
@@ -144,12 +542,12 @@ void FPA_WoodTake (float x, float y)
 
 qboolean FPA_WoodGone (float x, float y)
 {
-	const float	step = (float) WOOD_WIDE / WOOD_ROW;
+	const float		step = (float) WOOD_WIDE / WOOD_ROW;
+	const thing_t	*q = ThingAt (x, y);
 
-	return WoodTaken ((int) floorf (x / step), (int) floorf (y / step));
+	return q ? q->gone : WoodTaken ((int) floorf (x / step), (int) floorf (y / step));
 }
 
-// the trees of one stretch
 // the tree of place x, y, if one stands there
 static qboolean WoodPlace (int x, int y, fartree_t *t)
 {
@@ -163,7 +561,7 @@ static qboolean WoodPlace (int x, int y, fartree_t *t)
 	at[0] = (x + WoodDice (&seed)) * step;
 	at[1] = (y + WoodDice (&seed)) * step;
 	thick = WoodDice (&seed);
-	if (!FPA_FarWood (at[0], at[1], &wood) || thick >= wood.thick || WoodTaken (x, y))
+	if (!FPA_FarWood (at[0], at[1], &wood) || thick >= wood.thick || WoodTaken (x, y) || ThingNear (at[0], at[1]))
 		return false;
 	z = FPA_FarZ (at[0], at[1]);
 	kind = WoodDice (&seed);
@@ -231,7 +629,45 @@ const char *FPA_WoodName (int i)
 	return i < WOOD_KINDS ? wood_names[i] : NULL;
 }
 
-void FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*tree) (const char *name, float x, float y, float z, float yaw, float size))
+const char *FPA_ThingName (int i)
+{
+	return i < thing_nummodels ? thing_models[i].name : NULL;
+}
+
+void FPA_ThingsIn (const vec3_t mins, const vec3_t maxs, void (*thing) (const char *name, float x, float y, float z, float yaw, float size, qboolean tree))
+{
+	int		i;
+
+	for (i = 0; i < thing_num; i++)
+	{
+		const thing_t	*q = &things[i];
+		if (!q->gone && q->at[0] > mins[0] && q->at[1] > mins[1] && q->at[0] < maxs[0] && q->at[1] < maxs[1])
+			thing (thing_models[q->model].name, q->at[0], q->at[1], q->at[2], q->yaw, q->size, thing_models[q->model].tree);
+	}
+}
+
+/*
+=============
+FPA_WoodStart
+=============
+*/
+void FPA_WoodStart (const char *mapname)
+{
+	int		i;
+	char	path[64];
+
+	wood_fresh = true;
+	memset (woods, 0, sizeof (woods));
+	wood_numtaken = 0;
+	for (i = 0; i < WOOD_KINDS; i++)
+	{
+		q_snprintf (path, sizeof (path), "progs/%s.mdl", wood_names[i]);
+		wood_models[i] = Mod_ForName (path, false);
+	}
+	ThingsLoad (mapname);
+}
+
+void FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*thing) (const char *name, float x, float y, float z, float yaw, float size, qboolean tree))
 {
 	const float	step = (float) WOOD_WIDE / WOOD_ROW;
 	int			x, y;
@@ -240,7 +676,7 @@ void FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*tree) (const char 
 	for (y = (int) floorf (mins[1] / step); y <= (int) floorf (maxs[1] / step); y++)
 		for (x = (int) floorf (mins[0] / step); x <= (int) floorf (maxs[0] / step); x++)
 			if (WoodPlace (x, y, &t) && t.at[0] > mins[0] && t.at[1] > mins[1] && t.at[0] < maxs[0] && t.at[1] < maxs[1])
-				tree (wood_names[(int) t.layer], t.at[0], t.at[1], t.at[2] - 6.f * t.size, RAD2DEG (t.yaw), t.size);
+				thing (wood_names[(int) t.layer], t.at[0], t.at[1], t.at[2] - 6.f * t.size, RAD2DEG (t.yaw), t.size, true);
 }
 
 /*
@@ -309,27 +745,18 @@ void FPA_TreesFrame (void)
 
 	if (!fpa_far)
 		return;
-	if (strcmp (wood_map, cl.worldmodel->name))
+	if (!wood_buffer)
 	{
-		char	path[64];
-		q_strlcpy (wood_map, cl.worldmodel->name, sizeof (wood_map));
-		memset (woods, 0, sizeof (woods));
-		wood_numtaken = 0;
-		for (i = 0; i < WOOD_KINDS; i++)
-		{
-			q_snprintf (path, sizeof (path), "progs/%s.mdl", wood_names[i]);
-			wood_models[i] = Mod_ForName (path, false);
-		}
-		if (!wood_buffer)
-		{
-			GL_GenBuffersFunc (1, &wood_buffer);
-			GL_BindBuffer (GL_SHADER_STORAGE_BUFFER, wood_buffer);
-			GL_BufferDataFunc (GL_SHADER_STORAGE_BUFFER, countof (woods) * WOOD_ROW * WOOD_ROW * sizeof (fartree_t), NULL, GL_DYNAMIC_DRAW);
-		}
+		GL_GenBuffersFunc (1, &wood_buffer);
+		GL_BindBuffer (GL_SHADER_STORAGE_BUFFER, wood_buffer);
+		GL_BufferDataFunc (GL_SHADER_STORAGE_BUFFER, countof (woods) * WOOD_ROW * WOOD_ROW * sizeof (fartree_t), NULL, GL_DYNAMIC_DRAW);
+	}
+	left = 6;
+	if (wood_fresh)
+	{
+		wood_fresh = false;
 		left = 1 << 20;		// all of them at first
 	}
-	else
-		left = 6;
 	for (i = 0; i < 2; i++)
 		c[i] = (int) floorf (r_refdef.vieworg[i] / WOOD_WIDE) - WOOD_ACROSS / 2 + 1;
 	for (y = c[1]; y < c[1] + WOOD_ACROSS - 1 && left; y++)
@@ -404,6 +831,8 @@ void FPA_DrawTrees (void)
 
 	if (!tree_colors || (!tree_num && !fpa_far))
 		return;
+	if (fpa_far)
+		ThingsFar (skin);
 	GL_BeginGroup ("fpa far trees");
 	GL_UseProgram (glprogs.fpa_trees);
 	GL_SetState (GLS_CULL_NONE | GLS_ATTRIBS (0) | GLS_BLEND_OPAQUE);
