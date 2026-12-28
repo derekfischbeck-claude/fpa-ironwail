@@ -4557,21 +4557,28 @@ static void FPA_ApartFrame (int season, qboolean send)
 }
 
 // the part of a texture that lies in both grids, from the old one's: org and size in texels; rim: so many round the old one's edge left out
-static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each, int rim)
+static qboolean FPA_Overlap (const int *old, const int *now, const int *oldsize, const int *size, int rim, int *a, int *b, int *n)
 {
-	int		k, a[3], b[3], n[3];
+	int		k;
 
-	if (!from || !to)
-		return;
 	for (k = 0; k < 3; k++)
 	{
 		int		lo = q_max (old[k] + rim, now[k]), hi = q_min (old[k] + oldsize[k] - rim, now[k] + size[k]);
 		if (hi <= lo)
-			return;
+			return false;
 		a[k] = lo - old[k];
 		b[k] = lo - now[k];
 		n[k] = hi - lo;
 	}
+	return true;
+}
+
+static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each, int rim)
+{
+	int		a[3], b[3], n[3];
+
+	if (!from || !to || !FPA_Overlap (old, now, oldsize, size, rim, a, b, n))
+		return;
 	GL_CopyImageSubDataFunc (from, target, 0, a[0] * each, a[1], a[2], to, target, 0, b[0] * each, b[1], b[2], n[0] * each, n[1], n[2]);
 }
 
@@ -4616,17 +4623,19 @@ static void FPA_ApartTake (void)
 	if (fpa_numgrasspatches && old.ground.q > fpa_ground.q)
 		FPA_GroundNow ();	// a quarter of a day has gone by meanwhile
 	FPA_Carry (old.probes, fpa_probetexture, GL_TEXTURE_3D, old.porg, porg, old.psize, fpa_probesize, 6, 1);	// (those on its rim stood in what it took for sky: no light)
-	for (i = 0; i < fpa_numprobes; i++)
-	{	// light there already is at rest
-		int		q[3] = {fpa_probelist[i] % fpa_probesize[0], fpa_probelist[i] / fpa_probesize[0] % fpa_probesize[1], fpa_probelist[i] / (fpa_probesize[0] * fpa_probesize[1])};
-		for (k = 0; k < 3; k++)
-			if ((q[k] += porg[k] - old.porg[k]) < 1 || q[k] >= old.psize[k] - 1)
-				break;
-		if (k == 3)
-			fpa_probelit[fpa_probelist[i]] = old.lit[q[0] + old.psize[0] * (q[1] + old.psize[1] * q[2])];
-		else if (fpa_new.kept)
-			fpa_probelit[fpa_probelist[i]] = 0;	// as it was when they left: worked out once more, as if it were new
-		fpa_stirred[i] = fpa_probeframe;
+	if (fpa_numprobes)
+	{	// Carry the flags in the same rows as the texture, without unpacking each probe number.
+		int		a[3], b[3], span[3], z;
+
+		if (fpa_new.kept)
+			memset (fpa_probelit, 0, (size_t) fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2]);
+		if (old.lit && FPA_Overlap (old.porg, porg, old.psize, fpa_probesize, 1, a, b, span))
+			for (z = 0; z < span[2]; z++)
+				for (y = 0; y < span[1]; y++)
+					memcpy (fpa_probelit + b[0] + fpa_probesize[0] * (b[1] + y + fpa_probesize[1] * (b[2] + z)),
+						old.lit + a[0] + old.psize[0] * (a[1] + y + old.psize[1] * (a[2] + z)), span[0]);
+		for (i = 0; i < fpa_numprobes; i++)
+			fpa_stirred[i] = fpa_probeframe;
 	}
 	x0 = q_max (old.org[0], org[0]); x1 = q_min (old.org[0] + old.size[0], org[0] + fpa_gridsize[0]);
 	y0 = q_max (old.org[1], org[1]); y1 = q_min (old.org[1] + old.size[1], org[1] + fpa_gridsize[1]);
