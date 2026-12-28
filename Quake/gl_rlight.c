@@ -3926,15 +3926,55 @@ static void FPA_StateCopy (fpastate_t *s, int way)	// 0 out of this thread's, 1 
 		Sys_Error ("FPA_StateCopy: %d bytes", (int) (b - s->b));
 }
 
-static void FPA_StateFree (void)
+// Releasing the old grid's large allocations can take a frame. Only the CPU
+// storage changes hands. The renderer still owns and deletes every texture.
+static SDL_Thread *fpa_releasing;
+
+static void FPA_ReleaseJoin (void)
 {
+	if (fpa_releasing)
+	{
+		SDL_WaitThread (fpa_releasing, NULL);
+		fpa_releasing = NULL;
+	}
+}
+
+static int FPA_ReleaseGrid (void *state)
+{
+	if (state)
+	{
+		SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
+		FPA_StateCopy ((fpastate_t *) state, 1);
+	}
 	FPA_GroundFree (&fpa_ground);
 #define X(v) free (v); v = NULL;
 	FPA_OWNED (X)
 #undef X
+	return 0;
+}
+
+static void FPA_StateFree (qboolean later)
+{
+	static fpastate_t retired;
+
 #define X(v) if (v) GL_DeleteNativeTexture (v); v = 0;
 	FPA_ON_CARD (X)
 #undef X
+	if (later)
+	{
+		FPA_ReleaseJoin ();
+		FPA_StateCopy (&retired, 0);
+		fpa_releasing = SDL_CreateThread (FPA_ReleaseGrid, "FPA release grid", &retired);
+		if (fpa_releasing)
+		{
+			memset (&fpa_ground, 0, sizeof (fpa_ground));
+#define X(v) v = NULL;
+			FPA_OWNED (X)
+#undef X
+			return;
+		}
+	}
+	FPA_ReleaseGrid (NULL);
 }
 
 // what is set aside is of no more use
@@ -3944,7 +3984,7 @@ static void FPA_HomeForget (void)
 		return;
 	fpa_home.there = false;
 	FPA_StateCopy (&fpa_aside, 2);
-	FPA_StateFree ();
+	FPA_StateFree (false);
 	FPA_StateCopy (&fpa_aside, 2);
 }
 
@@ -4030,7 +4070,7 @@ static void FPA_ApartDrop (void)
 	SDL_AtomicSet (&fpa_drop, 1);
 	FPA_ApartJoin ();
 	FPA_StateCopy (&fpa_other, 2);
-	FPA_StateFree ();
+	FPA_StateFree (false);
 	FPA_StateCopy (&fpa_other, 2);
 	fpa_new.doing = 0;
 }
@@ -4040,6 +4080,7 @@ void FPA_ApartStop (void)
 {
 	FPA_HomeForget ();
 	FPA_ApartDrop ();
+	FPA_ReleaseJoin ();
 }
 
 static void FPA_GridUniforms (void)
@@ -4649,7 +4690,7 @@ static void FPA_ApartTake (void)
 	else
 	{
 		FPA_StateCopy (&fpa_other, 2);
-		FPA_StateFree ();
+		FPA_StateFree (true);
 		FPA_StateCopy (&fpa_other, 2);
 	}
 	FPA_PropsTake (fpa_new.season);
