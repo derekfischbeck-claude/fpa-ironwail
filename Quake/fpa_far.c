@@ -32,7 +32,8 @@ typedef struct
 static farring_t	far_rings[FAR_LEVELS];
 static float		*far_edge[2];		// the fine land's edge, counterclockwise from its first corner: its heights, and those smoothed
 static int			far_edges;
-static float		far_box[4];			// the fine land: x0, y0, x1, y1
+static float		far_box[4];			// the fine land: x0, y0, x1, y1; none where that follows the player
+static float		far_start[2];		// where one begins
 typedef struct
 {	// as in the file
 	float		z, water;		// how high the land is, and the water there (FPA_NO_LAND: none)
@@ -41,7 +42,7 @@ typedef struct
 	byte		share[8];		// forest, fields, swamp, stone, hills, desert, -, -
 } farcorner_t;
 typedef struct { float at[2], level, half; } farpoint_t;	// a river's middle there, its water's height, half its width
-typedef struct { const farpoint_t *p; float depth; } farreach_t;	// from one point to the next
+typedef struct { const farpoint_t *p; float depth, run[2][3]; } farreach_t;	// from one point to the next; which way the water runs at each and how steeply it falls
 #define FAR_BUCKET	2048.f
 static struct
 {
@@ -146,7 +147,7 @@ static float FarStill (float x, float y)
 	return far_map.c[iy * far_map.w + ix].water;
 }
 
-typedef struct { float off, half, share, level, depth; } farbank_t;
+typedef struct { float off, half, share, level, depth, t; const farreach_t *r; } farbank_t;
 
 // the nearest river there, and how far its bank is (less than 0 in it), as squares of that size can show it
 static qboolean FarRiver (float x, float y, float cell, farbank_t *b)
@@ -175,6 +176,7 @@ static qboolean FarRiver (float x, float y, float cell, farbank_t *b)
 		b->off = off; b->half = wide; b->share = half / wide;
 		b->level = p->level + (q->level - p->level) * t;
 		b->depth = r->depth;
+		b->r = r; b->t = t;
 	}
 	return b->off < 1e5f;
 }
@@ -203,6 +205,14 @@ static float FarMake (float x, float y, float cell, float *water)
 	int		w = fpa_land.w, h = fpa_land.h, i;
 	float	inside = 0.f;
 
+	if (water)
+		water[1] = 1.f;
+	if (fpa_land.follows)
+	{
+		z = FarHills (x, y);
+		d = 1e6f;
+		goto hills;
+	}
 	if (d == 0.f)
 	{	// under the fine land: down from its nearest edge
 		float	s[4] = {x - far_box[0], y - far_box[1], far_box[2] - x, far_box[3] - y};
@@ -231,16 +241,14 @@ static float FarMake (float x, float y, float cell, float *water)
 	i %= far_edges;
 	e = far_edge[0][i] * (1.f - t) + far_edge[0][(i + 1) % far_edges] * t;
 	if (water)
-	{
 		water[0] = FPA_NO_LAND;
-		water[1] = 1.f;
-	}
 	if (inside > 0.f)
 		return e - q_min (inside * 0.6f, 60.f);
 	z = FarSmooth (0.f, 420.f, d);
 	e = e * (1.f - z) + (far_edge[1][i] * (1.f - t) + far_edge[1][(i + 1) % far_edges] * t) * z;
 	t = FarSmooth (0.f, FAR_JOIN, d);
 	z = e * (1.f - t) + t * FarHills (x, y);
+hills:
 	z += FarSmooth (0.f, 260.f, d) * (26.f * (FarNoise (x, y, 420.f, 9) - 0.5f) + 9.f * (FarNoise (x, y, 130.f, 10) - 0.5f) + 2.4f * (FarNoise (x, y, 45.f, 11) - 0.5f));
 	{
 		farbank_t	b;
@@ -295,6 +303,11 @@ void FPA_FarUse (const void *held)	// another thread's, which keeps it meanwhile
 	memcpy (&far_held, held, sizeof (far_held));
 }
 
+qboolean FPA_FarApart (void)	// the land's heights are kept for this thread, which asks nothing else for them
+{
+	return far_held.z != NULL;
+}
+
 static float FarCorner (int x, int y)	// of the finest ring's squares
 {
 	farring_t	*r = &far_rings[0];
@@ -338,6 +351,41 @@ float FPA_FarWater (float x, float y)
 	if (z < still)
 		return still;
 	return FarRiver (x, y, FPA_FAR_CELL, &b) && b.off < FPA_FAR_CELL && z < b.level ? b.level : FPA_NO_LAND;
+}
+
+/*
+=============
+FPA_FarRun
+
+The same where the land is that high; and how it runs there, units a second east and north. A river
+goes as fast as its fall and its depth let it over its bed: Manning's rule, as fpa_water.c has it.
+=============
+*/
+#define RUN_LEAST	0.0004f		// even a slow river falls 40 cm in a kilometer
+float FPA_FarRun (float x, float y, float z, float *run)
+{
+	farbank_t	b;
+	float		still = FarStill (x, y), level = z < still ? still : FPA_NO_LAND, way[3], l;
+	int			k;
+
+	run[0] = run[1] = 0.f;
+	if (!FarRiver (x, y, FPA_FAR_CELL, &b) || b.off >= FPA_FAR_CELL)
+		return level;
+	if (level == FPA_NO_LAND && z < b.level)
+		level = b.level;
+	if (level == FPA_NO_LAND)
+		return level;
+	for (k = 0; k < 3; k++)
+		way[k] = b.r->run[0][k] + (b.r->run[1][k] - b.r->run[0][k]) * b.t;
+	l = sqrtf (way[0] * way[0] + way[1] * way[1]);
+	if (l < 0.01f)
+		return level;
+	l = 60.7f * sqrtf (q_max (way[2], RUN_LEAST)) * powf (q_min (level - z, b.depth), 0.6667f) / l;
+	if (level == still)
+		l *= FarSmooth (0.f, -0.8f * b.half, b.off);	// into a lake: it loses itself
+	run[0] = way[0] * l;
+	run[1] = way[1] * l;
+	return level;
 }
 
 float FPA_FarHigh (void)	// nothing of the land or its water is higher
@@ -412,6 +460,17 @@ static void FarRivers (const byte *f, const byte *end)
 			for (k = 0; k + 1 < many; k++, n++)
 				if (pass)
 				{
+					const farpoint_t	*p = (const farpoint_t *) (f + 8);
+					float	down = p[0].level < p[many - 1].level ? -1.f : 1.f;		// drawn from its mouth up
+					int		e, m;
+					for (e = 0; e < 2; e++)
+					{	// at a point, from the one before it to the one after
+						const farpoint_t	*a = &p[q_max (k + e - 1, 0)], *c = &p[q_min (k + e + 1, many - 1)];
+						float	d[2] = {c->at[0] - a->at[0], c->at[1] - a->at[1]}, l = q_max (sqrtf (d[0] * d[0] + d[1] * d[1]), 1.f);
+						for (m = 0; m < 2; m++)
+							far_rivers.all[n].run[e][m] = down * d[m] / l;
+						far_rivers.all[n].run[e][2] = q_max (down * (a->level - c->level) / l, 0.f);
+					}
 					far_rivers.all[n].p = (const farpoint_t *) (f + 8) + k;
 					memcpy (&far_rivers.all[n].depth, f + 4, 4);
 					far_map.low = q_min (far_map.low, far_rivers.all[n].p->level - far_rivers.all[n].depth);
@@ -458,11 +517,48 @@ static void FarRivers (const byte *f, const byte *end)
 	}
 }
 
+// where the map says one begins, else its middle
+static void FarBegins (const qmodel_t *world)
+{
+	const char	*data = world->entities;
+	char		key[64];
+	qboolean	is = false;
+	vec3_t		at;
+	int			k;
+
+	for (k = 0; k < 2; k++)
+		far_start[k] = far_map.org[k] + 0.5f * far_map.cell * ((k ? far_map.h : far_map.w) - 1);
+	at[0] = at[1] = 0.f;
+	while (data && (data = COM_Parse (data)) != NULL)
+	{
+		if (com_token[0] == '{')
+			is = false;
+		else if (com_token[0] == '}')
+		{
+			if (!is)
+				continue;
+			far_start[0] = at[0];
+			far_start[1] = at[1];
+			return;
+		}
+		else
+		{
+			q_strlcpy (key, com_token, sizeof (key));
+			data = COM_Parse (data);
+			if (!strcmp (key, "origin"))
+				sscanf (com_token, "%f %f %f", &at[0], &at[1], &at[2]);
+			else if (!strcmp (key, "classname"))
+				is = !strcmp (com_token, "info_player_start");
+		}
+	}
+}
+
 /*
 =============
 FPA_FarStart
 
-After the fine land is loaded; the land is wide when the map has a .far file
+After the fine land is loaded; the land is wide when the map has a .far file. A map with no fine
+land of its own gets one that follows the player (fpa_land.c FPA_LandFollow)
 =============
 */
 void FPA_FarStart (const qmodel_t *world)
@@ -505,6 +601,7 @@ void FPA_FarStart (const qmodel_t *world)
 					far_map.high = q_max (far_map.high, q_max (c->z + up, c->water));
 				}
 				FarRivers (file + 24 + n[0] * n[1] * sizeof (farcorner_t), file + size);
+				FarBegins (world);
 			}
 			else
 			{
@@ -513,11 +610,19 @@ void FPA_FarStart (const qmodel_t *world)
 			}
 		}
 	}
-	fpa_far = fpa_land.on && far_map.w;
+	fpa_far = far_map.w != 0;
 	for (i = 0; i < FAR_LEVELS; i++)
 		far_rings[i].on = false;
 	if (!fpa_far)
 		return;
+	if (!fpa_land.on)
+		FPA_LandFollow (far_start);
+	if (fpa_land.follows)
+	{
+		far_box[0] = far_box[1] = 1e9f;
+		far_box[2] = far_box[3] = -1e9f;
+		return;
+	}
 	far_box[0] = fpa_land.org[0]; far_box[1] = fpa_land.org[1];
 	far_box[2] = far_box[0] + w * FPA_LAND_CELL; far_box[3] = far_box[1] + h * FPA_LAND_CELL;
 	far_edges = 2 * (w + h);
@@ -713,6 +818,39 @@ static qboolean FarSeen (float x, float y, float *s)
 	return true;
 }
 
+// what the ground there is, that high, to be dug: as fpa_far_fragment_shader draws it from afar
+void FPA_FarMats (float x, float y, float z, byte *m)
+{
+	float		s[8], patch_, field, earth = 0.f, sand, stony, level = FarStill (x, y), road;
+	farbank_t	b;
+
+	m[0] = m[1] = m[2] = m[3] = 0;
+	if (!FarSeen (x, y, s))
+		return;
+	patch_ = FarNoise (x, y, 34.f, 51);
+	field = FarNoise (x, y, 190.f, 52);
+	road = sqrtf (s[0] * s[0] + s[1] * s[1]);
+	if (road < 0.5f)
+		earth = FarSmooth (76.f, 52.f, road * 3200.f + 34.f * (patch_ - 0.5f));
+	earth = q_max (earth, s[4] * FarSmooth (0.55f, 0.3f, 0.5f * patch_ + 0.5f * field));	// a swamp's mud
+	sand = FarSmooth (0.3f, 0.6f, s[7] + 0.3f * (field - 0.5f) + 0.2f * (patch_ - 0.5f));
+	stony = s[5] * FarSmooth (5500.f, 9500.f, z);
+	if (FarRiver (x, y, FPA_FAR_CELL, &b) && b.off < 2.f * FPA_FAR_CELL)
+		level = q_max (level, b.level);
+	stony = q_max (stony, FarSmooth (15.f, 3.f, z - level + 12.f * (patch_ - 0.5f)) * (1.f - s[4]));	// the shore's gravel, and the bed
+	if (z < level - 30.f)
+	{	// mud where it is deep and still
+		float	mud = FarSmooth (30.f, 80.f, level - z);
+		earth = q_max (earth, mud);
+		stony *= 1.f - mud;
+	}
+	stony *= 1.f - earth;
+	sand *= 1.f - q_max (earth, stony);
+	m[FPA_EARTH] = (byte) (earth * 255.f);
+	m[FPA_SAND] = (byte) (sand * 255.f);
+	m[FPA_STONY] = (byte) (stony * 255.f);
+}
+
 qboolean FPA_FarGrows (float x, float y)
 {
 	float	s[8], z;
@@ -732,6 +870,8 @@ qboolean FPA_FarWood (float x, float y, fpawood_t *w)
 
 	if ((x > far_box[0] - 160.f && x < far_box[2] + 160.f && y > far_box[1] - 160.f && y < far_box[3] + 160.f) || !FarSeen (x, y, s))
 		return false;
+	if (fpa_land.follows && fabsf (x - far_start[0]) < 120.f && fabsf (y - far_start[1]) < 120.f)
+		return false;		// room to begin
 	if (s[0] * s[0] + s[1] * s[1] < 0.045f * 0.045f || FPA_FarWater (x, y) != FPA_NO_LAND)
 		return false;		// a road's verge, or water
 	FarMap (x, y, m);
@@ -762,7 +902,7 @@ void FPA_DrawFar (void)
 {
 	static float	sent[FAR_LEVELS * 2 * (2 * FAR_HALF / FPA_LAND_PATCH) * (2 * FAR_HALF / FPA_LAND_PATCH)][4];
 	int				i, x, y, n = 0;
-	float			in[4] = {0.f, 0.f, 0.f, 0.f};
+	float			in[4] = {0.f, 0.f, 0.f, 0.f}, under = q_max (r_framedata.fpaland[3] - FPA_LAND_FADES - 16.f, 0.f);
 
 	if (!fpa_far || !far_heights || !glprogs.fpa_far)
 		return;
@@ -778,6 +918,12 @@ void FPA_DrawFar (void)
 					|| (lo[0] >= far_box[0] + 64.f && lo[1] >= far_box[1] + 64.f && hi[0] <= far_box[2] - 64.f && hi[1] <= far_box[3] - 64.f)
 					|| R_CullBox (lo, hi))
 					continue;
+				if (under > 0.f)
+				{	// the fine land round the player hides it
+					float	a = q_max (fabsf (lo[0] - r_refdef.vieworg[0]), fabsf (hi[0] - r_refdef.vieworg[0])), b = q_max (fabsf (lo[1] - r_refdef.vieworg[1]), fabsf (hi[1] - r_refdef.vieworg[1]));
+					if (a * a + b * b < under * under)
+						continue;
+				}
 				sent[n][0] = (float) (r->at[0] + x);
 				sent[n][1] = (float) (r->at[1] + y);
 				sent[n][2] = (float) i;

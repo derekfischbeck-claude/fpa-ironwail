@@ -17,6 +17,7 @@ of the License, or (at your option) any later version.
 
 #define WATER_STEP		(1.f / 30.f)
 #define WATER_WET		0.05f		// units: less is only damp
+#define WATER_LIT		360			// corners each way whose light is kept where the land follows the player: more than its window has, and whole patches
 #define WATER_GRAVITY	275.f		// units a second a second
 #define WATER_ROUGH		0.0746f		// Manning's friction, a weedy, stony bed (n 0.05), for units
 
@@ -33,6 +34,10 @@ static struct
 	float		calmed;				// seconds since that was last brought on
 	byte		*home;				// wet as the map was made: its bed holds water
 	int			(*row)[2];			// each row's first and last wet corner
+	float		(*rest)[3];			// where the land follows the player: its level left alone (FPA_NO_LAND: none), how it runs then
+	float		*stir;				// and for how long still each tile of it is worked out, seconds
+	int			stirred[4], shown;	// the corners that were, first x, y, last x, y; as drawn, they follow so many steps more
+	qboolean	whole;				// all of it goes to the card
 	spring_t	spring[8];
 	int			springs;
 	double		time;
@@ -46,6 +51,23 @@ static GLuint	fpa_mirrortexture[2];	// what stands in it, for one pixel of MIRRO
 static int		fpa_mirrornow;
 #define MIRROR_EVERY	(vid.height >= 1200 ? 3 : 2)
 static int		fpa_wateronw, fpa_wateronh;
+
+#define RIP_N		128
+#define RIP_CELL	2.f
+#define RIP_STEP	(1.f / 60.f)
+#define RIP_SPEED	28.f		// units a second: a meter
+
+static struct
+{	// the ripples round the player (FPA_RippleStep)
+	float		h[RIP_N][RIP_N], v[RIP_N][RIP_N], body[RIP_N][RIP_N], foam[RIP_N][RIP_N];
+	byte		wet[RIP_N][RIP_N];
+	float		org[2], run[2];		// its first cell; how the water there runs
+	float		at[2], vel[2], legs[2][2];	// the body: where, how fast; its legs from there
+	float		foot, draft, walked, wobble;
+	double		time, seen;
+	qboolean	live;
+	int			steps;
+} fpa_rip;
 
 static void FPA_WaterRow (int y)
 {
@@ -163,6 +185,134 @@ static void FPA_WaterStep (float dt)
 
 /*
 =============
+FPA_WaterStir
+
+The same on land that follows the player, where a lake may fill all of it: water left alone lies as
+the map has it, or runs as its river does, and costs nothing. Only where something moved it (a body
+in it, a hole dug by it) is it worked out, tiles of STIR_N corners, on to their neighbors as far as
+it goes; and it comes to rest again as the map has it. True if any was.
+=============
+*/
+#define STIR_N		16
+#define STIR_ACROSS(n)	(((n) + STIR_N - 1) / STIR_N)
+#define STIR_MOST	49			// tiles at a time
+
+void FPA_WaterStirs (int x0, int y0, int x1, int y1)
+{
+	int		x, y, tw = STIR_ACROSS (fpa_water.w);
+
+	if (!fpa_water.stir)
+		return;
+	for (y = q_max (y0, 0) / STIR_N; y <= q_min (y1, fpa_water.h - 1) / STIR_N; y++)
+		for (x = q_max (x0, 0) / STIR_N; x <= q_min (x1, fpa_water.w - 1) / STIR_N; x++)
+			fpa_water.stir[y * tw + x] = 1.f;
+}
+
+// what runs from a corner to the next (w 0 to the east, or the one w on), left alone
+static float FPA_WaterRest (int i, int w)
+{
+	int		j = i + (w ? w : 1), k = w != 0;
+	float	a, b;
+
+	if (!fpa_water.home[i] || !fpa_water.home[j])
+		return 0.f;
+	a = q_max (fpa_water.rest[i][0] - fpa_land.v[i][0], 0.f);
+	b = q_max (fpa_water.rest[j][0] - fpa_land.v[j][0], 0.f);
+	return 0.5f * (a * fpa_water.rest[i][1 + k] + b * fpa_water.rest[j][1 + k]);
+}
+
+static qboolean FPA_WaterStir (float dt)
+{
+	int			list[STIR_MOST][4], n = 0, t, x, y, i, w = fpa_water.w, h = fpa_water.h, tw = STIR_ACROSS (w), th = STIR_ACROSS (h), *b = fpa_water.stirred;
+	float		*d = fpa_water.d, *qx = fpa_water.qx, *qy = fpa_water.qy, (*v)[4] = fpa_land.v, k1 = dt / FPA_LAND_CELL;
+	const float	still = 1.f - expf (-dt / 6.f), calm = 1.f - expf (-dt / 2.f);
+
+	if (fpa_rip.draft >= 2.f)
+	{
+		x = (int) ((fpa_rip.at[0] - fpa_land.org[0]) / FPA_LAND_CELL);
+		y = (int) ((fpa_rip.at[1] - fpa_land.org[1]) / FPA_LAND_CELL);
+		FPA_WaterStirs (x - 5, y - 5, x + 5, y + 5);
+	}
+	for (t = 0; t < tw * th; t++)
+		if (fpa_water.stir[t] > 0.f && n < STIR_MOST)
+		{
+			list[n][0] = t % tw * STIR_N; list[n][1] = t / tw * STIR_N;
+			list[n][2] = q_min (list[n][0] + STIR_N, w) - 1; list[n][3] = q_min (list[n][1] + STIR_N, h) - 1;
+			n++;
+		}
+	if (!n)
+		return false;
+	#define EACH_STIRRED	for (t = 0; t < n; t++) for (y = list[t][1]; y <= list[t][3]; y++) for (x = list[t][0], i = y * w + x; x <= list[t][2]; x++, i++)
+	EACH_STIRRED
+	{
+		if (x < w - 1)
+			qx[i] = d[i] > 0.f || d[i + 1] > 0.f ? FPA_WaterFace (qx[i], v[i][0], d[i], v[i + 1][0], d[i + 1], dt) : 0.f;
+		if (y < h - 1)
+			qy[i] = d[i] > 0.f || d[i + w] > 0.f ? FPA_WaterFace (qy[i], v[i][0], d[i], v[i + w][0], d[i + w], dt) : 0.f;
+		if (fpa_water.home[i])
+		{
+			if (x < w - 1 && fpa_water.home[i + 1])
+				qx[i] += (FPA_WaterRest (i, 0) - qx[i]) * calm;
+			if (y < h - 1 && fpa_water.home[i + w])
+				qy[i] += (FPA_WaterRest (i, w) - qy[i]) * calm;
+		}
+	}
+	FPA_WaterRound ();
+	EACH_STIRRED
+	{	// no corner gives more than it has
+		float	out = q_max (qx[i], 0.f) + q_max (qy[i], 0.f) + (x ? q_max (-qx[i - 1], 0.f) : 0.f) + (y ? q_max (-qy[i - w], 0.f) : 0.f);
+		if (out * k1 <= d[i] || out <= 0.f)
+			continue;
+		out = d[i] / (out * k1);
+		if (qx[i] > 0.f) qx[i] *= out;
+		if (qy[i] > 0.f) qy[i] *= out;
+		if (x && qx[i - 1] < 0.f) qx[i - 1] *= out;
+		if (y && qy[i - w] < 0.f) qy[i - w] *= out;
+	}
+	b[0] = w; b[1] = h; b[2] = b[3] = -1;
+	for (t = 0; t < n; t++)
+	{
+		float	most = 0.f, *left = &fpa_water.stir[list[t][1] / STIR_N * tw + list[t][0] / STIR_N];
+		for (y = list[t][1]; y <= list[t][3]; y++)
+			for (x = list[t][0], i = y * w + x; x <= list[t][2]; x++, i++)
+			{
+				float	off;
+				d[i] += k1 * ((x ? qx[i - 1] : 0.f) - qx[i] + (y ? qy[i - w] : 0.f) - qy[i]);
+				if (d[i] < 1e-4f)
+					d[i] = 0.f;
+				if (fpa_water.home[i])
+				{
+					off = q_max (fpa_water.rest[i][0] - v[i][0], 0.f) - d[i];
+					d[i] += off * still;
+				}
+				else	// on dry land: as long as it runs
+					off = d[i] > WATER_WET ? (fabsf (qx[i]) + fabsf (qy[i])) * 0.1f : 0.f;
+				most = q_max (most, fabsf (off));
+			}
+		if (most > 0.15f)
+			FPA_WaterStirs (list[t][0] - 1, list[t][1] - 1, list[t][2] + 1, list[t][3] + 1);
+		else if (most > 0.04f)
+			*left = q_max (*left, 0.3f);
+		*left -= dt;
+		if (*left <= 0.f)
+			for (*left = 0.f, y = list[t][1]; y <= list[t][3]; y++)
+				for (x = list[t][0], i = y * w + x; x <= list[t][2]; x++, i++)
+				{	// at rest
+					if (fpa_water.home[i])
+						d[i] = q_max (fpa_water.rest[i][0] - v[i][0], 0.f);
+					qx[i] = x < w - 1 ? FPA_WaterRest (i, 0) : 0.f;
+					qy[i] = y < h - 1 ? FPA_WaterRest (i, w) : 0.f;
+				}
+		b[0] = q_min (b[0], list[t][0] - 2); b[1] = q_min (b[1], list[t][1] - 2);
+		b[2] = q_max (b[2], list[t][2] + 2); b[3] = q_max (b[3], list[t][3] + 2);
+	}
+	b[0] = q_max (b[0], 0); b[1] = q_max (b[1], 0);
+	b[2] = q_min (b[2], w - 1); b[3] = q_min (b[3], h - 1);
+	return true;
+}
+
+/*
+=============
 FPA_WaterSlow
 
 What rain, the ground water and the ground do to it, a second at a time. Rain runs together in
@@ -189,6 +339,8 @@ static void FPA_WaterSlow (float t)
 			if (under > 0.f)
 				*d += t * q_min (under * 0.02f, 0.06f);
 			any = any || *d > 0.f;
+			if (fpa_water.stir && *d > 0.f)
+				FPA_WaterStirs (x, y, x, y);
 		}
 		if (any)
 			FPA_WaterRow (y);
@@ -216,6 +368,8 @@ void FPA_WaterLoad (const byte *file, int size)
 	free (fpa_water.calm);
 	free (fpa_water.home);
 	free (fpa_water.row);
+	free (fpa_water.rest);
+	free (fpa_water.stir);
 	memset (&fpa_water, 0, sizeof (fpa_water));
 	if (!fpa_land.on)
 		return;
@@ -232,6 +386,11 @@ void FPA_WaterLoad (const byte *file, int size)
 	fpa_water.calmed = -1.f;		// (none yet)
 	fpa_water.row = (int (*)[2]) malloc (fpa_water.h * sizeof (*fpa_water.row));
 	fpa_water.time = -1.0;
+	if (fpa_land.follows)
+	{
+		fpa_water.rest = (float (*)[3]) calloc (n, sizeof (*fpa_water.rest));
+		fpa_water.stir = (float *) calloc (STIR_ACROSS (fpa_water.w) * STIR_ACROSS (fpa_water.h), sizeof (float));
+	}
 	if (size >= 8 && !memcmp (file, "FPW1", 4))
 	{
 		memcpy (&fpa_water.springs, file + 4, 4);
@@ -250,6 +409,72 @@ void FPA_WaterLoad (const byte *file, int size)
 	for (i = 0; i < n; i++)
 		fpa_water.home[i] = fpa_water.d[i] > 0.f;
 	Con_DPrintf ("FPA: water settled, %.0f ms\n", (Sys_DoubleTime () - t) * 1000.0);
+}
+
+void FPA_WaterShift (int dx, int dy)
+{
+	int		w = fpa_water.w, h = fpa_water.h, tw = STIR_ACROSS (w), th = STIR_ACROSS (h), x, y;
+	float	*was = (float *) malloc (tw * th * sizeof (float));
+
+	FPA_LandShift (fpa_water.d, sizeof (float), w, h, dx, dy);
+	FPA_LandShift (fpa_water.qx, sizeof (float), w, h, dx, dy);
+	FPA_LandShift (fpa_water.qy, sizeof (float), w, h, dx, dy);
+	FPA_LandShift (fpa_water.home, 1, w, h, dx, dy);
+	FPA_LandShift (fpa_water.show, sizeof (*fpa_water.show), w, h, dx, dy);
+	FPA_LandShift (fpa_water.calm, sizeof (*fpa_water.calm), w, h, dx, dy);
+	FPA_LandShift (fpa_water.rest, sizeof (*fpa_water.rest), w, h, dx, dy);
+	memcpy (was, fpa_water.stir, tw * th * sizeof (float));
+	for (y = 0; y < th; y++)	// (it moves by whole tiles)
+		for (x = 0; x < tw; x++)
+		{
+			int		xx = x + dx / STIR_N, yy = y + dy / STIR_N;
+			fpa_water.stir[y * tw + x] = xx < 0 || yy < 0 || xx >= tw || yy >= th ? 0.f : was[yy * tw + xx];
+		}
+	free (was);
+	fpa_water.shown = 0;
+}
+
+static void FPA_WaterShow (int bx0, int by0, int bx1, int by1, qboolean now);
+
+void FPA_WaterFill (int x0, int y0, int x1, int y1)
+{
+	int		x, y, i, k, w = fpa_water.w, h = fpa_water.h;
+
+	for (y = y0; y <= y1; y++)
+		for (x = x0, i = y * w + x; x <= x1; x++, i++)
+		{
+			float	z = fpa_land.v[i][3], *s = fpa_water.rest[i];
+			s[0] = FPA_FarRun (fpa_land.org[0] + x * FPA_LAND_CELL, fpa_land.org[1] + y * FPA_LAND_CELL, z, s + 1);
+			fpa_water.home[i] = s[0] > z;
+			fpa_water.d[i] = q_max (s[0] - z, 0.f);
+			fpa_water.show[i][1] = 0.f;
+		}
+	for (y = q_max (y0 - 1, 0); y <= y1; y++)
+		for (x = q_max (x0 - 1, 0), i = y * w + x; x <= x1; x++, i++)
+		{
+			fpa_water.qx[i] = x < w - 1 ? FPA_WaterRest (i, 0) : 0.f;
+			fpa_water.qy[i] = y < h - 1 ? FPA_WaterRest (i, w) : 0.f;
+		}
+	FPA_WaterShow (q_max (x0 - 1, 0), q_max (y0 - 1, 0), q_min (x1 + 1, w - 1), q_min (y1 + 1, h - 1), true);
+	for (y = y0; y <= y1; y++)
+		for (x = x0, i = y * w + x; x <= x1; x++, i++)
+			for (k = 0; k < 2; k++)
+				fpa_water.calm[i][k] = fpa_water.show[i][k];
+	fpa_water.whole = true;
+}
+
+float FPA_WaterIn (int i)
+{
+	return fpa_water.d[i];
+}
+
+void FPA_WaterPut (int i, float deep)
+{
+	int		x = i % fpa_water.w, y = i / fpa_water.w;
+
+	fpa_water.d[i] = fpa_water.home[i] ? q_max (fpa_water.rest[i][0] - fpa_land.v[i][0], 0.f) : deep;
+	fpa_water.show[i][1] = fpa_water.d[i];
+	FPA_WaterStirs (x, y, x, y);
 }
 
 /*
@@ -291,31 +516,32 @@ void FPA_WaterStones (void)
 FPA_WaterShow
 
 As drawn: eased, so a wave a square wide isn't a jerk; and past its edge the surface goes on
-level under the bank, so it meets the land where it should and not at a square's corner
+level under the bank, so it meets the land where it should and not at a square's corner. The
+corners from bx0, by0 to bx1, by1; now: not eased
 =============
 */
 #define WATER_LIES(i)	(fpa_water.show[i][1] > (fpa_water.rock[i] > 0.f ? 1.5f : 0.f))		// (a film on a stone's top is only wet stone)
 
-static void FPA_WaterShow (void)
+static void FPA_WaterShow (int bx0, int by0, int bx1, int by1, qboolean now)
 {
 	int		x, y, i, j, k, w = fpa_water.w, h = fpa_water.h, x0 = w, x1 = -1, y0 = h, y1 = -1;
 
-	for (y = 0, i = 0; y < h; y++)
-		for (x = 0; x < w; x++, i++)
+	for (y = by0; y <= by1; y++)
+		for (x = bx0, i = y * w + x; x <= bx1; x++, i++)
 		{
 			float	*s = fpa_water.show[i], d = fpa_water.d[i], hf = q_max (d, 1.f);	// speed is what runs over how deep
 			if (d <= 0.f && s[1] <= 0.f)
 				continue;
-			s[1] += (d - s[1]) * 0.35f;
+			s[1] += (d - s[1]) * (now ? 1.f : 0.35f);
 			if (s[1] < WATER_WET && d < WATER_WET)
 				s[1] = 0.f;
-			s[2] += (((x ? fpa_water.qx[i - 1] : 0.f) + fpa_water.qx[i]) * 0.5f / hf - s[2]) * 0.2f;
-			s[3] += (((y ? fpa_water.qy[i - w] : 0.f) + fpa_water.qy[i]) * 0.5f / hf - s[3]) * 0.2f;
+			s[2] += (((x ? fpa_water.qx[i - 1] : 0.f) + fpa_water.qx[i]) * 0.5f / hf - s[2]) * (now ? 1.f : 0.2f);
+			s[3] += (((y ? fpa_water.qy[i - w] : 0.f) + fpa_water.qy[i]) * 0.5f / hf - s[3]) * (now ? 1.f : 0.2f);
 			x0 = q_min (x0, x); x1 = q_max (x1, x);
 			y0 = q_min (y0, y); y1 = q_max (y1, y);
 		}
-	for (y = 0, i = 0; y < h; y++)
-		for (x = 0; x < w; x++, i++)
+	for (y = by0; y <= by1; y++)
+		for (x = bx0, i = y * w + x; x <= bx1; x++, i++)
 		{
 			float	*s = fpa_water.show[i], z = fpa_land.v[i][0] + fpa_water.rock[i], sum = 0.f;
 			int		n = 0;
@@ -397,22 +623,6 @@ and rings, a bow wave and a wake follow of themselves. The big water's part of i
 before a body and going round it, is FPA_WaterRound's.
 =============
 */
-#define RIP_N		128
-#define RIP_CELL	2.f
-#define RIP_STEP	(1.f / 60.f)
-#define RIP_SPEED	28.f		// units a second: a meter
-
-static struct
-{
-	float		h[RIP_N][RIP_N], v[RIP_N][RIP_N], body[RIP_N][RIP_N], foam[RIP_N][RIP_N];
-	byte		wet[RIP_N][RIP_N];
-	float		org[2], run[2];		// its first cell; how the water there runs
-	float		at[2], vel[2], legs[2][2];	// the body: where, how fast; its legs from there
-	float		foot, draft, walked, wobble;
-	double		time, seen;
-	qboolean	live;
-	int			steps;
-} fpa_rip;
 
 float FPA_WaterDeep (float x, float y, float *run)
 {
@@ -835,7 +1045,8 @@ void FPA_WaterPush (edict_t *ent, float *vel)
 }
 void FPA_WaterFrame (float rain, float table)
 {
-	int		n;
+	int			n, *b = fpa_water.stirred;
+	qboolean	show;
 
 	if (!fpa_water.on)
 		return;
@@ -845,16 +1056,26 @@ void FPA_WaterFrame (float rain, float table)
 		fpa_water.time = cl.time - WATER_STEP;
 	for (n = 0; n < 4 && cl.time >= fpa_water.time + WATER_STEP; n++, fpa_water.time += WATER_STEP)
 	{
-		FPA_WaterStep (WATER_STEP);
+		if (!fpa_water.stir)
+			FPA_WaterStep (WATER_STEP);
+		else if (FPA_WaterStir (WATER_STEP))
+			fpa_water.shown = 30;
+		if (fpa_water.stir && fpa_water.shown > 0)
+		{
+			FPA_WaterShow (b[0], b[1], b[2], b[3], false);
+			fpa_water.shown--;
+		}
 		if ((fpa_water.slow += WATER_STEP) >= 1.f)
 		{
 			FPA_WaterSlow (fpa_water.slow);
 			fpa_water.slow = 0.f;
 		}
 	}
-	if (n || !fpa_watertexture || fpa_wateronw != fpa_water.w || fpa_wateronh != fpa_water.h)
+	show = fpa_water.stir ? n && fpa_water.shown > 0 : n > 0;
+	if (show || fpa_water.whole || !fpa_watertexture || fpa_wateronw != fpa_water.w || fpa_wateronh != fpa_water.h)
 	{
-		FPA_WaterShow ();
+		if (!fpa_water.stir)
+			FPA_WaterShow (0, 0, fpa_water.w - 1, fpa_water.h - 1, false);
 		if (!fpa_watertexture)
 			glGenTextures (1, &fpa_watertexture);
 		GL_BindNative (GL_TEXTURE26, GL_TEXTURE_2D, fpa_watertexture);
@@ -869,8 +1090,17 @@ void FPA_WaterFrame (float rain, float table)
 			fpa_wateronw = fpa_water.w;
 			fpa_wateronh = fpa_water.h;
 		}
+		else if (fpa_water.stir && !fpa_water.whole)
+		{
+			glPixelStorei (GL_UNPACK_ROW_LENGTH, fpa_water.w);
+			glTexSubImage2D (GL_TEXTURE_2D, 0, b[0], b[1], b[2] - b[0] + 1, b[3] - b[1] + 1, GL_RGBA, GL_FLOAT, fpa_water.show[b[1] * fpa_water.w + b[0]]);
+			glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+		}
 		else
 			glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, fpa_water.w, fpa_water.h, GL_RGBA, GL_FLOAT, fpa_water.show);
+		if (fpa_water.whole)
+			fpa_water.calmed = q_max (fpa_water.calmed, WATER_CALM_EVERY);		// where the bank's snow ends, too
+		fpa_water.whole = false;
 	}
 	if (fpa_water.calmed >= 0.f)
 		fpa_water.calmed += n * WATER_STEP;
@@ -975,22 +1205,43 @@ static GLuint FPA_MirrorBuffer (qboolean *kept)
 
 // The light on the patches to be drawn, kept from frame to frame: a patch new to view at once, the
 // others once a round (gl_rlight.c FPA_LightClock), but where a torch reaches an eighth a frame, half of them after dark
+static int FPA_WaterPatch (float x, float y)	// a number that stays with the place as the window moves
+{
+	return (((int) floorf (fpa_land.org[1] / FPA_LAND_CELL + 0.5f) + (int) y) / FPA_LAND_PATCH & 63) * 64 + (((int) floorf (fpa_land.org[0] / FPA_LAND_CELL + 0.5f) + (int) x) / FPA_LAND_PATCH & 63);
+}
+
+// where a corner's light is kept: by its place in the world, as the picture's size goes round (gl_shaders.h)
+static void FPA_WaterLightAt (int at)
+{
+	int		k, off[2] = {0, 0};
+
+	for (k = 0; k < 2 && fpa_land.follows; k++)
+		off[k] = (((int) floorf (fpa_land.org[k] / FPA_LAND_CELL + 0.5f)) % WATER_LIT + WATER_LIT) % WATER_LIT;
+	GL_Uniform4iFunc (at, off[0], off[1], 0, 0);
+}
+
 static void FPA_WaterLight (float (*sent)[4], int n)
 {
 	static GLuint	tex;
 	static int		tw, th, *lit;
 	static double	now_, *due;		// rounds; when each is to be lit again, or 0
+	static int		(*whose)[2];	// the place each number stands for
 	static float	(*now)[4];
 	qboolean		dark = false;		// some of it has had none yet
 	float			share;
-	int				i, j, k, m = 0, wide = fpa_land.w / FPA_LAND_PATCH + 1, turn = r_framedata.fpasun[2] > 0.1f ? 8 : 2;
+	int				i, j, k, m = 0, wide = fpa_land.w / FPA_LAND_PATCH + 1, high = fpa_land.h / FPA_LAND_PATCH + 1, tow = fpa_water.w, toh = fpa_water.h, turn = r_framedata.fpasun[2] > 0.1f ? 8 : 2;
 	GLuint			buf;
 	GLbyte			*ofs;
 
-	if (!tex || tw != fpa_water.w || th != fpa_water.h)
+	if (fpa_land.follows)
 	{
-		tw = fpa_water.w;
-		th = fpa_water.h;
+		wide = high = 64;
+		tow = toh = WATER_LIT;
+	}
+	if (!tex || tw != tow || th != toh)
+	{
+		tw = tow;
+		th = toh;
 		if (!tex)
 			glGenTextures (1, &tex);
 		GL_BindNative (GL_TEXTURE30, GL_TEXTURE_2D, tex);
@@ -998,7 +1249,9 @@ static void FPA_WaterLight (float (*sent)[4], int n)
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		k = wide * (fpa_land.h / FPA_LAND_PATCH + 1);
+		k = wide * high;
+		whose = (int (*)[2]) realloc (whose, k * sizeof (*whose));
+		memset (whose, 0, k * sizeof (*whose));
 		lit = (int *) realloc (lit, k * sizeof (*lit));
 		due = (double *) realloc (due, k * sizeof (*due));
 		memset (due, 0, k * sizeof (*due));
@@ -1012,7 +1265,18 @@ static void FPA_WaterLight (float (*sent)[4], int n)
 	for (i = 0; i < n; i++)
 	{
 		qboolean	carried = false;
-		k = (int) (sent[i][1] / FPA_LAND_PATCH) * wide + (int) (sent[i][0] / FPA_LAND_PATCH);
+		k = fpa_land.follows ? FPA_WaterPatch (sent[i][0], sent[i][1]) : (int) (sent[i][1] / FPA_LAND_PATCH) * wide + (int) (sent[i][0] / FPA_LAND_PATCH);
+		if (fpa_land.follows)
+		{
+			int		at[2] = {(int) (fpa_land.org[0] / FPA_LAND_CELL + sent[i][0]), (int) (fpa_land.org[1] / FPA_LAND_CELL + sent[i][1])};
+			if (whose[k][0] != at[0] || whose[k][1] != at[1])
+			{
+				whose[k][0] = at[0];
+				whose[k][1] = at[1];
+				lit[k] = -1000;
+				due[k] = 0.;
+			}
+		}
 		for (j = 0; j < (int) r_framedata.numlights; j++)
 		{
 			const gpulight_t	*l = &r_lightbuffer.lights[j];
@@ -1037,6 +1301,7 @@ static void FPA_WaterLight (float (*sent)[4], int n)
 	if (!m)
 		return;
 	GL_UseProgram (glprogs.fpa_waterlight);
+	FPA_WaterLightAt (0);
 	GL_Upload (GL_SHADER_STORAGE_BUFFER, now, m * sizeof (*now), &buf, &ofs);
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, buf, (GLintptr) ofs, m * sizeof (*now));
 	GL_BindImageTextureFunc (0, tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
@@ -1083,7 +1348,7 @@ void FPA_DrawWater (void)
 				continue;
 			lo[2] -= 1.f;
 			hi[2] += 1.f;
-			if (R_CullBox (lo, hi) || !FPA_Seen (FPA_SEEN_WATER, y * pw + x, lo, hi))
+			if (R_CullBox (lo, hi) || !FPA_Seen (FPA_SEEN_WATER, fpa_land.follows ? FPA_WaterPatch (x * FPA_LAND_PATCH, y * FPA_LAND_PATCH) : y * pw + x, lo, hi))
 				continue;
 			sent[n][0] = x * FPA_LAND_PATCH;
 			sent[n][1] = y * FPA_LAND_PATCH;
@@ -1110,6 +1375,7 @@ void FPA_DrawWater (void)
 	if (hide)
 		GL_BindNative (GL_TEXTURE29, GL_TEXTURE_2D, hide);
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
+	FPA_WaterLightAt (12);
 	GL_Uniform4iFunc (0, view[0], view[1], !hide ? 0 : gl_clipcontrol_able ? 1 : -1, MIRROR_EVERY);
 	// a quarter of it is worked out each frame, by blocks; the rest is the last frame's, moved as the view did
 	GL_UniformMatrix4fvFunc (5, 1, GL_FALSE, was);
@@ -1128,6 +1394,7 @@ void FPA_DrawWater (void)
 	GL_UseProgram (glprogs.fpa_water);
 	GL_BindNative (GL_TEXTURE27, GL_TEXTURE_2D, fpa_mirrortexture[fpa_mirrornow]);
 	GL_Uniform3fFunc (4, fpa_rip.org[0] - RIP_CELL * 0.5f, fpa_rip.org[1] - RIP_CELL * 0.5f, fpa_rip.live ? 1.f / (RIP_N * RIP_CELL) : 0.f);
+	FPA_WaterLightAt (12);
 	GL_Uniform3fFunc (0, view[0], view[1], MIRROR_EVERY);
 	GL_SetState (GLS_BLEND_ALPHA | GLS_CULL_NONE | GLS_ATTRIBS (0));
 	FPA_DrawPatches (sent, n, 1);

@@ -15,6 +15,12 @@ void		FPA_WaterStones (void);		// the stones of the land lie in it from now on
 void		FPA_WaterLoad (const byte *file, int size);	// what follows the heights in a .land file; none: dry
 void		FPA_WaterFrame (float rain, float table);	// runs it on to now: how hard it rains 0-1, how high the ground water stands 0-1
 void		FPA_DrawWater (void);
+// where the land follows the player (fpa_land.c FPA_LandFollow), by the corners of its window
+void		FPA_WaterShift (int dx, int dy);	// what was at dx, dy comes first
+void		FPA_WaterFill (int x0, int y0, int x1, int y1);	// as the map has it there, on the land as the map has it
+void		FPA_WaterStirs (int x0, int y0, int x1, int y1);	// something moves it there
+float		FPA_WaterIn (int i);				// how deep it stands
+void		FPA_WaterPut (int i, float deep);
 float		FPA_WaterZ (float x, float y);		// its surface there, FPA_NO_LAND where it is dry
 float		FPA_WaterDeep (float x, float y, float *run);	// how deep, and how it runs east and north, units a second (run may be NULL)
 qboolean	FPA_InWater (const vec3_t p);

@@ -19,10 +19,154 @@ extern cvar_t	fpa_snowdepth, fpa_temp;		// gl_rlight.c
 
 fpaland_t	fpa_land;
 
+static void FPA_RainMark (int x0, int y0, int x1, int y1);
+
+/*
+=============
+What was dug or laid on land that follows the player, kept by its place in the world for as long as
+the map is loaded: the window takes it in again when it comes back there. The light's own thread
+reads it too, so a piece is only ever added, whole.
+=============
+*/
+#define DUG_N		32			// corners a piece, each way
+#define DUG_ROWS	256
+typedef struct dugpiece_s
+{
+	struct dugpiece_s	*next;
+	int		at[2];
+	byte	is[DUG_N * DUG_N], mat[DUG_N * DUG_N][4];
+	float	up[DUG_N * DUG_N];							// how much higher than the map has it
+	float	wet[DUG_N * DUG_N], snow[DUG_N * DUG_N];	// how deep water stood there and how high snow was heaped when last seen
+	float	snowy;				// how deep it lay then
+} dugpiece_t;
+static dugpiece_t	*land_dug[DUG_ROWS];
+static qboolean		land_anydug;
+static struct { int n, next; struct { int box[4]; double when; } at[64]; } land_strokes;	// corners of the world dug of late, for a light grid that was made meanwhile
+
+static dugpiece_t *FPA_DugPiece (int x, int y, qboolean make)
+{
+	int			at[2] = {x >= 0 ? x / DUG_N : -((DUG_N - 1 - x) / DUG_N), y >= 0 ? y / DUG_N : -((DUG_N - 1 - y) / DUG_N)};
+	unsigned	row = ((unsigned) at[0] * 73856093u ^ (unsigned) at[1] * 19349663u) % DUG_ROWS;
+	dugpiece_t	*p;
+
+	for (p = land_dug[row]; p; p = p->next)
+		if (p->at[0] == at[0] && p->at[1] == at[1])
+			return p;
+	if (!make)
+		return NULL;
+	p = (dugpiece_t *) calloc (1, sizeof (*p));
+	p->at[0] = at[0];
+	p->at[1] = at[1];
+	p->next = land_dug[row];
+	SDL_MemoryBarrierRelease ();
+	land_dug[row] = p;
+	land_anydug = true;
+	return p;
+}
+#define DUG_I(x, y)		(((y) & (DUG_N - 1)) * DUG_N + ((x) & (DUG_N - 1)))
+
+static float FPA_DugUp (int x, int y)
+{
+	const dugpiece_t	*p = FPA_DugPiece (x, y, false);
+	return p ? p->up[DUG_I (x, y)] : 0.f;
+}
+
+static void FPA_DugForget (void)
+{
+	int			i;
+	dugpiece_t	*p;
+
+	for (i = 0; i < DUG_ROWS; i++)
+		while ((p = land_dug[i]) != NULL)
+		{
+			land_dug[i] = p->next;
+			free (p);
+		}
+	land_anydug = false;
+	land_strokes.n = land_strokes.next = 0;
+}
+
+// how high a wide land's ground is without the window: as the map has it, and what was dug
+static float FPA_LandFar (float x, float y)
+{
+	float	z = FPA_FarZ (x, y), a, b, s;
+	int		ix, iy;
+
+	if (!land_anydug)
+		return z;
+	x /= FPA_LAND_CELL; y /= FPA_LAND_CELL;
+	ix = (int) floorf (x); iy = (int) floorf (y);
+	x -= ix; y -= iy;
+	a = FPA_DugUp (ix, iy);
+	b = FPA_DugUp (ix + 1, iy + 1);
+	s = x > y ? FPA_DugUp (ix + 1, iy) : FPA_DugUp (ix, iy + 1);
+	return z + (x > y ? a + x * (s - a) + y * (b - s) : a + y * (s - a) + x * (b - s));
+}
+
 static void FPA_LandGrow (int box[4], int x0, int y0, int x1, int y1)
 {
 	box[0] = q_min (box[0], x0); box[1] = q_min (box[1], y0);
 	box[2] = q_max (box[2], x1); box[3] = q_max (box[3], y1);
+}
+
+static void FPA_LandSlopes (int x0, int y0, int x1, int y1)
+{
+	int		x, y, w = fpa_land.w, h = fpa_land.h;
+
+	for (y = y0; y <= y1; y++)
+		for (x = x0; x <= x1; x++)
+		{
+			int		xa = q_max (x - 1, 0), xb = q_min (x + 1, w), ya = q_max (y - 1, 0), yb = q_min (y + 1, h);
+			float	*v = fpa_land.v[y * (w + 1) + x];
+			v[1] = (fpa_land.v[y * (w + 1) + xb][0] - fpa_land.v[y * (w + 1) + xa][0]) / ((xb - xa) * FPA_LAND_CELL);
+			v[2] = (fpa_land.v[yb * (w + 1) + x][0] - fpa_land.v[ya * (w + 1) + x][0]) / ((yb - ya) * FPA_LAND_CELL);
+			fpa_land.highest = q_max (fpa_land.highest, v[0]);
+		}
+}
+
+// the window's first corner, by the world's own count
+static int FPA_LandCorner (int k)
+{
+	return (int) floorf (fpa_land.org[k] / FPA_LAND_CELL + 0.5f);
+}
+
+// what was changed there is kept, wherever the window goes
+static void FPA_DugKeep (int x0, int y0, int x1, int y1)
+{
+	int		x, y, i, k, ox = FPA_LandCorner (0), oy = FPA_LandCorner (1), *b;
+	double	now = Sys_DoubleTime ();
+
+	for (y = q_max (y0, 0); y <= q_min (y1, fpa_land.h); y++)
+		for (x = q_max (x0, 0); x <= q_min (x1, fpa_land.w); x++)
+		{
+			float		*v = fpa_land.v[y * (fpa_land.w + 1) + x];
+			dugpiece_t	*p = FPA_DugPiece (ox + x, oy + y, v[0] != v[3]);
+			k = DUG_I (ox + x, oy + y);
+			if (!p || (v[0] == v[3] && !p->is[k]))
+				continue;
+			memcpy (p->mat[k], fpa_land.mat[y * (fpa_land.w + 1) + x], 4);
+			p->up[k] = v[0] - v[3];
+			p->is[k] = 1;
+		}
+	x0 += ox; x1 += ox; y0 += oy; y1 += oy;
+	for (i = 0; i < land_strokes.n; i++)
+	{	// a hole dug stroke by stroke is one place
+		b = land_strokes.at[i].box;
+		if (x0 <= b[2] && x1 >= b[0] && y0 <= b[3] && y1 >= b[1] && q_max (b[2], x1) - q_min (b[0], x0) < 48 && q_max (b[3], y1) - q_min (b[1], y0) < 48)
+			break;
+	}
+	if (i == land_strokes.n)
+	{
+		if (land_strokes.n < (int) countof (land_strokes.at))
+			land_strokes.n++;
+		else
+			i = land_strokes.next++ % countof (land_strokes.at);
+		b = land_strokes.at[i].box;
+		b[0] = x0; b[1] = y0; b[2] = x1; b[3] = y1;
+	}
+	b[0] = q_min (b[0], x0); b[1] = q_min (b[1], y0);
+	b[2] = q_max (b[2], x1); b[3] = q_max (b[3], y1);
+	land_strokes.at[i].when = now;
 }
 
 /*
@@ -34,19 +178,14 @@ Corners x0..x1, y0..y1 have a new height or ground: their slopes and their neigh
 */
 void FPA_LandChanged (int x0, int y0, int x1, int y1)
 {
-	int		x, y, w = fpa_land.w, h = fpa_land.h;
-
+	if (fpa_land.follows)
+	{
+		FPA_DugKeep (x0, y0, x1, y1);
+		FPA_WaterStirs (x0, y0, x1, y1);
+	}
 	x0 = q_max (x0 - 1, 0); y0 = q_max (y0 - 1, 0);
-	x1 = q_min (x1 + 1, w); y1 = q_min (y1 + 1, h);
-	for (y = y0; y <= y1; y++)
-		for (x = x0; x <= x1; x++)
-		{
-			int		xa = q_max (x - 1, 0), xb = q_min (x + 1, w), ya = q_max (y - 1, 0), yb = q_min (y + 1, h);
-			float	*v = fpa_land.v[y * (w + 1) + x];
-			v[1] = (fpa_land.v[y * (w + 1) + xb][0] - fpa_land.v[y * (w + 1) + xa][0]) / ((xb - xa) * FPA_LAND_CELL);
-			v[2] = (fpa_land.v[yb * (w + 1) + x][0] - fpa_land.v[ya * (w + 1) + x][0]) / ((yb - ya) * FPA_LAND_CELL);
-			fpa_land.highest = q_max (fpa_land.highest, v[0]);
-		}
+	x1 = q_min (x1 + 1, fpa_land.w); y1 = q_min (y1 + 1, fpa_land.h);
+	FPA_LandSlopes (x0, y0, x1, y1);
 	FPA_LandGrow (fpa_land.dirty, x0, y0, x1, y1);
 }
 
@@ -71,6 +210,7 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 	free (fpa_land.mat);
 	free (fpa_land.snow);
 	memset (&fpa_land, 0, sizeof (fpa_land));
+	FPA_DugForget ();
 	FPA_WaterLoad (NULL, 0);	// the last map's water goes with its land
 	FPA_ClodsClear ();
 	q_strlcpy (fpa_land.name, mapname, sizeof (fpa_land.name));
@@ -108,11 +248,167 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 	Con_DPrintf ("FPA: land, %d by %d squares\n", w, h);
 }
 
+/*
+=============
+FPA_LandFollow
+
+On a wide land the fine land is a window round the player (user, 2026-12-28: the engine runs any
+map, and nothing in it is set): the ground he can dig and the water that runs, wherever he is. It
+has the very heights of the wide land there (fpa_far.c), what was dug added, so it makes no
+difference to a body or to the light where its edge is; and it moves by whole steps, keeping what
+it still covers.
+=============
+*/
+#define LAND_SIDE	352			// squares each way, as much ground as the farm had
+#define LAND_STEP	16			// squares: a light grid's step, a rain's and a water's tile
+#define LAND_OFF	(LAND_STEP * FPA_LAND_CELL * 0.75f)		// so far from its middle the player may be
+
+void FPA_LandShift (void *a, int size, int w, int h, int dx, int dy)
+{
+	int		i, y, n = w - abs (dx);
+	byte	*b = (byte *) a;
+
+	if (n <= 0)
+		return;
+	for (i = 0; i < h - abs (dy); i++)
+	{
+		y = dy >= 0 ? i : h - 1 - i;
+		memmove (b + ((size_t) y * w + q_max (-dx, 0)) * size, b + ((size_t) (y + dy) * w + q_max (dx, 0)) * size, (size_t) n * size);
+	}
+}
+
+// corners that came into the window: as the map has them, and what was dug there
+static void FPA_LandFill (int x0, int y0, int x1, int y1)
+{
+	int		x, y, i, k, w = fpa_land.w + 1, ox = FPA_LandCorner (0), oy = FPA_LandCorner (1);
+	float	lo[2] = {fpa_land.org[0] + x0 * FPA_LAND_CELL, fpa_land.org[1] + y0 * FPA_LAND_CELL}, hi[2] = {fpa_land.org[0] + x1 * FPA_LAND_CELL, fpa_land.org[1] + y1 * FPA_LAND_CELL};
+
+	FPA_FarHold (lo, hi);
+	for (y = y0; y <= y1; y++)
+		for (x = x0; x <= x1; x++)
+		{
+			float	*v, at[2] = {fpa_land.org[0] + x * FPA_LAND_CELL, fpa_land.org[1] + y * FPA_LAND_CELL};
+			i = y * w + x;
+			v = fpa_land.v[i];
+			v[0] = v[3] = FPA_FarZ (at[0], at[1]);
+			FPA_FarMats (at[0], at[1], v[3], fpa_land.mat[i]);
+			fpa_land.snow[i] = 0.f;
+		}
+	FPA_FarHold (NULL, NULL);
+	FPA_WaterFill (x0, y0, x1, y1);
+	if (land_anydug)
+		for (y = y0; y <= y1; y++)
+			for (x = x0; x <= x1; x++)
+			{
+				const dugpiece_t	*p = FPA_DugPiece (ox + x, oy + y, false);
+				if (!p)
+				{	// on to the next piece
+					x += DUG_N - 1 - ((ox + x) & (DUG_N - 1));
+					continue;
+				}
+				i = y * w + x;
+				k = DUG_I (ox + x, oy + y);
+				fpa_land.snow[i] = p->snow[k] * (p->snowy > fpa_snowdepth.value ? fpa_snowdepth.value / p->snowy : 1.f);
+				if (!p->is[k])
+					continue;
+				fpa_land.v[i][0] += p->up[k];
+				memcpy (fpa_land.mat[i], p->mat[k], 4);
+				FPA_WaterPut (i, p->wet[k]);
+			}
+	FPA_LandSlopes (q_max (x0 - 1, 0), q_max (y0 - 1, 0), q_min (x1 + 1, fpa_land.w), q_min (y1 + 1, fpa_land.h));
+}
+
+// the snow heaped up and the water in what was dug, before the window leaves them
+static void FPA_LandPutBy (void)
+{
+	int		x, y, i, k, w = fpa_land.w + 1, ox = FPA_LandCorner (0), oy = FPA_LandCorner (1);
+
+	for (y = 0, i = 0; y <= fpa_land.h; y++)
+		for (x = 0; x < w; x++, i++)
+			if (fpa_land.snow[i] > 0.f)
+				FPA_DugPiece (ox + x, oy + y, true);
+	for (i = 0; i < DUG_ROWS; i++)
+	{
+		dugpiece_t	*p;
+		for (p = land_dug[i]; p; p = p->next)
+			for (k = 0; k < DUG_N * DUG_N; k++)
+			{
+				x = p->at[0] * DUG_N + k % DUG_N - ox;
+				y = p->at[1] * DUG_N + k / DUG_N - oy;
+				if (x < 0 || y < 0 || x > fpa_land.w || y > fpa_land.h)
+					continue;
+				p->snow[k] = fpa_land.snow[y * w + x];
+				p->wet[k] = FPA_WaterIn (y * w + x);
+				p->snowy = fpa_snowdepth.value;
+			}
+	}
+}
+
+void FPA_LandFollow (const float *at)
+{
+	const int	row = LAND_SIDE + 1, n = row * row;
+	float		org[2];
+	int			i, k, d[2];
+	double		t = Sys_DoubleTime ();
+
+	for (k = 0; k < 2; k++)
+		org[k] = floorf (at[k] / (LAND_STEP * FPA_LAND_CELL) + 0.5f) * (LAND_STEP * FPA_LAND_CELL) - LAND_SIDE / 2 * FPA_LAND_CELL;
+	if (!fpa_land.on)
+	{
+		fpa_land.w = fpa_land.h = LAND_SIDE;
+		fpa_land.v = (float (*)[4]) calloc (n, sizeof (*fpa_land.v));
+		fpa_land.mat = (byte (*)[4]) calloc (n, sizeof (*fpa_land.mat));
+		fpa_land.snow = (float *) calloc (n, sizeof (float));
+		fpa_land.highest = FPA_FarHigh ();
+		fpa_land.on = fpa_land.follows = true;
+		FPA_WaterLoad (NULL, 0);
+		d[0] = d[1] = row;
+	}
+	else
+	{
+		for (k = 0; k < 2; k++)
+			d[k] = CLAMP (-row, (int) floorf ((org[k] - fpa_land.org[k]) / FPA_LAND_CELL + 0.5f), row);
+		if (!d[0] && !d[1])
+			return;
+		FPA_LandPutBy ();
+		FPA_LandShift (fpa_land.v, sizeof (*fpa_land.v), row, row, d[0], d[1]);
+		FPA_LandShift (fpa_land.mat, sizeof (*fpa_land.mat), row, row, d[0], d[1]);
+		FPA_LandShift (fpa_land.snow, sizeof (float), row, row, d[0], d[1]);
+		FPA_WaterShift (d[0], d[1]);
+	}
+	fpa_land.org[0] = org[0];
+	fpa_land.org[1] = org[1];
+	if (abs (d[0]) >= row || abs (d[1]) >= row)
+		FPA_LandFill (0, 0, row - 1, row - 1);
+	else
+	{
+		if (d[1])
+			FPA_LandFill (0, d[1] > 0 ? row - d[1] : 0, row - 1, d[1] > 0 ? row - 1 : -d[1] - 1);
+		if (d[0])
+			FPA_LandFill (d[0] > 0 ? row - d[0] : 0, d[1] < 0 ? -d[1] : 0, d[0] > 0 ? row - 1 : -d[0] - 1, d[1] > 0 ? row - 1 - d[1] : row - 1);
+	}
+	fpa_land.dirty[0] = fpa_land.dirty[1] = 0;
+	fpa_land.dirty[2] = fpa_land.dirty[3] = LAND_SIDE;
+	FPA_RainMark (0, 0, -1, -1);
+	for (i = 0; i < DUG_ROWS; i++)
+	{
+		const dugpiece_t	*p;
+		for (p = land_dug[i]; p; p = p->next)
+		{
+			int		x = p->at[0] * DUG_N - FPA_LandCorner (0), y = p->at[1] * DUG_N - FPA_LandCorner (1);
+			FPA_RainMark (x, y, x + DUG_N - 1, y + DUG_N - 1);
+		}
+	}
+	Con_DPrintf ("FPA: the fine land is round %.0f %.0f, %.1f ms\n", at[0], at[1], (Sys_DoubleTime () - t) * 1000.0);
+}
+
 // the square a point is in and how far across it, false off the land
 static qboolean FPA_LandAt (float x, float y, float **v, float *u, float *w)
 {
 	int		ix, iy;
 
+	if (fpa_land.follows && FPA_FarApart ())
+		return false;		// (it may move at any time)
 	x = (x - fpa_land.org[0]) / FPA_LAND_CELL;
 	y = (y - fpa_land.org[1]) / FPA_LAND_CELL;
 	if (!fpa_land.on || x < 0.f || y < 0.f || x > fpa_land.w || y > fpa_land.h)
@@ -130,7 +426,7 @@ float FPA_LandZ (float x, float y)
 	float	*v, u, w, *up;
 
 	if (!FPA_LandAt (x, y, &v, &u, &w))
-		return fpa_far ? FPA_FarZ (x, y) : FPA_NO_LAND;
+		return fpa_far ? FPA_LandFar (x, y) : FPA_NO_LAND;
 	up = v + (fpa_land.w + 1) * 4;
 	// two triangles, as drawn (FPA_DrawLand)
 	if (u > w)
@@ -148,8 +444,8 @@ void FPA_LandSlope (float x, float y, float *out)
 	{
 		if (fpa_far)
 		{
-			out[0] = (FPA_FarZ (x + 8.f, y) - FPA_FarZ (x - 8.f, y)) / 16.f;
-			out[1] = (FPA_FarZ (x, y + 8.f) - FPA_FarZ (x, y - 8.f)) / 16.f;
+			out[0] = (FPA_LandFar (x + 8.f, y) - FPA_LandFar (x - 8.f, y)) / 16.f;
+			out[1] = (FPA_LandFar (x, y + 8.f) - FPA_LandFar (x, y - 8.f)) / 16.f;
 		}
 		return;
 	}
@@ -160,12 +456,25 @@ void FPA_LandSlope (float x, float y, float *out)
 
 int FPA_LandMat (float x, float y)
 {
-	int		ix = (int) ((x - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f), iy = (int) ((y - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f), k, best = -1, most, turf = 255;
-	byte	*m;
+	int		ix = (int) floorf ((x - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f), iy = (int) floorf ((y - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f), k, best = -1, most, turf = 255;
+	byte	*m, far_[4];
 
-	if (!fpa_land.on || ix < 0 || iy < 0 || ix > fpa_land.w || iy > fpa_land.h)
+	if (fpa_land.follows && (FPA_FarApart () || ix < 0 || iy < 0 || ix > fpa_land.w || iy > fpa_land.h))
+	{
+		const dugpiece_t	*p;
+		ix = (int) floorf (x / FPA_LAND_CELL + 0.5f);
+		iy = (int) floorf (y / FPA_LAND_CELL + 0.5f);
+		p = land_anydug ? FPA_DugPiece (ix, iy, false) : NULL;
+		if (p && p->is[DUG_I (ix, iy)])
+			memcpy (far_, p->mat[DUG_I (ix, iy)], 4);
+		else
+			FPA_FarMats (ix * (float) FPA_LAND_CELL, iy * (float) FPA_LAND_CELL, FPA_FarZ (ix * (float) FPA_LAND_CELL, iy * (float) FPA_LAND_CELL), far_);
+		m = far_;
+	}
+	else if (!fpa_land.on || ix < 0 || iy < 0 || ix > fpa_land.w || iy > fpa_land.h)
 		return -1;
-	m = fpa_land.mat[iy * (fpa_land.w + 1) + ix];
+	else
+		m = fpa_land.mat[iy * (fpa_land.w + 1) + ix];
 	for (k = 0; k < FPA_MATS; k++)
 		turf -= m[k];
 	most = turf;
@@ -1298,17 +1607,19 @@ of the land at a time, and only where there is any (FPA_LandHeap marks them).
 static byte		*fpa_raintiles;
 static int		fpa_raintw, fpa_rainth;
 
-static void FPA_RainMark (int x0, int y0, int x1, int y1)
+static void FPA_RainMark (int x0, int y0, int x1, int y1)		// (nothing: all of it is unmarked)
 {
 	int		x, y, tw = fpa_land.w / RAIN_TILE + 1, th = fpa_land.h / RAIN_TILE + 1;
 
-	if (!fpa_raintiles || tw != fpa_raintw || th != fpa_rainth)
+	if (x1 < x0 || !fpa_raintiles || tw != fpa_raintw || th != fpa_rainth)
 	{
 		free (fpa_raintiles);
 		fpa_raintiles = (byte *) calloc (tw, th);
 		fpa_raintw = tw;
 		fpa_rainth = th;
 	}
+	if (x1 < x0 || x1 < 0 || y1 < 0 || x0 > fpa_land.w || y0 > fpa_land.h)
+		return;
 	for (y = q_max (y0, 0) / RAIN_TILE; y <= q_min (y1, fpa_land.h) / RAIN_TILE; y++)
 		for (x = q_max (x0, 0) / RAIN_TILE; x <= q_min (x1, fpa_land.w) / RAIN_TILE; x++)
 			fpa_raintiles[y * tw + x] = 1;
@@ -1901,13 +2212,69 @@ static void FPA_LandTexture (GLuint *t, GLenum unit, const char *name, GLint for
 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+/*
+=============
+FPA_LandDugLight
+
+A light grid that comes into use was made from the land as it was then, and it keeps what was dug
+meanwhile by the corners' numbers, which are others once the window has moved: so all that was dug
+since that grid's land was read is taken in again. The first grid is kept as long as the player
+is away from it.
+=============
+*/
+static void FPA_LandDugLight (void)
+{
+	static char		map[MAX_QPATH];
+	static vec3_t	was, first;
+	static double	left;			// the first grid, last time
+	vec3_t			lo, hi;
+	double			now = Sys_DoubleTime (), since = now - 20.0;
+	int				i, k, ox = FPA_LandCorner (0), oy = FPA_LandCorner (1);
+
+	FPA_LightBox (lo, hi);
+	if (strcmp (map, fpa_land.name))
+	{
+		q_strlcpy (map, fpa_land.name, sizeof (map));
+		VectorCopy (lo, was);
+		VectorCopy (lo, first);
+	}
+	if (VectorCompare (lo, was))
+		return;
+	if (VectorCompare (was, first))
+		left = now;
+	if (VectorCompare (lo, first))
+		since = q_min (since, left - 20.0);
+	VectorCopy (lo, was);
+	for (i = 0; i < land_strokes.n; i++)
+	{
+		int		b[4];
+		if (land_strokes.at[i].when < since)
+			continue;
+		for (k = 0; k < 4; k++)
+			b[k] = CLAMP (0, land_strokes.at[i].box[k] - (k & 1 ? oy : ox), LAND_SIDE);
+		if (b[2] > b[0] && b[3] > b[1])
+			FPA_LandRelight (b[0], b[1], b[2], b[3]);
+	}
+}
+
 void FPA_LandFrame (void)
 {
 	int		x, y, i, k, *u = fpa_land.dirty, w = fpa_land.w + 1, pw = (fpa_land.w + FPA_LAND_PATCH - 1) / FPA_LAND_PATCH;
 
-	r_framedata.fpaland[2] = 0.f;
+	r_framedata.fpaland[2] = r_framedata.fpaland[3] = 0.f;
 	if (!fpa_land.on)
 		return;
+	if (fpa_land.follows && cls.signon == SIGNONS)
+	{
+		float	off = 0.f;
+		for (k = 0; k < 2; k++)
+			off = q_max (off, fabsf (r_refdef.vieworg[k] - fpa_land.org[k] - LAND_SIDE / 2 * FPA_LAND_CELL));
+		if (off > LAND_OFF && (u[2] < u[0] || off > 4.f * LAND_OFF))	// (what was just dug goes into the light first)
+			FPA_LandFollow (r_refdef.vieworg);
+		FPA_LandDugLight ();
+	}
+	if (fpa_land.follows)
+		r_framedata.fpaland[3] = FPA_LAND_REACH;
 	r_framedata.fpaland[0] = fpa_land.org[0];
 	r_framedata.fpaland[1] = fpa_land.org[1];
 	r_framedata.fpaland[2] = FPA_LAND_CELL;
@@ -2016,7 +2383,7 @@ void FPA_DrawLand (int pass)
 
 	GL_BeginGroup ("fpa land");
 	GL_UseProgram (pass == 0 ? glprogs.fpa_landdepth : pass == 1 ? glprogs.fpa_landfind : glprogs.fpa_land[FPA_SpotsOn () ? 1 : 0]);
-	if (pass == 1)
+	if (pass == 1 || (pass == 2 && fpa_land.follows && fpa_light_trace.value))	// (its depth is there already; and the light by the spot tests that before it leaves any of it out)
 		state |= GLS_NO_ZWRITE;
 	GL_SetState (state);
 	GL_Bind (GL_TEXTURE0, turf ? turf->gltexture : greytexture);

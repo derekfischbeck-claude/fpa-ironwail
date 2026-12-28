@@ -21,6 +21,7 @@ enum { FPA_EARTH, FPA_SAND, FPA_STONY, FPA_MATS, FPA_SNOW = 3 };	// how much of 
 typedef struct
 {
 	qboolean	on;
+	qboolean	follows;			// a window of the wide land round the player, not a piece of its own
 	char		name[MAX_QPATH];	// the map it belongs to
 	int			w, h;				// squares along x and y
 	float		org[2];				// the first corner
@@ -34,6 +35,10 @@ typedef struct
 extern fpaland_t	fpa_land;
 
 void		FPA_LandLoad (const char *mapname, qboolean fresh);	// "maps/x.bsp"; fresh: as it was made, whatever was dug
+void		FPA_LandFollow (const float *at);	// the window of fine land goes there: made at first, moved after
+#define FPA_LAND_REACH	1280.f	// how far round the player such a window is drawn,
+#define FPA_LAND_FADES	320.f	// going over into the wide land from so much nearer
+void		FPA_LandShift (void *a, int size, int w, int h, int dx, int dy);	// a table of the window's: what was at dx, dy comes first
 #define FPA_FEET	8.f
 float		FPA_LandUnder (float x, float y, float r);	// the highest within r of it: what a body stands on (r FPA_FEET)
 float		FPA_LandZ (float x, float y);	// how high the land is there, FPA_NO_LAND where there is none
@@ -57,7 +62,10 @@ struct qmodel_s;
 void		FPA_FarStart (const struct qmodel_s *world);
 float		FPA_FarZ (float x, float y);	// how high it is there
 float		FPA_FarWater (float x, float y);	// the water over it, FPA_NO_LAND where it is dry
+float		FPA_FarRun (float x, float y, float z, float *run);	// that where the land is so high, and how it runs, units a second
 float		FPA_FarHigh (void);
+void		FPA_FarMats (float x, float y, float z, byte *m);	// its ground, as fpa_land.mat
+qboolean	FPA_FarApart (void);	// on a thread that has the heights kept (FPA_FarHold)
 #define FPA_AIR_N	64		// squares each way, as the server's air has them (fpa-air.h FPA_AIR_M)
 qboolean	FPA_FarAir (const float *mid, int water[FPA_AIR_N][FPA_AIR_N], int high[FPA_AIR_N][FPA_AIR_N]);
 void		FPA_FarFrame (void);

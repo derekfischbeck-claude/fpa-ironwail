@@ -1636,13 +1636,30 @@ DRAW_ELEMENTS_INDIRECT_COMMAND \
 
 // how much of the lying snow's height stands at xy. Where the farm's own land (fine: its box) lies
 // past the light's grid none does (a house's floor may be there): it rises as the grass grows in.
-// The wide land has all of it, near and far (fpa_far_vertex_shader), so nothing changes as the grid moves
+// The wide land has all of it, near and far (fpa_far_vertex_shader), so nothing changes as the grid moves;
+// and so has fine land that is only a window of it
 #define FPA_SNOW_SHARE \
 FPA_STANDS \
 "float FPA_SnowShare(vec2 xy, vec4 fine)\n"\
 "{\n"\
+"	if (FPALand.w > 0.)\n"\
+"		return 1.;\n"\
 "	vec2 o = max(fine.xy - xy, xy - fine.zw);\n"\
 "	return mix(FPA_Stands(xy), 1., smoothstep(0., 128., max(o.x, o.y)));\n"\
+"}\n"\
+
+// fine land that is a window of the wide land (fpa_land.c FPA_LandFollow) goes over into that toward its
+// edge, unit by unit: whether the wide land shows there. FPALand.w: how far off its last is; 0: it is no window
+#define FPA_LAND_FADES \
+"float FPA_LandOut(vec2 xy)\n"\
+"{\n"\
+"	return FPALand.w > 0. ? smoothstep(FPALand.w - 320., FPALand.w, distance(xy, EyePos.xy)) : 0.;\n"\
+"}\n"\
+"bool FPA_LandGone(vec2 xy)\n"\
+"{\n"\
+"	vec3 q = fract(floor(xy).xyx * vec3(0.1031, 0.1030, 0.0973));\n"\
+"	q += dot(q, q.yzx + 33.33);\n"\
+"	return FPA_LandOut(xy) > fract((q.x + q.y) * q.z) * 0.998 + 0.001;\n"\
 "}\n"\
 
 #define FPA_LAND_READ \
@@ -2205,6 +2222,8 @@ FPA_SNOW_SHARE
 "		}\n"
 "		top.x += max(top.y, 0.);\n"
 "	}\n"
+"	if (FPALand.w > 0.)	// under the fine land's edge, where both are drawn\n"
+"		top.x -= 3. * (1. - smoothstep(FPALand.w - 320., FPALand.w, distance(at, EyePos.xy)));\n"
 "	out_pos = vec3(at, top.x);\n"
 "	out_in = Patches[gl_InstanceID * 2 + 1];\n"
 "	out_ring = p.z;\n"
@@ -2257,7 +2276,7 @@ FPA_STANDS
 "}\n"
 "void main()\n"
 "{\n"
-"	if ((all(greaterThan(in_pos.xy, in_in.xy)) && all(lessThan(in_pos.xy, in_in.zw)))\n"
+"	if (distance(in_pos.xy, EyePos.xy) < FPALand.w - 330. || (all(greaterThan(in_pos.xy, in_in.xy)) && all(lessThan(in_pos.xy, in_in.zw)))\n"
 "		|| (all(greaterThan(in_pos.xy, Fine.xy + 6.)) && all(lessThan(in_pos.xy, Fine.zw - 6.))))\n"
 "		discard;\n"
 "	float cell = FAR_CELL * exp2(in_ring), away = length(in_pos - EyePos);\n"
@@ -2570,6 +2589,7 @@ FPA_LAND_READ
 "layout(std430, binding=2) restrict readonly buffer FPAPatchBuffer { vec4 Patches[]; };\n"
 "layout(binding=26) uniform sampler2D FPAWaterTex;\n"
 "layout(rgba16f, binding=0) uniform writeonly image2D Light_;\n"
+"layout(location=0) uniform ivec4 From;	// where the first corner's is (fpa_water.c FPA_WaterLightAt)\n"
 "// what light falls there\n"
 "vec3 Lit(vec3 p, vec3 n)\n"
 "{\n"
@@ -2600,7 +2620,7 @@ FPA_LAND_READ
 "			continue;\n"
 "		light += (l.minlight < 0. ? FPA_FlameFall(-d, p, l.radius, 0.) : FPA_LampFall(len, l.radius)) * l.color * (0.4 + 0.6 * d.z / len);\n"
 "	}\n"
-"	imageStore(Light_, c, vec4(light, 1.));\n"
+"	imageStore(Light_, (c + From.xy) % imageSize(Light_), vec4(light, 1.));\n"
 "}\n";
 
 static const char fpa_water_vertex_shader[] =
@@ -2615,6 +2635,7 @@ FRAMEDATA_BUFFER
 "layout(location=2) out vec3 out_light;	// what light falls on it: muddy water shows no sharp shadow\n"
 "layout(location=3) out float out_breaks;	// how steeply it falls, piles up or shears there: past stones, over them\n"
 "layout(binding=30) uniform sampler2D FPAWaterLight;	// what light falls on it (fpa_waterlight_compute_shader)\n"
+"layout(location=12) uniform ivec4 From;	// where the first corner's is\n"
 "void main()\n"
 "{\n"
 "	ivec2 c = min(ivec2(Patches[gl_InstanceID].xy) + ivec2(gl_VertexID % 9, gl_VertexID / 9), textureSize(FPAWaterTex, 0) - 1);\n"
@@ -2630,7 +2651,7 @@ FRAMEDATA_BUFFER
 "		else if (s.y > 0.)\n"
 "			out_breaks = max(out_breaks, length(s.zw) * 0.018);\n"
 "	}\n"
-"	out_light = texelFetch(FPAWaterLight, c, 0).rgb;\n"
+"	out_light = texelFetch(FPAWaterLight, (c + From.xy) % textureSize(FPAWaterLight, 0), 0).rgb;\n"
 "	gl_Position = ViewProj * vec4(out_pos, 1.);\n"
 "}\n";
 
@@ -2640,6 +2661,7 @@ LIGHT_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
 FPA_LAND_READ
+FPA_LAND_FADES
 "layout(location=0) in vec3 in_pos;\n"
 "layout(location=1) in vec2 in_flow;\n"
 "layout(location=2) in vec3 in_light;\n"
@@ -2716,7 +2738,9 @@ FPA_LAND_READ
 "		}\n"
 "	}\n"
 "#endif\n"
-"	float deep = in_pos.z - FPA_LandHigh(in_pos.xy);\n"
+"	float deep = in_pos.z - FPA_LandHigh(in_pos.xy), out_ = FPA_LandOut(in_pos.xy);\n"
+"	if (out_ >= 1.)\n"
+"		discard;\n"
 "	// everything in it by the unit, as the world's own grain is\n"
 "	vec2 g = floor(in_pos.xy) + 0.5;\n"
 "	if (deep < (FPA_MIRROR != 0 ? 0. : 0.1 + 0.4 * Hash(g)))\n"
@@ -2757,6 +2781,9 @@ FPA_LAND_READ
 "			slope += o / max(r, 0.3) * (1. - smoothstep(0.4, 1., abs(r - at))) * 0.5 * (1. - fract(t));\n"
 "		}\n"
 "	slope *= 1. / (1. + far / 900.);\n"
+"#if FPA_MIRROR\n"
+"	slope *= 1. - 0.9 * smoothstep(150., 600., far);	// far off a bank is mirrored whole, not in specks of it\n"
+"#endif\n"
 "	float churned = 0.;\n"
 "	vec2 waves = vec2(0.);\n"
 "	vec2 fine = floor(in_pos.xy * 2.) * 0.5 + 0.25, rp = (fine - Ripples.xy) * Ripples.z;	// drawn finer than the ground: it comes close to the eye\n"
@@ -2809,7 +2836,7 @@ FPA_LAND_READ
 "	white = max(white, 0.7 * smoothstep(0.35, 0.85, churned * (0.55 + 0.9 * Hash(fine + floor(Time * 8.)))));\n"
 "	c = mix(c, (0.62 + 0.3 * breaks) * vec3(1., 1.02, 1.) * light, white * (0.7 + 0.2 * breaks));\n"
 "	a = max(a, white * (0.7 + 0.2 * breaks)) * smoothstep(0., 1.6, deep + 0.4);\n"
-"	out_fragcolor = vec4(ApplyFog(c, from), a);\n"
+"	out_fragcolor = vec4(ApplyFog(c, from), a * (1. - out_));\n"
 "#else\n"
 "	vec3 r = reflect(v, n), back;\n"
 "	r.z = abs(r.z) + 0.01;\n"
@@ -2839,6 +2866,17 @@ FPA_LAND_READ
 "	}\n"
 "	out_fragcolor = vec4(back, 1.);\n"
 "#endif\n"
+"}\n";
+
+// fpa: how near the land is, where it isn't the wide land's
+static const char fpa_landdepth_fragment_shader[] =
+FRAMEDATA_BUFFER
+FPA_LAND_FADES
+"layout(location=2) in vec3 in_pos;\n"
+"void main()\n"
+"{\n"
+"	if (FPA_LandGone(in_pos.xy))\n"
+"		discard;\n"
 "}\n";
 
 // fpa: only how near the world is, drawn before its light is worked out
@@ -2881,6 +2919,7 @@ NOISE_FUNCTIONS
 "layout(binding=16) uniform sampler2D FPAGrassTex;	// how thick the grass stands (0 where there can be none), how tall, its kind, how brown (gl_rlight.c FPA_GroundFrame)\n"
 "#if FPA_LAND\n"
 FPA_LAND_READ
+FPA_LAND_FADES
 "layout(binding=25) uniform sampler2D FPALandMat;	// earth, sand, stony ground: how much of each shows (fpa_land.h FPA_EARTH)\n"
 "layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c: the water's surface, depth, speed\n"
 "layout(binding=31) uniform sampler2D FPACalmTex;	// without its waves\n"
@@ -3082,6 +3121,8 @@ FPA_REMEMBER_FUNCS
 "	// fpa: the centre of the texture pixel this point falls in, so traced light and its\n"
 "	// falloff step along the texture's own pixels; and the side the surface faces\n"
 "#if FPA_LAND\n"
+"	if (FPA_LandGone(in_pos.xy))\n"
+"		discard;\n"
 "	vec3 fpa_pos = vec3(floor(in_pos.xy) + 0.5, in_pos.z);\n"
 "	vec4 fpa_l = FPA_Land(fpa_pos.xy);\n"
 "	fpa_pos.z += dot(fpa_l.yz, fpa_pos.xy - in_pos.xy);\n"
