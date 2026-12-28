@@ -7126,11 +7126,13 @@ static void FPA_LightGrass (void)
 		due += FPA_LightShare (2) * 16 * rows;
 		n = (int) due;
 		due -= n;
-		for (; n > 0; n--, at++)
-		{
-			k = at * 7 & 15;
-			GL_Uniform4fFunc (0, (float) (k & 3), (float) ((k >> 2) + at / 16 % rows * 32), 4.f, 1.f);
-			GL_DispatchComputeFunc ((fpa_gridsize[0] + 31) / 32, 1, 1);
+		if (n)
+		{	// One layer per strip. Smaller groups let more of the long sky rays run together.
+			GL_UseProgram (glprogs.fpa_grassstrips);
+			GL_Uniform4fFunc (0, (float) (at % (16 * rows)), (float) (32 * rows), 4.f, 1.f);
+			GL_DispatchComputeFunc ((fpa_gridsize[0] + 31) / 32, 4, n);
+			GL_UseProgram (glprogs.fpa_grasslight);
+			at += n;
 		}
 	}
 	fpa_grassdark = false;
