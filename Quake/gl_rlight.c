@@ -3862,6 +3862,7 @@ static struct
 	int				part, sent, row, lit;	// which texture is being sent, how far; which step after that
 	int				piece, at;			// what is seen, or lit: which of its new boxes, how far in it
 	int				season, wore;		// its leaves', and those of the one in use
+	qboolean		moveonly;		// a change of place alone, not a change to the plants
 	qboolean		kept;				// it was set aside (FPA_ApartHome), not made
 	vec3_t			box[2];
 	float			ground;
@@ -4076,7 +4077,7 @@ static void FPA_ApartDrop (void)
 	SDL_AtomicSet (&fpa_drop, 1);
 	FPA_ApartJoin ();
 	FPA_StateCopy (&fpa_other, 2);
-	FPA_StateFree (false);
+	FPA_StateFree (fpa_new.doing == 3);
 	FPA_StateCopy (&fpa_other, 2);
 	fpa_new.doing = 0;
 }
@@ -4380,6 +4381,7 @@ static void FPA_ApartFrame (int season, qboolean send)
 		move = FPA_ApartWhere ();
 		if (!move && season == worn && !fpa_replant)
 			return;
+		fpa_new.moveonly = move && season == worn && !fpa_replant;
 		fpa_replant = false;
 		fpa_new.since = Sys_DoubleTime ();
 		fpa_new.wore = worn;
@@ -4596,6 +4598,34 @@ static qboolean FPA_GridIsHome (void)
 	return fpa_far && fpa_gridorigin[0] == fpa_homebox[0][0] && fpa_gridorigin[1] == fpa_homebox[0][1];
 }
 
+// A grid started on the way out can finish after the player has come back.
+// Keep the current one only if it is nearer both now and on the projected course.
+static qboolean FPA_ApartReturned (qboolean home)
+{
+	int		i;
+	float	here = 0.f, next = 0.f, ahead = 0.f, there = 0.f;
+
+	if (!fpa_new.moveonly || fpa_new.kept || fpa_replant || fpa_new.season != FPA_PlantSeason ())
+		return false;
+	// After a leap FPA_ApartHome would put this grid straight back.
+	if (home && FPA_InBox (r_refdef.vieworg, fpa_homebox, 256.f) && !FPA_InBox (r_refdef.vieworg, fpa_new.box, 256.f))
+		return true;
+	if (FPA_ApartLate () || !FPA_InBox (r_refdef.vieworg, fpa_gridbox, 600.f))
+		return false;
+	for (i = 0; i < 2; i++)
+	{
+		float	v = r_refdef.vieworg[i], p = v + CLAMP (-1000.f, fpa_goes[i] * 5.f, 1000.f);
+		float	a = (fpa_gridbox[0][i] + fpa_gridbox[1][i]) * 0.5f;
+		float	b = (fpa_new.box[0][i] + fpa_new.box[1][i]) * 0.5f;
+
+		here = q_max (here, fabsf (v - a));
+		next = q_max (next, fabsf (v - b));
+		ahead = q_max (ahead, fabsf (p - a));
+		there = q_max (there, fabsf (p - b));
+	}
+	return here < next && ahead < there;
+}
+
 static void FPA_ApartTake (void)
 {
 	struct { int org[3], size[3], porg[3], psize[3], w, h, unit; GLuint probes, tread, light, kept; byte *tracks, *looks, *flowers, *lit; fpaground_t ground; int shown; qboolean snow; float depth; } old;
@@ -4605,6 +4635,12 @@ static void FPA_ApartTake (void)
 
 	if (fpa_new.doing != 3)
 		return;
+	if (FPA_ApartReturned (washome))
+	{
+		FPA_ApartDrop ();
+		fpa_new.taken = r_framecount;	// let FPA_ApartHome check the saved grid before starting another
+		return;
+	}
 	FPA_TreadSend ();
 	for (k = 0; k < 3; k++)
 	{
