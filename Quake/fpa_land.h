@@ -58,6 +58,8 @@ void		FPA_FarStart (const struct qmodel_s *world);
 float		FPA_FarZ (float x, float y);	// how high it is there
 float		FPA_FarWater (float x, float y);	// the water over it, FPA_NO_LAND where it is dry
 float		FPA_FarHigh (void);
+#define FPA_AIR_N	64		// squares each way, as the server's air has them (fpa-air.h FPA_AIR_M)
+qboolean	FPA_FarAir (const float *mid, int water[FPA_AIR_N][FPA_AIR_N], int high[FPA_AIR_N][FPA_AIR_N]);
 void		FPA_FarFrame (void);
 void		FPA_DrawFar (void);
 void		FPA_FarShadeUse (void);		// the hills' shadows for the trees' program

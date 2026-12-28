@@ -345,6 +345,52 @@ float FPA_FarHigh (void)	// nothing of the land or its water is higher
 	return far_map.high;
 }
 
+/*
+=============
+FPA_FarAir
+
+The land as the weather over it takes it (the server's LAND): how much of each square is water, of
+100, and how high it stands over the map's lowest, in meters; rows from the south. The air is 256 km
+across, far more than a map, so the map is stretched to fill it, with mid in the middle and nothing
+of it left out (user, 2026-12-26: "just stretch the radar map for now"); its edge carries on outward.
+Rivers are too narrow to tell. False: no wide land.
+=============
+*/
+#define AIR_SAMPLES	8		// a square's, each way
+qboolean FPA_FarAir (const float *mid, int water[FPA_AIR_N][FPA_AIR_N], int high[FPA_AIR_N][FPA_AIR_N])
+{
+	static float	z[FPA_AIR_N][FPA_AIR_N];
+	float			reach = 0.f, low = 1e6f, step;
+	int				i, j, k, wet;
+
+	if (!fpa_far)
+		return false;
+	for (k = 0; k < 2; k++)
+	{
+		float	far_end = far_map.org[k] + ((k ? far_map.h : far_map.w) - 1) * far_map.cell;
+		reach = q_max (reach, q_max (mid[k] - far_map.org[k], far_end - mid[k]));
+	}
+	step = 2.f * reach / (FPA_AIR_N * AIR_SAMPLES);
+	for (j = 0; j < FPA_AIR_N; j++)
+		for (i = 0; i < FPA_AIR_N; i++)
+		{
+			for (z[j][i] = 0.f, wet = k = 0; k < AIR_SAMPLES * AIR_SAMPLES; k++)
+			{
+				float	x = mid[0] - reach + (i * AIR_SAMPLES + k % AIR_SAMPLES + 0.5f) * step, y = mid[1] - reach + (j * AIR_SAMPLES + k / AIR_SAMPLES + 0.5f) * step;
+				int		ix = (int) (CLAMP (0.f, (x - far_map.org[0]) / far_map.cell, far_map.w - 1.f) + 0.5f), iy = (int) (CLAMP (0.f, (y - far_map.org[1]) / far_map.cell, far_map.h - 1.f) + 0.5f);
+				const farcorner_t	*c = &far_map.c[iy * far_map.w + ix];
+				wet += c->water > c->z;
+				z[j][i] += q_max (c->water, c->z) / (AIR_SAMPLES * AIR_SAMPLES);
+			}
+			water[j][i] = (wet * 100 + AIR_SAMPLES * AIR_SAMPLES / 2) / (AIR_SAMPLES * AIR_SAMPLES);
+			low = q_min (low, z[j][i]);
+		}
+	for (j = 0; j < FPA_AIR_N; j++)
+		for (i = 0; i < FPA_AIR_N; i++)
+			high[j][i] = CLAMP (0, (int) ((z[j][i] - low) / 28.f + 0.5f), 4095);
+	return true;
+}
+
 // the map's rivers, and which of them tell in each bucket
 static void FarRivers (const byte *f, const byte *end)
 {

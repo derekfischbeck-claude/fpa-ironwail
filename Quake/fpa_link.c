@@ -2601,6 +2601,7 @@ static char			fpa_said[40][52], fpa_radartitle[52];
 static qboolean		fpa_looking;	// at another place than the player's
 static double		fpa_spot[2];	// the place told of, km east and north of the town
 static int			fpa_numsaid;
+static float		fpa_airmid[2];	// the place in the middle of the air's land: the map's start
 
 // a map drawn finer, smoothly
 static void FPA_Finer (const double *map, int w, int h, int k, float *out)
@@ -2999,7 +3000,7 @@ static void FPA_Meteorologist (void)
 	}
 	if (fpa_looking)
 	{
-		double a = fpa_spot[0] - r_refdef.vieworg[0] / 28000, b = fpa_spot[1] - r_refdef.vieworg[1] / 28000;
+		double a = fpa_spot[0] - (r_refdef.vieworg[0] - fpa_airmid[0]) / 28000, b = fpa_spot[1] - (r_refdef.vieworg[1] - fpa_airmid[1]) / 28000;
 		q_snprintf (fpa_radartitle, sizeof (fpa_radartitle), "%.0f mi %s: %s, %.0f F", MILES (sqrt (a * a + b * b) * 1000), FPA_Way (a, b), falls ? falls : "dry", t * 1.8 + 32);
 	}
 	else
@@ -3119,8 +3120,8 @@ static void FPA_DrawRadar (void)
 			return;
 		if (!fpa_looking)	// 28 units a meter
 		{
-			fpa_spot[0] = r_refdef.vieworg[0] / 28000;
-			fpa_spot[1] = r_refdef.vieworg[1] / 28000;
+			fpa_spot[0] = (r_refdef.vieworg[0] - fpa_airmid[0]) / 28000;
+			fpa_spot[1] = (r_refdef.vieworg[1] - fpa_airmid[1]) / 28000;
 		}
 		FPA_Meteorologist ();
 	}
@@ -3131,15 +3132,12 @@ static void FPA_DrawRadar (void)
 	Draw_StringEx (x, y, dim, va ("%02d:%02d. %s", (int) fpa_air.hour % 24, (int) (fpa_air.hour * 60) % 60, fpa_radartitle));
 	y += dim * 1.5f;
 	Draw_Image (x, y, m, m, fpa_neartex);
-	Draw_StringEx (x + m / 2 + dim * (cos (DEG2RAD (cl.viewangles[YAW])) > 0.f ? -4.5f : 0.5f), y + m / 2 - dim * 1.2f, dim, "Town");	// clear of the way looked
+	Draw_StringEx (x + m / 2 + dim * (cos (DEG2RAD (cl.viewangles[YAW])) > 0.f ? -5.5f : 0.5f), y + m / 2 - dim * 1.2f, dim, "Start");	// clear of the way looked
 	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (30 * 1.609f / 256) - dim * 1.2f, dim, "30 mi");
 	Draw_StringEx (x + m / 2 + dim * 0.3f, y + m / 2 + m * (60 * 1.609f / 256) - dim * 1.2f, dim, "60 mi");
-	Draw_StringEx (x + m * (0.5f + 16 / 256.f) - dim * 2, y + m * (0.5f + 21 / 256.f) - dim / 2, dim, "Lake");	// where game/tools/worldmap.py has them
-	Draw_StringEx (x + m * (0.5f - 85 / 256.f) - dim * 1.5f, y + m * (0.5f + 45 / 256.f), dim, "Sea");
-	Draw_StringEx (x + m * (0.5f + 45 / 256.f) - dim * 4.5f, y + m * (0.5f - 85 / 256.f), dim, "Mountains");
 	{	// the player, and the way they look; the place looked at
 		float	yaw = DEG2RAD (cl.viewangles[YAW]), c = cos (yaw), n = sin (yaw), u = dim / 8;
-		float	px = x + m * (0.5f + r_refdef.vieworg[0] / 28000 / 256), py = y + m * (0.5f - r_refdef.vieworg[1] / 28000 / 256);
+		float	px = x + m * (0.5f + (r_refdef.vieworg[0] - fpa_airmid[0]) / 28000 / 256), py = y + m * (0.5f - (r_refdef.vieworg[1] - fpa_airmid[1]) / 28000 / 256);
 		FPA_Stroke (px, py, px + c * dim * 2, py - n * dim * 2, u * 3, dark);
 		FPA_Stroke (px, py, px, py, u * 6, dark);
 		FPA_Stroke (px, py, px + c * dim * 2, py - n * dim * 2, u, white);
@@ -3668,6 +3666,41 @@ void FPA_DrawRing (void)
 	Draw_FillEx (-th / 2, -th / 2, th, th, dot, 1.f);	// the dot in the middle
 }
 
+// the weather lies on whichever map is open (user, 2026-12-28): the server is told its land, the
+// player's start in the middle. The levels under a map have none and leave it as it was
+static char	fpa_landsent[MAX_QPATH];	// the map it was last told of
+static qboolean FPA_SendLand (void)
+{
+	static int	water[FPA_AIR_N][FPA_AIR_N], high[FPA_AIR_N][FPA_AIR_N];
+	char		req[16 + FPA_AIR_N * 5];
+	int			i, j, n;
+
+	if (!strcmp (fpa_landsent, sv.name))
+		return true;
+	q_strlcpy (fpa_landsent, sv.name, sizeof (fpa_landsent));
+	fpa_airmid[0] = fpa_airmid[1] = 0.f;
+	for (i = 1; i < qcvm->num_edicts; i++)
+	{
+		edict_t	*ent = EDICT_NUM (i);
+		if (!ent->free && !strcmp (PR_GetString (ent->v.classname), "info_player_start"))
+		{
+			fpa_airmid[0] = ent->v.origin[0]; fpa_airmid[1] = ent->v.origin[1];
+			break;
+		}
+	}
+	if (!FPA_FarAir (fpa_airmid, water, high))
+		return FPA_Ask ("LAND flat");
+	for (j = 0; j < FPA_AIR_N; j++)
+	{
+		n = q_snprintf (req, sizeof (req), "LAND %d ", j);
+		for (i = 0; i < FPA_AIR_N; i++)
+			n += q_snprintf (req + n, sizeof (req) - n, "%02x%03x", water[j][i], high[j][i]);
+		if (!FPA_Ask (req))
+			return false;
+	}
+	return true;
+}
+
 // a map of our own (map farmhouse), which Angband knows nothing of: only its clock and
 // weather run, for the sky, the panel and the radar; fpa_turn set by hand moves the clock
 static void FPA_TestMapFrame (void)
@@ -3675,6 +3708,8 @@ static void FPA_TestMapFrame (void)
 	static float	turn;
 	int				n;
 
+	if (!FPA_SendLand ())
+		return;
 	if (fabs (fpa_turn.value - turn) > 300.f && !fpa_holdsky.value)
 		FPA_Ask (va ("CLOCK %d", (int) fpa_turn.value));
 	fpa_tickacc += host_frametime;
@@ -3853,6 +3888,7 @@ static void FPA_Connect_f (void)
 	Cvar_SetValueQuick (&fpa_timespeed, 1);
 	fpa_dead = false;
 	fpa_roofsent = -1;
+	fpa_landsent[0] = 0;
 	FPA_Ask ("NEWGAME");
 }
 
