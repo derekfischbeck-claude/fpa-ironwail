@@ -61,6 +61,8 @@ static struct
 	float		org[2], cell, low, high;
 	farcorner_t	*c;
 	byte		(*look)[4];		// worked out of those (FarLooks): how dry it is, how near open water, less grass, more
+	const byte	*bare;			// where no trees are to stand, 0-255; NULL: not told
+	qboolean	wild;			// trees grow by themselves
 	byte		*file;
 	char		name[MAX_QPATH];
 	qboolean	sent;
@@ -745,6 +747,16 @@ void FPA_FarStart (const qmodel_t *world)
 					far_map.low = q_min (far_map.low, c->z - up);
 					far_map.high = q_max (far_map.high, q_max (c->z + up, c->water));
 				}
+				// behind the rivers, at the very end: where no trees are to stand, "TREE", whether they grow by themselves
+				far_map.wild = true;
+				far_map.bare = NULL;
+				if (size >= 36 + (long long) n[0] * n[1] * (int) (sizeof (farcorner_t) + 1) && !memcmp (file + size - 8, "TREE", 4))
+				{
+					int	wild;
+					memcpy (&wild, file + size - 4, 4);
+					far_map.wild = wild != 0;
+					far_map.bare = file + size - 8 - n[0] * n[1];
+				}
 				FarRivers (file + 24 + n[0] * n[1] * sizeof (farcorner_t), file + size);
 				FarLooks ();
 				FarBegins (world);
@@ -1245,6 +1257,17 @@ qboolean FPA_FarKinds (float x, float y, float *s)
 	return fpa_far && FarSeen (x, y, s);
 }
 
+// how far the map's maker wants no trees there, 0-1
+static float FarNoTrees (float x, float y)
+{
+	float	u = CLAMP (0.f, (x - far_map.org[0]) / far_map.cell, far_map.w - 1.01f), v = CLAMP (0.f, (y - far_map.org[1]) / far_map.cell, far_map.h - 1.01f);
+	int		ix = (int) u, iy = (int) v;
+	const byte	*b = far_map.bare + iy * far_map.w + ix;
+
+	u -= ix; v -= iy;
+	return ((b[0] * (1.f - u) + b[1] * u) * (1.f - v) + (b[far_map.w] * (1.f - u) + b[far_map.w + 1] * u) * v) / 255.f;
+}
+
 qboolean FPA_FarWood (float x, float y, fpawood_t *w)
 {
 	float		m[3], z, slope[2], copse, s[8];
@@ -1265,9 +1288,12 @@ qboolean FPA_FarWood (float x, float y, fpawood_t *w)
 	slope[1] = (FPA_FarZ (x, y + 60.f) - z) / 60.f;
 	z += 1800.f * (FarNoise (x, y, 2200.f, 20) - 0.5f);
 	copse = FarSmooth (0.66f, 0.76f, 0.7f * FarNoise (x, y, 2400.f, 21) + 0.3f * FarNoise (x, y, 700.f, 22));
-	w->thick = 0.006f + 0.30f * copse * (1.f - s[3]) + 0.92f * s[2] * (0.55f + 0.45f * FarSmooth (0.25f, 0.45f, FarNoise (x, y, 900.f, 23)));
+	w->thick = 0.006f + 0.30f * copse * (1.f - s[3]);
 	w->thick += 0.55f * FarSmooth (0.12f, 0.3f, s[5]) * FarSmooth (0.35f, 0.55f, FarNoise (x, y, 1900.f, 24)) * (1.f - s[3]);		// the mountains' feet, up to where trees stop
-	w->thick = w->thick * (1.f - s[3] * 0.9f) * (1.f - s[4]) + 0.035f * s[4];
+	w->thick = far_map.wild ? w->thick * (1.f - s[3] * 0.9f) * (1.f - s[4]) + 0.035f * s[4] : 0.f;
+	w->thick += 0.92f * s[2] * (0.55f + 0.45f * FarSmooth (0.25f, 0.45f, FarNoise (x, y, 900.f, 23))) * (1.f - s[3] * 0.9f);		// a painted wood, in a swamp too
+	if (far_map.bare)
+		w->thick *= 1.f - FarNoTrees (x, y);
 	w->thick *= 1.f - 0.97f * s[7];
 	w->thick *= FarSmooth (9500.f, 6500.f, z) * FarSmooth (0.95f, 0.7f, sqrtf (slope[0] * slope[0] + slope[1] * slope[1]));
 	w->spruce = CLAMP (0.04f, 0.12f + z / 9000.f + 0.5f * (FarNoise (x, y, 3000.f, 25) - 0.5f), 0.97f);
