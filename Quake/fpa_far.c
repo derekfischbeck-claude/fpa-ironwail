@@ -47,6 +47,7 @@ typedef struct { const farpoint_t *p; float depth, run[2][3]; } farreach_t;	// f
 static struct
 {
 	farreach_t	*all;
+	int			many;
 	int			*first, *in;	// each bucket's reaches: in[first[i]] up to in[first[i + 1]]
 	int			w, h;
 } far_rivers;
@@ -59,6 +60,8 @@ static struct
 	char		name[MAX_QPATH];
 	qboolean	sent;
 } far_map;
+typedef struct { float share, level, more, swamp; } farsoak_t;	// how near open water is, 0-1, and its level times that; how much deeper than in a meadow ground water lies; how much of it is swamp
+static struct { int x, y; farsoak_t s; qboolean made; } far_soak[1024];	// (FPA_FarSoak)
 static GLuint		far_mapped, far_waters;
 static GLuint		far_heights, far_shades;	// each ring's heights; how high the hills' shadow stands over each corner
 static int			far_shaded;
@@ -355,6 +358,96 @@ float FPA_FarWater (float x, float y)
 
 /*
 =============
+FPA_FarSoak
+
+Ground water stands level with the lake or river beside it, and goes over to what the land has by
+itself SOAK_REACH from it. It follows the land, but flatter (USGS Circular 1186): deeper under a
+hill than in a valley. A swamp has it at the surface, a desert tens of meters down, and there a
+river wets only a strip along it. Nowhere is it lower than the sea. Worked out at points SOAK_CELL
+apart and kept, for what is dug asks a few times a second.
+=============
+*/
+#define SOAK_REACH	1000.f		// 36 m
+#define SOAK_CELL	64
+#define SOAK_HILL	0.35f		// this much of a hill's height is dry
+#define SOAK_DESERT	1100.f		// 40 m
+
+static qboolean FarSeen (float x, float y, float *s);
+static const farsoak_t *FarSoakAt (int ix, int iy)
+{
+	unsigned int	k = ((unsigned int) ix * 73856093u ^ (unsigned int) iy * 19349663u) & (countof (far_soak) - 1);
+	float			x = ix * (float) SOAK_CELL, y = iy * (float) SOAK_CELL, best, reach, l = 0.f, r, z, low, dry = 0.f, s[8];
+	int				i;
+
+	if (!far_soak[k].made || far_soak[k].x != ix || far_soak[k].y != iy)
+	{
+		far_soak[k].s.swamp = 0.f;
+		if (FarSeen (x, y, s))
+		{
+			dry = FarSmooth (0.3f, 0.7f, s[7]);
+			far_soak[k].s.swamp = FarSmooth (0.2f, 0.6f, s[4]);
+		}
+		best = reach = SOAK_REACH * (1.f - 0.65f * dry);
+		z = low = FPA_FarZ (x, y);
+		for (i = 0; i < 16; i++)
+		{
+			r = i & 1 ? 1400.f : 4200.f;
+			low = q_min (low, FPA_FarZ (x + r * cosf (i * (float) M_PI / 8.f), y + r * sinf (i * (float) M_PI / 8.f)));
+		}
+		far_soak[k].s.more = SOAK_HILL * (z - low) + SOAK_DESERT * dry;
+		for (i = 0; i < far_rivers.many; i++)
+		{
+			const farpoint_t	*p = far_rivers.all[i].p, *q = p + 1;
+			float	dx = q->at[0] - p->at[0], dy = q->at[1] - p->at[1], t = ((x - p->at[0]) * dx + (y - p->at[1]) * dy) / q_max (dx * dx + dy * dy, 1e-3f), off;
+			t = CLAMP (0.f, t, 1.f);
+			dx = x - p->at[0] - dx * t; dy = y - p->at[1] - dy * t;
+			off = q_max (sqrtf (dx * dx + dy * dy) - p->half - (q->half - p->half) * t, 0.f);
+			if (off < best)
+			{
+				best = off;
+				l = p->level + (q->level - p->level) * t;
+			}
+		}
+		for (r = 0.f; r < best; r += 24.f + 0.08f * r)
+			for (i = 0; i < 16; i++)
+			{
+				float	u = x + r * cosf (i * (float) M_PI / 8.f), v = y + r * sinf (i * (float) M_PI / 8.f), still = FarStill (u, v);
+				if (FPA_FarZ (u, v) < still)
+				{
+					best = r;
+					l = still;
+					break;
+				}
+			}
+		far_soak[k].x = ix; far_soak[k].y = iy;
+		far_soak[k].made = true;
+		far_soak[k].s.share = FarSmooth (reach, 0.f, best);
+		far_soak[k].s.level = l * far_soak[k].s.share;
+		Con_DPrintf2 ("FPA: water %.0f from %.0f %.0f, level %.1f, the land %.1f; else %.0f deeper than a meadow's, swamp %.1f\n", best, x, y, l, z, far_soak[k].s.more, far_soak[k].s.swamp);
+	}
+	return &far_soak[k].s;
+}
+
+float FPA_FarSoak (float x, float y, float top, float deep, float *near_)
+{
+	float	u = x / SOAK_CELL, v = y / SOAK_CELL, share = 0.f, level = 0.f, more = 0.f, swamp = 0.f;
+	int		ix = (int) floorf (u), iy = (int) floorf (v), i;
+
+	u -= ix; v -= iy;
+	for (i = 0; i < 4; i++)
+	{
+		float	k = (i & 1 ? u : 1.f - u) * (i & 2 ? v : 1.f - v);
+		const farsoak_t	*s = FarSoakAt (ix + (i & 1), iy + (i >> 1));
+		share += k * s->share; level += k * s->level; more += k * s->more; swamp += k * s->swamp;
+	}
+	*near_ = q_max (share, swamp);
+	deep += more;
+	level = q_min (q_max ((top - deep) * (1.f - share) + level, FarStill (x, y)), top - 3.f);
+	return level + (top - 3.f - level) * swamp;
+}
+
+/*
+=============
 FPA_FarRun
 
 The same where the land is that high; and how it runs there, units a second east and north. A river
@@ -482,6 +575,7 @@ static void FarRivers (const byte *f, const byte *end)
 		if (!pass)
 			far_rivers.all = (farreach_t *) malloc (n * sizeof (farreach_t));
 	}
+	far_rivers.many = n;
 	far_rivers.w = (int) ceilf (far_map.w * far_map.cell / FAR_BUCKET);
 	far_rivers.h = (int) ceilf (far_map.h * far_map.cell / FAR_BUCKET);
 	far_rivers.first = (int *) calloc (far_rivers.w * far_rivers.h + 2, sizeof (int));
@@ -576,6 +670,7 @@ void FPA_FarStart (const qmodel_t *world)
 		free (far_rivers.in);
 		memset (&far_rivers, 0, sizeof (far_rivers));
 		memset (&far_map, 0, sizeof (far_map));
+		memset (far_soak, 0, sizeof (far_soak));
 		q_strlcpy (far_map.name, world->name, sizeof (far_map.name));
 		COM_StripExtension (world->name, name, sizeof (name));
 		COM_AddExtension (name, ".far", sizeof (name));

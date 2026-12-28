@@ -63,6 +63,7 @@ void		FPA_FarStart (const struct qmodel_s *world);
 float		FPA_FarZ (float x, float y);	// how high it is there
 float		FPA_FarWater (float x, float y);	// the water over it, FPA_NO_LAND where it is dry
 float		FPA_FarRun (float x, float y, float z, float *run);	// that where the land is so high, and how it runs, units a second
+float		FPA_FarSoak (float x, float y, float top, float deep, float *near_);	// how high the ground water stands under land top high, so deep in a level meadow; how near open water is, 0-1
 float		FPA_FarHigh (void);
 void		FPA_FarMats (float x, float y, float z, byte *m);	// its ground, as fpa_land.mat
 qboolean	FPA_FarApart (void);	// on a thread that has the heights kept (FPA_FarHold)

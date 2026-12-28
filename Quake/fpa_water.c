@@ -316,12 +316,14 @@ static qboolean FPA_WaterStir (float dt)
 FPA_WaterSlow
 
 What rain, the ground water and the ground do to it, a second at a time. Rain runs together in
-what was dug; a hole deeper than the ground water stands fills from below; and what lies on
-ground that was dry soaks away.
+what was dug, if it falls faster than the ground drinks (above 0.4 of the hardest); a hole deeper than the ground water stands fills from below, fast beside a lake or
+river and through gravel and sand; and what lies on ground that was dry soaks away.
 =============
 */
 static void FPA_WaterSlow (float t)
 {
+	static float	told;
+	float	most[3] = {0.f, 0.f, 0.f};
 	int		x, y, i;
 
 	for (y = 1, i = fpa_water.w; y < fpa_water.h - 1; y++)
@@ -329,21 +331,36 @@ static void FPA_WaterSlow (float t)
 		qboolean	any = fpa_water.row[y][1] >= 0;
 		for (x = 0; x < fpa_water.w; x++, i++)
 		{
-			float	*v = fpa_land.v[i], *d = &fpa_water.d[i], deep = v[3] - v[0], under;
+			float	*v = fpa_land.v[i], *d = &fpa_water.d[i], deep = v[3] - v[0], under, fast = 0.f;
 			if (*d > 0.f && !fpa_water.home[i])
-				*d = q_max (*d - t * (*d < 0.25f ? 0.03f : 0.002f), 0.f);
+				*d = q_max (*d - t * (*d < 0.25f && fpa_water.rain < 0.4f ? 0.03f : 0.002f), 0.f);
 			if (deep < 1.f || fpa_water.home[i])
 				continue;
 			*d += t * fpa_water.rain * 0.0056f * q_min (deep / 8.f, 1.f);
-			under = v[3] - (75.f - 45.f * fpa_water.table) - v[0] - *d;		// 1.1 to 2.7 m down
+			under = 75.f - 45.f * fpa_water.table;		// 1.1 to 2.7 m down
+			if (fpa_land.follows)
+			{
+				under = FPA_FarSoak (fpa_land.org[0] + x * FPA_LAND_CELL, fpa_land.org[1] + y * FPA_LAND_CELL, v[3], under, &fast);
+				fast *= fast * (0.4f + 0.6f * q_max (fpa_land.mat[i][FPA_SAND], fpa_land.mat[i][FPA_STONY]) / 255.f);
+			}
+			else
+				under = v[3] - under;
+			if (deep > most[0])
+				most[0] = deep, most[1] = v[3] - under, most[2] = *d;
+			under -= v[0] + *d;
 			if (under > 0.f)
-				*d += t * q_min (under * 0.02f, 0.06f);
+				*d += q_min (under, t * q_min (under * (0.02f + 0.4f * fast), 0.06f + 1.8f * fast));
 			any = any || *d > 0.f;
 			if (fpa_water.stir && *d > 0.f)
 				FPA_WaterStirs (x, y, x, y);
 		}
 		if (any)
 			FPA_WaterRow (y);
+	}
+	if (most[0] > 0.f && (told += t) > 2.f)
+	{
+		Con_DPrintf2 ("FPA: a hole %.1f deep, ground water %.1f down, %.2f of water in it, rain %.2f\n", most[0], most[1], most[2], fpa_water.rain);
+		told = 0.f;
 	}
 }
 
@@ -1065,7 +1082,7 @@ void FPA_WaterFrame (float rain, float table)
 			FPA_WaterShow (b[0], b[1], b[2], b[3], false);
 			fpa_water.shown--;
 		}
-		if ((fpa_water.slow += WATER_STEP) >= 1.f)
+		if ((fpa_water.slow += WATER_STEP) >= (fpa_water.stir ? 0.25f : 1.f))
 		{
 			FPA_WaterSlow (fpa_water.slow);
 			fpa_water.slow = 0.f;
