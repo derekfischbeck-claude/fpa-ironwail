@@ -424,7 +424,7 @@ static void BodyFrame (void)
 	for (i = 0; i < 2; i++)
 	{
 		float	side = i ? -1.f : 1.f, swing, elbow, run = BodySmooth (60.f, 180.f, speed);
-		vec3_t	d, was = {1.f, 0.f, 0.f}, E;
+		vec3_t	d, thumb, was = {1.f, 0.f, 0.f}, E;
 		turn_t	now, bind;
 		int		a = B_ARM + i * B_SIDE;
 
@@ -443,12 +443,15 @@ static void BodyFrame (void)
 		{
 			float	g = (swing + j * elbow) * M_PI / 180, w = j ? -0.10f : 0.17f;
 			for (f = 0.f; f < 3.f; f++)
+			{
 				d[(int) f] = chest.m[0][(int) f] * sin (g) - chest.m[2][(int) f] * cos (g) + chest.m[1][(int) f] * side * w;
+				thumb[(int) f] = chest.m[0][(int) f] * cos (g) + chest.m[2][(int) f] * sin (g);		// ahead as he hangs it, up as it rises: not always ahead, or a raised hand rolls over
+			}
 			VectorNormalize (d);
 			VectorSubtract (j ? body_hand : body_joint[B_FORE], j ? body_joint[B_FORE] : body_joint[B_ARM], v);
 			v[1] *= side;
 			bind = BodyLimb (v, was);
-			now = BodyLimb (d, chest.m[0]);
+			now = BodyLimb (d, thumb);
 			BodyBone (a + j, &now, &bind, N, 1.f);
 			VectorMA (N, VectorLength (v), d, E);
 			VectorCopy (E, N);

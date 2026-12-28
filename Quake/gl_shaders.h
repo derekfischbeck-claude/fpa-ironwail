@@ -3841,6 +3841,7 @@ NOISE_FUNCTIONS
 "	vec3	EyePos;\n"\
 "	vec4	Fog;\n"\
 "	float	ScreenDither;\n"\
+"	int		FPAHim;	// fpa: 1 the player's body stands in its light, 0 it is him or what he holds\n"\
 "	InstanceData instances[];\n"\
 "};\n"\
 
@@ -3972,6 +3973,7 @@ FPA_GRID_FUNCS
 "#define FPA_UNDERSIDES true\n"
 FPA_PROBE_READ
 ALIAS_INSTANCE_BUFFER
+FPA_BODY_FUNCS
 NOISE_FUNCTIONS
 "\n"
 "layout(binding=0) uniform sampler2D Tex;\n"
@@ -4021,6 +4023,8 @@ FPA_SPOTS_BUFFER
 "		if (ndl <= 0. || len >= l.radius || FPA_Blocked(l.origin, p + n + d * (min(FPA_OWN, len * 0.5) / max(len, 1e-3))))\n"
 "			continue;\n"
 "		float fall = l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, -1. - l.minlight) : FPA_LampFall(len, l.radius);\n"
+"		if (FPAHim != 0)\n"
+"			fall *= FPA_BodyLamp(p + n * 0.5, l.origin, l.minlight);\n"
 "		dyn += fall * (0.4 + 0.6 * ndl) * l.color * FPA_Tint;\n"
 "	}\n"
 "	total += max(min(dyn, 1. - total), 0.);\n"
@@ -4029,10 +4033,10 @@ FPA_SPOTS_BUFFER
 "		vec3 sky = vec3(0.);\n"
 "		float ds = dot(FPASun.xyz, n);\n"
 "		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p + n + FPASun.xyz * FPA_OWN))\n"
-"			sky += FPASunColor.rgb * ds * FPA_Tint;\n"
+"			sky += FPASunColor.rgb * ds * FPA_Tint * (FPAHim != 0 ? FPA_Body(p + n * 0.5, FPASun.xyz, 1e6, 0.0175) : 1.);\n"
 "		float dm = dot(FPAMoon.xyz, n);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(p + n + FPAMoon.xyz * FPA_OWN, FPAMoon.xyz))\n"
-"			sky += FPAMoonColor.rgb * dm * FPA_Tint;\n"
+"			sky += FPAMoonColor.rgb * dm * FPA_Tint * (FPAHim != 0 ? FPA_Body(p + n * 0.5, FPAMoon.xyz, 1e5, 0.0175) : 1.);\n"
 "		if (FPASunColor.w > 0.)\n"
 "			sky += FPA_SkyOpen(p + n + vec3(0., 0., FPA_OWN)) * vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * max(n.z, 0.));\n"
 "		total += max(min(sky, 1. - total), 0.);\n"

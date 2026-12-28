@@ -75,7 +75,8 @@ struct ibuf_s {
 		float	_pad;
 		vec4_t	fog;
 		float	dither;
-		float	_padding[3];
+		int		him;			// fpa: the player's own shadow falls on it
+		float	_padding[2];
 	} global;
 	aliasinstance_t inst[MAX_ALIAS_INSTANCES];
 } ibuf;
@@ -428,6 +429,7 @@ void R_FlushAliasInstances (qboolean showtris)
 		fabs (r_framedata.fogdata[3])
 		;
 	ibuf.global.dither = r_framedata.screendither;
+	ibuf.global.him = ibuf.ent != &cl.viewent && !FPA_BodyPose (ibuf.ent, &ibuf_size);
 
 	ibuf_size = sizeof (ibuf.global) + sizeof (ibuf.inst[0]) * ibuf.count;
 	GL_Upload (GL_SHADER_STORAGE_BUFFER, &ibuf.global, ibuf_size, &buf, &ofs);
