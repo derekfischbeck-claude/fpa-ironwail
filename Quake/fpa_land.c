@@ -706,13 +706,15 @@ loose earth does; past that it slides.
 #define DIG_CARRY		(21.f / 32.f)
 #define DIG_THROW		0.82f
 #define DIG_TOSS		0.6f		// seconds from the click to the shovel's rest
-#define DIG_LIFT		0.45f		// seconds from the cut till the load is up, whatever the ground (user, 2026-12-27: "takes too long and will get tedious")
+#define DIG_LIFT		0.6f		// seconds from the cut till the load is up, whatever the ground (user, 2026-12-27: "takes too long and will get tedious")
 #define DIG_FAR			140.f		// from the eye: how far the earth can be tossed, 5 m
 #define DIG_REACH		68.f		// from the eye: 2.4 m, looking down before one's feet
 #define DIG_ARMS		44.f		// how far of that the arms and the shovel reach; for the rest the digger leans and steps in
 #define DIG_SNOW		5.5f		// how deep a stroke goes into snow, which comes easier
-#define DIG_DROP		0.6f		// seconds to let the load fall
-#define DIG_DROPS		0.42f		// where in that it leaves the blade (shovel_blend.py DROPS)
+#define DIG_DROP		1.25f		// seconds to pour the load out (user, 2026-12-28: "the pour dirt is a weird fast motion")
+#define DIG_DROPS		0.34f		// from where to where in that it slides off the blade (shovel_blend.py)
+#define DIG_DROPPED		0.66f
+#define DIG_POURS		8.f			// how much nearer the digger's body the blade is held then than the place, so that it is over it
 #define DIG_PRY			1.7f		// seconds to rock the blade among a plant's roots
 #define DIG_BANK		17.f		// the most a corner stands above the next: cut ground, 65 degrees
 #define DIG_LOOSE		7.f			// thrown earth, 41
@@ -736,6 +738,7 @@ static struct
 	qboolean	loaded, spent;		// earth on the blade, waiting; this press of the button has done its work
 	float		wet;				// the earth on the blade, 0-1
 	float		t, takes, much;		// through the stroke 0-1; seconds; liters over 8
+	float		load;				// what was on the blade when he began to pour it out
 	float		at[3], dist, got;	// where (its height only for a pile); how far from the eye; cubic units on the blade
 	byte		mat[4];				// of what
 	string_t	was;				// what was in the hands
@@ -828,20 +831,21 @@ float FPA_ShovelFrame (void)
 float FPA_DigLean (void)
 {
 	float	f = fpa_dig.t, u = CLAMP (0.f, (f - 0.04f) / 0.20f, 1.f) * CLAMP (0.f, (0.62f - f) / 0.18f, 1.f);
-	float	push = CLAMP (0.f, 1.f - fabsf (f - DIG_CUT) / 0.06f, 1.f);		// his weight on it
+	float	push = CLAMP (0.f, 1.f - fabsf (f - DIG_CUT) / 0.10f, 1.f);		// his weight on it, and the blade goes in
 	if (FPA_AxeFrame () >= 0.f)
 		return FPA_AxeLean ();
+	push *= push * (3.f - 2.f * push);
 	if (fpa_dig.drop > 0.f)		// he holds it out over the place
 	{
-		u = CLAMP (0.f, fpa_dig.drop / 0.3f, 1.f) * CLAMP (0.f, (1.f - fpa_dig.drop) / 0.4f, 1.f);
-		push = 0.f;
+		u = CLAMP (0.f, fpa_dig.drop / 0.3f, 1.f) * CLAMP (0.f, (1.f - fpa_dig.drop) / 0.34f, 1.f);
+		return u * u * (3.f - 2.f * u) * CLAMP (-DIG_POURS, fpa_dig.dist - DIG_ARMS - DIG_POURS, 24.f);
 	}
 	if (fpa_dig.pry > 0.f)
 	{
 		u = CLAMP (0.f, fpa_dig.pry / 0.25f, 1.f) * CLAMP (0.f, (1.f - fpa_dig.pry) / 0.2f, 1.f);
-		push = CLAMP (0.f, 1.f - fabsf (fpa_dig.pry - 0.30f) / 0.05f, 1.f);
+		push = 0.3f * CLAMP (0.f, 1.f - fabsf (fpa_dig.pry - 0.30f) / 0.05f, 1.f);
 	}
-	return fpa_dig.on || fpa_dig.pry > 0.f ? u * u * (3.f - 2.f * u) * CLAMP (0.f, fpa_dig.dist - DIG_ARMS, 24.f) + 1.5f * push : 0.f;
+	return fpa_dig.on || fpa_dig.pry > 0.f ? u * u * (3.f - 2.f * u) * CLAMP (0.f, fpa_dig.dist - DIG_ARMS, 24.f) + 5.f * push : 0.f;
 }
 
 int FPA_ShovelSkin (void)
@@ -1897,6 +1901,57 @@ static void FPA_DigToss (edict_t *ent, qboolean thrown)
 	fpa_dig.got = 0.f;
 }
 
+// The load slides off the tipped blade: what of it has gone by now, if share of it should have, leaves
+// over the blade's lower corner, a clod at a time, and comes down where he looks.
+static void FPA_DigPour (edict_t *ent, float share)
+{
+	vec3_t	eye, to, fwd, right, up;
+	float	far_, goes, one = fpa_dig.load / CLAMP (10.f, 5.f * fpa_dig.much, 40.f), yaw = DEG2RAD (ent->v.v_angle[1]);
+	int		k;
+
+	VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+	AngleVectors (ent->v.v_angle, fwd, right, up);
+	VectorMA (eye, DIG_REACH, fwd, to);
+	VectorCopy (SV_Move (eye, vec3_origin, vec3_origin, to, MOVE_NOMONSTERS, ent).endpos, to);
+	far_ = sqrtf ((to[0] - eye[0]) * (to[0] - eye[0]) + (to[1] - eye[1]) * (to[1] - eye[1]));
+	if (far_ < 22.f)
+	{	// beside one's feet, not on them
+		to[0] = eye[0] + cos (yaw) * 22.f;
+		to[1] = eye[1] + sin (yaw) * 22.f;
+	}
+	while (fpa_dig.got > 0.f && fpa_dig.got > fpa_dig.load * (1.f - share))
+	{
+		fpaclod_t	*c = FPA_NewClod (NULL);
+		vec3_t		from, down;
+		trace_t		trace;
+		float		t, along = 33.f + 9.f * RND ();		// the blade's lower half (shovel_blend.py DROP)
+
+		goes = one * (0.5f + RND ());
+		if (share >= 1.f && fpa_dig.got < 1.5f * one)
+			goes = fpa_dig.got;
+		goes = q_min (goes, fpa_dig.got);
+		for (k = 0; k < 3; k++)
+			from[k] = eye[k] + fwd[k] * (along + FPA_DigLean ()) + right[k] * (3.f + 2.f * RND ()) - up[k] * (8.f + 0.15f * (along - 33.f));
+		trace = SV_Move (eye, vec3_origin, vec3_origin, from, MOVE_NOMONSTERS, ent);
+		if (trace.fraction < 1.f)
+			VectorMA (trace.endpos, -6.f, fwd, from);
+		VectorCopy (from, down);
+		down[2] -= 60.f;
+		t = 60.f * SV_Move (from, vec3_origin, vec3_origin, down, MOVE_NOMONSTERS, ent).fraction;
+		t = q_max (0.2f, sqrtf (2.f * t / CLOD_GRAVITY));		// till it is down
+		c->is = CLOD_FLIES;
+		c->vol = c->shown = goes;
+		c->wet = fpa_dig.wet;
+		memcpy (c->mat, fpa_dig.mat, 4);
+		VectorCopy (from, c->pos);
+		for (k = 0; k < 2; k++)
+			c->vel[k] = CLAMP (-70.f, (to[k] - from[k]) / t, 70.f) + 12.f * (RND () - 0.5f);
+		c->vel[2] = -10.f * RND ();
+		FPA_ClodSeen (c, (int) CLAMP (8.f, 150.f * fpa_dig.much * goes / fpa_dig.load, 50.f));
+		fpa_dig.got -= goes;
+	}
+}
+
 // the first heap or splat his look meets nearer than that, which then is what he digs
 static int FPA_PileAt (const vec3_t eye, const vec3_t fwd, float far_)
 {
@@ -2135,6 +2190,7 @@ void FPA_DigFrame (edict_t *ent)
 			VectorMA (eye, DIG_FAR, fwd, end);
 			fpa_dig.dist = q_min (DIG_REACH, SV_Move (eye, vec3_origin, vec3_origin, end, MOVE_NOMONSTERS, ent).fraction * DIG_FAR);
 			fpa_dig.drop = 0.001f;
+			fpa_dig.load = fpa_dig.got;
 		}
 	}
 	if (fpa_dig.drop > 0.f)
@@ -2143,7 +2199,7 @@ void FPA_DigFrame (edict_t *ent)
 		if (fpa_dig.drop >= DIG_DROPS && fpa_dig.plant)
 			FPA_PlantDown (ent);
 		else if (fpa_dig.drop >= DIG_DROPS && fpa_dig.got > 0.f)
-			FPA_DigToss (ent, false);
+			FPA_DigPour (ent, CLAMP (0.f, (fpa_dig.drop - DIG_DROPS) / (DIG_DROPPED - DIG_DROPS), 1.f));
 		if (fpa_dig.drop >= 1.f)
 		{
 			fpa_dig.drop = 0.f;
