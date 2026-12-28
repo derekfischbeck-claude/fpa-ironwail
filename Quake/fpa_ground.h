@@ -30,6 +30,7 @@ typedef struct
 	int			dry;			// the dry country's flowers, not Upper Michigan's
 	float		x, y;			// units: its first square, so that the ground's patches lie where they lay when another part of the land is worked out
 	const unsigned char *how;	// two a square: how dry a land it is (straw even in a wet year), how near open water; or NULL
+	int			plain;			// only the grass is asked for: no flowers
 } fpaplace_t;
 
 enum { FPA_FESCUE, FPA_MEADOW, FPA_COCKSFOOT, FPA_FOG_GRASS, FPA_GRASSES };

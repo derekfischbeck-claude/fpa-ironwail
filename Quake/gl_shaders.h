@@ -1650,10 +1650,11 @@ FPA_STANDS \
 
 // fine land that is a window of the wide land (fpa_land.c FPA_LandFollow) goes over into that toward its
 // edge, unit by unit: whether the wide land shows there. FPALand.w: how far off its last is; 0: it is no window
+// (with FPA_STANDS before it): and toward the edge of the light's grid, past which it would lie dark and without its snow
 #define FPA_LAND_FADES \
 "float FPA_LandOut(vec2 xy)\n"\
 "{\n"\
-"	return FPALand.w > 0. ? smoothstep(FPALand.w - 320., FPALand.w, distance(xy, EyePos.xy)) : 0.;\n"\
+"	return FPALand.w > 0. ? max(smoothstep(FPALand.w - 320., FPALand.w, distance(xy, EyePos.xy)), FPAGridSize.w == 3 ? 1. - smoothstep(0., 0.5, FPA_Stands(xy)) : 0.) : 0.;\n"\
 "}\n"\
 "bool FPA_LandGone(vec2 xy)\n"\
 "{\n"\
@@ -2194,6 +2195,7 @@ FRAMEDATA_BUFFER
 "layout(location=1) flat out vec4 out_in;\n"
 "layout(location=2) flat out float out_ring;\n"
 FPA_SNOW_SHARE
+FPA_LAND_FADES
 "// the ground or the water over it at a ring's corner, and how high the snow lies there\n"
 "vec2 Top(ivec2 c, int ring)\n"
 "{\n"
@@ -2223,7 +2225,7 @@ FPA_SNOW_SHARE
 "		top.x += max(top.y, 0.);\n"
 "	}\n"
 "	if (FPALand.w > 0.)	// under the fine land's edge, where both are drawn\n"
-"		top.x -= 3. * (1. - smoothstep(FPALand.w - 320., FPALand.w, distance(at, EyePos.xy)));\n"
+"		top.x -= 3. * (1. - FPA_LandOut(at));\n"
 "	out_pos = vec3(at, top.x);\n"
 "	out_in = Patches[gl_InstanceID * 2 + 1];\n"
 "	out_ring = p.z;\n"
@@ -2449,7 +2451,7 @@ FPA_GROUNDS
 "}\n"
 "void main()\n"
 "{\n"
-"	if (distance(in_pos.xy, EyePos.xy) < FPALand.w - 330. || (all(greaterThan(in_pos.xy, in_in.xy)) && all(lessThan(in_pos.xy, in_in.zw)))\n"
+"	if ((distance(in_pos.xy, EyePos.xy) < FPALand.w - 330. && (FPAGridSize.w != 3 || FPA_Stands(in_pos.xy) > 0.6)) || (all(greaterThan(in_pos.xy, in_in.xy)) && all(lessThan(in_pos.xy, in_in.zw)))\n"
 "		|| (all(greaterThan(in_pos.xy, Fine.xy + 6.)) && all(lessThan(in_pos.xy, Fine.zw - 6.))))\n"
 "		discard;\n"
 "	float cell = FAR_CELL * exp2(in_ring), away = length(in_pos - EyePos);\n"
@@ -2854,6 +2856,7 @@ LIGHT_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
 FPA_LAND_READ
+FPA_STANDS
 FPA_LAND_FADES
 "layout(location=0) in vec3 in_pos;\n"
 "layout(location=1) in vec2 in_flow;\n"
@@ -3064,6 +3067,7 @@ FPA_LAND_FADES
 // fpa: how near the land is, where it isn't the wide land's
 static const char fpa_landdepth_fragment_shader[] =
 FRAMEDATA_BUFFER
+FPA_STANDS
 FPA_LAND_FADES
 "layout(location=2) in vec3 in_pos;\n"
 "void main()\n"
@@ -3112,6 +3116,7 @@ NOISE_FUNCTIONS
 "layout(binding=16) uniform sampler2D FPAGrassTex;	// how thick the grass stands (0 where there can be none), how tall, its kind, how brown (gl_rlight.c FPA_GroundFrame)\n"
 "#if FPA_LAND\n"
 FPA_LAND_READ
+FPA_STANDS
 FPA_LAND_FADES
 "layout(binding=25) uniform sampler2D FPALandMat;	// earth, sand, stony ground: how much of each shows (fpa_land.h FPA_EARTH)\n"
 "layout(binding=26) uniform sampler2D FPAWaterTex;	// fpa_water.c: the water's surface, depth, speed\n"
@@ -7090,7 +7095,14 @@ FPA_LAND_READ
 "};\n"
 "layout(location=0) uniform vec4 Wind;	// how far the gusts have gone (xy), how hard it blows, 0-1, the nearest patch's number here\n"
 "layout(location=1) uniform vec4 Params;	// blades a patch at its fullest, units a patch, how near it is full, how far it reaches\n"
-"layout(location=2) uniform vec4 Params2;	// a pixel's size at one unit, how dead 0-1, how much has fallen 0-1\n"
+"layout(location=2) uniform vec4 Params2;	// a pixel's size at one unit, how dead 0-1, how much has fallen 0-1, whether the meadow past the light's window is drawn too\n"
+"#ifdef FPA_GRASS_FAR\n"
+"// past the window (fpa_meadow.c): its look from a coarser map, the ground and the light the wide land's\n"
+"layout(location=3) uniform vec4 Meadow;	// that map's first corner, units a square, squares each way\n"
+"layout(location=20) uniform vec4 Mid[9];\n"
+"layout(binding=0) uniform sampler2DArray Heights;\n"
+"layout(binding=2) uniform sampler2DArray Shades;\n"
+"#endif\n"
 "layout(binding=6) uniform sampler2D FPATreadTex;\n"
 "layout(binding=7) uniform sampler2D FPAGrassTex;	// how thick (0 none), meters tall, its kind * 64, how brown (fpa_ground.c FPA_GroundLook)\n"
 "layout(binding=8) uniform sampler2D FPASnowTex;\n"
@@ -7103,6 +7115,36 @@ FPA_LAND_READ
 FPA_WIND_AT
 FPA_STANDS
 FPA_BLADE_FUNCS
+"#ifdef FPA_GRASS_FAR\n"
+"float FPA_FarCorner(ivec2 c, int ring)\n"
+"{\n"
+"	return texelFetch(Heights, ivec3((c % 160 + 160) % 160, ring), 0).r;\n"
+"}\n"
+"// a ring's corner as fpa_far_vertex_shader has it\n"
+"float FPA_FarCornerSeen(ivec2 c, int ring)\n"
+"{\n"
+"	float z = FPA_FarCorner(c, ring);\n"
+"	vec2 off = abs(vec2(c) - EyePos.xy / Mid[ring].z);\n"
+"	float w = clamp((max(off.x, off.y) - 48.) / 20., 0., 1.);\n"
+"	ivec2 odd = c & 1;\n"
+"	return w > 0. && ring < 8 ? mix(z, 0.5 * (FPA_FarCorner((c - odd) / 2, ring + 1) + FPA_FarCorner((c + odd) / 2, ring + 1)), w) : z;\n"
+"}\n"
+"int FPA_FarRing(vec2 xy)\n"
+"{\n"
+"	for (int i = 0; i < 8; i++)\n"
+"		if (all(lessThan(abs(xy / Mid[i].z - Mid[i].xy), vec2(72.))))\n"
+"			return i;\n"
+"	return 8;\n"
+"}\n"
+"float FPA_FarHigh(vec2 xy)	// as its triangles are drawn\n"
+"{\n"
+"	int ring = FPA_FarRing(xy);\n"
+"	vec2 g = xy / Mid[ring].z, f = fract(g);\n"
+"	ivec2 c = ivec2(floor(g));\n"
+"	float a = FPA_FarCornerSeen(c, ring), b = FPA_FarCornerSeen(c + 1, ring), s = FPA_FarCornerSeen(c + (f.x > f.y ? ivec2(1, 0) : ivec2(0, 1)), ring);\n"
+"	return f.x > f.y ? a + f.x * (s - a) + f.y * (b - s) : a + f.y * (s - a) + f.x * (b - s);\n"
+"}\n"
+"#endif\n"
 "\n"
 "// Seven points a blade: two at its foot, two up it, two higher, its tip. Everything about it\n"
 "// follows from its patch and its number\n"
@@ -7118,7 +7160,12 @@ FPA_BLADE_FUNCS
 "	vec2 xy = org + fract(r0.xy + float(b + 1) * vec2(0.7548776662, 0.5698402910)) * Params.y;\n"
 "\n"
 "	// farther off fewer blades stand, and wider: each dwindles away before its turn to go\n"
-"	float dist = distance(vec3(xy, FPA_GroundHigh(xy, FPAGround.x - 24.)), EyePos);\n"
+"#ifdef FPA_GRASS_FAR\n"
+"	float ground = FPA_FarHigh(xy);\n"
+"#else\n"
+"	float ground = FPA_GroundHigh(xy, FPAGround.x - 24.);\n"
+"#endif\n"
+"	float dist = distance(vec3(xy, ground), EyePos);\n"
 "	float full = min(1., pow(Params.z / dist, 1.5));\n"
 "	float stand = clamp((full * 1.3 - (float(b) + 0.5) / Params.x) / (0.3 * full), 0., 1.);\n"
 "	stand *= 1. - smoothstep(0.75, 1., dist / Params.w);\n"
@@ -7133,6 +7180,18 @@ FPA_BLADE_FUNCS
 "	vec4 t4 = FPA_Rand(c, 2u);\n"
 "	vec2 mid = (vec2(c) + 0.1 + 0.8 * t4.xy) * vec2(13., 11.) + vec2(slip, 0.), out_ = xy - mid;\n"
 "	xy = mid + out_ * 0.86 - bend;\n"
+"	float whose = fract(q.y * 7.3 + q.x * 11.1) * 0.98 + 0.01;	// toward the window's edge ever more blades are the meadow's\n"
+"#ifdef FPA_GRASS_FAR\n"
+"	vec2 uv = (xy - Meadow.xy) / (Meadow.z * Meadow.w);\n"
+"	if (stand <= 0. || any(lessThan(uv, vec2(0.))) || any(greaterThan(uv, vec2(1.))) || (FPAGridSize.w == 3 && FPA_Stands(xy) > whose))\n"
+"		return;\n"
+"	ivec2 g = ivec2(floor((xy - Meadow.xy) / Meadow.z));\n"
+"	if (texelFetch(FPAGrassTex, g, 0).r == 0.)\n"
+"		return;\n"
+"	vec4 lies = textureLod(FPAGrassTex, uv, 0.);\n"
+"	float wall = 1000.;\n"
+"	vec2 trod = vec2(0.);\n"
+"#else\n"
 "	ivec2 g = ivec2(floor((xy - FPAGrid.xy) / FPAGrid.w));\n"
 "	if (stand <= 0. || any(lessThan(g, ivec2(0))) || any(greaterThanEqual(g, FPAGridSize.xy)) || texelFetch(FPAGrassTex, g, 0).r == 0.)\n"
 "		return;\n"
@@ -7143,16 +7202,26 @@ FPA_BLADE_FUNCS
 "	float wall = textureLod(FPASnowTex, uv, 0.).r;\n"
 "	if (FPAGridSize.w == 3)\n"
 "	{	// lower towards where the light's grid ends; and past the fine land on the wide land's slopes\n"
-"		stand *= FPA_Stands(xy);\n"
+"		float in_ = FPA_Stands(xy);\n"
+"		if (Params2.w > 0. && in_ <= whose)\n"
+"			return;\n"
+"		if (Params2.w == 0.)\n"
+"			stand *= in_;\n"
 "		col.b = textureLod(FPASnowTex, uv, 0.).b;\n"
 "	}\n"
+"	vec4 lies = textureLod(FPAGrassTex, uv, 0.);\n"
+"	vec2 trod = textureLod(FPATreadTex, uv, 0.).rg;\n"
+"#endif\n"
 "\n"
 "	// as thick and as tall as the ground has let it grow (fpa_ground.c), shorter near the house,\n"
 "	// where people walk; a tuft is all one kind, the kinds' edges ragged\n"
-"	vec4 lies = textureLod(FPAGrassTex, uv, 0.);\n"
 "	if (fract(q.y * 13.7 + q.x * 5.3) > lies.r * 1.12)\n"
 "		return;\n"
+"#ifdef FPA_GRASS_FAR\n"
+"	vec4 kin = texelFetch(FPAGrassTex, clamp(ivec2(floor((mid - bend + (t4.zw - 0.5) * 14. - Meadow.xy) / Meadow.z)), ivec2(0), ivec2(Meadow.w) - 1), 0);\n"
+"#else\n"
 "	vec4 kin = texelFetch(FPAGrassTex, clamp(ivec2(floor((mid - bend + (t4.zw - 0.5) * 14. - FPAGrid.xy) / FPAGrid.w)), ivec2(0), FPAGridSize.xy - 1), 0);\n"
+"#endif\n"
 "	if (kin.r == 0.)\n"
 "		kin = texelFetch(FPAGrassTex, g, 0);\n"
 "	int sort = int(kin.b * 255. + 0.5) >> 6;	// 0 fescue, 1 meadow grass, 2 cocksfoot, 3 Yorkshire fog\n"
@@ -7160,7 +7229,6 @@ FPA_BLADE_FUNCS
 "	float tall = min(h / 15., 1.);\n"
 "	h = max(h, 1.) * (0.65 + 0.55 * t4.z) * (0.6 + 0.7 * r.x);\n"
 "	// trodden flat, worn away (gl_rlight.c FPA_Tread)\n"
-"	vec2 trod = textureLod(FPATreadTex, uv, 0.).rg;\n"
 "	if (trod.g > 0.1 + 0.6 * r.y)\n"
 "		return;\n"
 "	h *= 1. - 0.7 * trod.g;\n"
@@ -7180,7 +7248,10 @@ FPA_BLADE_FUNCS
 "	vec2 lean = (vec2(cos(a), sin(a)) * 0.22 + out_ * 0.03) * (1.6 - 0.6 * tall);\n"
 "	vec2 blow = length(FPAWeather.yz) > 0.01 ? normalize(FPAWeather.yz) : vec2(1., 0.);\n"
 "	float gust = FPA_Smooth((xy - Wind.xy) / 110.) * 0.65 + FPA_Smooth((xy - Wind.xy * 1.25) / 37.) * 0.35;\n"
-"	float reach = min(h / 13., 1.3), hard = Wind.z * FPA_WindAt(xy);\n"
+"	float reach = min(h / 13., 1.3), hard = Wind.z;\n"
+"#ifndef FPA_GRASS_FAR\n"
+"	hard *= FPA_WindAt(xy);\n"
+"#endif\n"
 "	lean += blow * hard * (0.15 + 1.25 * gust * gust) * reach;\n"
 "	lean += (vec2(-blow.y, blow.x) * 0.5 + blow) * sin(Time * (3. + 4. * r.w) + r.z * 40.) * (0.02 + 0.12 * hard * gust) * reach;\n"
 "	float phi = length(lean);\n"
@@ -7195,7 +7266,11 @@ FPA_BLADE_FUNCS
 "	float far = smoothstep(260., 480., dist);\n"
 "	w = mix(w, (kind == 1 ? 0.99 : 1.44) * (1. - t), far);\n"
 "	float up = mix(phi * mix(t, 1., far), 1.5, press);\n"
+"#ifdef FPA_GRASS_FAR\n"
+"	vec3 p = vec3(xy, FPA_FarHigh(xy));\n"
+"#else\n"
 "	vec3 p = vec3(xy, FPA_GroundHigh(xy, col.b));\n"
+"#endif\n"
 "	p.xy += way * h * t * sin(up);\n"
 "	p.z += h * t * cos(up) + 0.5 * press;\n"
 "\n"
@@ -7229,7 +7304,14 @@ FPA_BLADE_FUNCS
 "	c3 = mix(c3, vec3(0.80, 0.82, 0.86), 0.45 * t * smoothstep(0.5, 3., FPAClouds.w) * step(0.4, q.y));\n"
 "\n"
 "	// the light where it stands; the sun also through it, from behind\n"
+"#ifdef FPA_GRASS_FAR\n"
+"	int ring = FPA_FarRing(p.xy);\n"
+"	float shade = textureLod(Shades, vec3((p.xy / Mid[ring].z + 0.5) / 160., float(ring)), 0.).r;\n"
+"	float lit = smoothstep(-6. - 0.4 * Mid[ring].z, 6. + 0.4 * Mid[ring].z, p.z - shade);\n"
+"	vec4 light = vec4((FPASkyLight.rgb + FPASunColor.rgb * max(FPASun.z, 0.) * vec3(0.05, 0.05, 0.03)) * FPABounce.x + FPAMoonColor.rgb * max(FPAMoon.z, 0.) * lit, lit);\n"
+"#else\n"
 "	vec4 light = textureLod(FPAGrassLight, uv, 0.);\n"
+"#endif\n"
 "	vec3 l = light.rgb;\n"
 "	if (FPASun.w != 0.)\n"
 "	{\n"

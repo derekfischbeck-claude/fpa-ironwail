@@ -673,7 +673,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_hail;
 	GLuint		fpa_snowshape;	// how the lying snow stands, kept
 	GLuint		fpa_snow[4];	// lit by the pixel, by the spot; finding its spots, its depth alone
-	GLuint		fpa_grass, fpa_grasslight, fpa_grassstrips, fpa_flowers, fpa_straw, fpa_strawlight, fpa_waterlight, fpa_box, fpa_far, fpa_farshade, fpa_treepic, fpa_trees;
+	GLuint		fpa_grass, fpa_meadow, fpa_grasslight, fpa_grassstrips, fpa_flowers, fpa_straw, fpa_strawlight, fpa_waterlight, fpa_box, fpa_far, fpa_farshade, fpa_treepic, fpa_trees;
 	GLuint		fpa_stormbake[4];
 	GLuint		fpa_sky;
 	GLuint		fpa_skysun;

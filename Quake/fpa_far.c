@@ -13,6 +13,8 @@ of the License, or (at your option) any later version.
 #include "quakedef.h"
 #include "fpa.h"
 #include "fpa_land.h"
+#include "fpa_ground.h"
+#include "fpa_meadow.h"
 #include "fpa_water.h"
 
 #define FAR_N		160			// corners a ring keeps each way (gl_shaders.h too)
@@ -942,6 +944,11 @@ void FPA_FarFrame (void)
 	}
 }
 
+void FPA_FarGroundUse (int unit)
+{
+	GL_BindNative (GL_TEXTURE0 + unit, GL_TEXTURE_2D_ARRAY, far_heights);
+}
+
 // the hills' shadows, each ring's middle and squares, for the program in use (its texture 2, uniforms 20 on)
 void FPA_FarShadeUse (void)
 {
@@ -1332,7 +1339,7 @@ void FPA_DrawFar (void)
 				if (under > 0.f)
 				{	// the fine land round the player hides it
 					float	a = q_max (fabsf (lo[0] - r_refdef.vieworg[0]), fabsf (hi[0] - r_refdef.vieworg[0])), b = q_max (fabsf (lo[1] - r_refdef.vieworg[1]), fabsf (hi[1] - r_refdef.vieworg[1]));
-					if (a * a + b * b < under * under)
+					if (a * a + b * b < under * under && (r_framedata.fpagridsize[3] != 3 || FPA_GrassNear (lo, hi)))
 						continue;
 				}
 				sent[n][0] = (float) (r->at[0] + x);

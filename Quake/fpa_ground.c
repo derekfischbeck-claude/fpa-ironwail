@@ -571,7 +571,7 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 	g->dryroll = g->greenroll = 1.f;
 	g->sq = (fpasquare_t *) calloc (n, sizeof (*g->sq));
 	g->soil = (fpasoil_t *) calloc (n, sizeof (*g->soil));
-	g->bank = (unsigned char *) calloc (n, FPA_FLOWERS);
+	g->bank = at->plain ? NULL : (unsigned char *) calloc (n, FPA_FLOWERS);
 	g->was = (float *) malloc ((at->w + 2) * (at->h + 2) * sizeof (float));
 	for (i = 0; i < (at->w + 2) * (at->h + 2); i++)
 		g->was[i] = -1.f;
@@ -642,7 +642,8 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 	for (i = 0; i < n; i++)
 		if (at->grass[i])
 			g->soil[i].luck = (float) many[(int) (g->soil[i].luck * 1023.f)] / sum;
-	FlowersStart (g);
+	if (!at->plain)
+		FlowersStart (g);
 }
 
 /*
@@ -872,7 +873,8 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 	}
 	if (seeding > 0.f)
 		Sow (g, w, dx, dy);
-	FlowerStep (g, w, day, dx, dy);
+	if (!g->at.plain)
+		FlowerStep (g, w, day, dx, dy);
 }
 
 // A thaw wets the snow, and the next frost makes a crust of it that bears a man; new snow
