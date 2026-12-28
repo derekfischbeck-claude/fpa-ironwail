@@ -422,6 +422,7 @@ void GL_CreateShaders (void)
 	glprogs.fpa_waterlight = GL_CreateComputeProgram (fpa_waterlight_compute_shader, "fpa water light"); // fpa
 	glprogs.fpa_strawlight = GL_CreateComputeProgram (fpa_strawlight_compute_shader, "fpa straw light"); // fpa
 	glprogs.fpa_grasslight = GL_CreateComputeProgram (fpa_grasslight_compute_shader, "fpa grass light"); // fpa
+	glprogs.fpa_grassstrips = GL_CreateComputeProgram (fpa_grasslight_compute_shader, "fpa grass strips|FPA_GRASS_STRIPS 1"); // fpa
 	glprogs.fpa_stormbake[0] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa storm shapes|FPA_PASS 0"); // fpa
 	glprogs.fpa_stormbake[1] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa storm light|FPA_PASS 1"); // fpa
 	glprogs.fpa_stormbake[2] = GL_CreateComputeProgram (fpa_storm_compute_shader, "fpa low cloud shapes|FPA_PASS 2"); // fpa
