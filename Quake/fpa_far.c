@@ -43,6 +43,10 @@ typedef struct
 } farcorner_t;
 typedef struct { float at[2], level, half; } farpoint_t;	// a river's middle there, its water's height, half its width
 typedef struct { const farpoint_t *p; float depth, run[2][3]; } farreach_t;	// from one point to the next; which way the water runs at each and how steeply it falls
+typedef struct { float at[3], c, s, box[4]; } farlevel_t;	// level ground for a house: its middle, which way it is turned, how far it goes from there: x0 y0 x1 y1
+#define FAR_BANK	0.45f	// how steeply the land goes up or down from it
+static farlevel_t	*far_levels;
+static int			far_numlevels;
 #define FAR_BUCKET	2048.f
 static struct
 {
@@ -204,6 +208,15 @@ static float FarBed (const farbank_t *b, float z, float still)
 	return q_max (z, b->level + q_min (5.f + 0.55f * off, 18.f) - 0.3f * q_max (off - 170.f, 0.f));
 }
 
+// how far a place lies from a house's level ground, 0 on it
+static float FarOff (const farlevel_t *l, float x, float y)
+{
+	float	dx = x - l->at[0], dy = y - l->at[1], a = dx * l->c + dy * l->s, b = dy * l->c - dx * l->s;
+	a = q_max (0.f, q_max (l->box[0] - a, a - l->box[2]));
+	b = q_max (0.f, q_max (l->box[1] - b, b - l->box[3]));
+	return sqrtf (a * a + b * b);
+}
+
 // how high the land is at a corner of squares of that size; water: see farring_t
 static float FarMake (float x, float y, float cell, float *water)
 {
@@ -271,6 +284,15 @@ hills:
 			}
 			z = FarBed (&b, z, still);
 		}
+	}
+	for (i = 0; i < far_numlevels; i++)
+	{	// a house's ground: level, but for its small bumps, and round it cut into the slope and heaped out over it
+		const farlevel_t	*l = &far_levels[i];
+		float	up = l->at[2] + 2.4f * (FarNoise (x, y, 45.f, 11) - 0.5f), most = fabsf (z - up) / FAR_BANK;
+		if (fabsf (x - l->at[0]) > most + 800.f || fabsf (y - l->at[1]) > most + 800.f)
+			continue;
+		most = FAR_BANK * FarOff (l, x, y);
+		z = CLAMP (up - most, z, up + most);
 	}
 	return z;
 }
@@ -618,24 +640,42 @@ static void FarBegins (const qmodel_t *world)
 {
 	const char	*data = world->entities;
 	char		key[64];
-	qboolean	is = false;
+	qboolean	is = false, begun = false, level = false;
 	vec3_t		at;
+	float		angle = 0.f, box[4] = {0.f, 0.f, 0.f, 0.f};
 	int			k;
 
+	free (far_levels);
+	far_levels = NULL;
+	far_numlevels = 0;
 	for (k = 0; k < 2; k++)
 		far_start[k] = far_map.org[k] + 0.5f * far_map.cell * ((k ? far_map.h : far_map.w) - 1);
 	at[0] = at[1] = 0.f;
 	while (data && (data = COM_Parse (data)) != NULL)
 	{
 		if (com_token[0] == '{')
-			is = false;
+		{
+			is = level = false;
+			angle = 0.f;
+		}
 		else if (com_token[0] == '}')
 		{
-			if (!is)
-				continue;
-			far_start[0] = at[0];
-			far_start[1] = at[1];
-			return;
+			if (is && !begun)
+			{
+				far_start[0] = at[0];
+				far_start[1] = at[1];
+				begun = true;
+			}
+			if (level)
+			{
+				farlevel_t	*l;
+				far_levels = (farlevel_t *) realloc (far_levels, (far_numlevels + 1) * sizeof (*far_levels));
+				l = &far_levels[far_numlevels++];
+				VectorCopy (at, l->at);
+				l->c = cosf (DEG2RAD (angle));
+				l->s = sinf (DEG2RAD (angle));
+				memcpy (l->box, box, sizeof (box));
+			}
 		}
 		else
 		{
@@ -643,8 +683,15 @@ static void FarBegins (const qmodel_t *world)
 			data = COM_Parse (data);
 			if (!strcmp (key, "origin"))
 				sscanf (com_token, "%f %f %f", &at[0], &at[1], &at[2]);
+			else if (!strcmp (key, "angle"))
+				angle = (float) atof (com_token);
+			else if (!strcmp (key, "box"))
+				sscanf (com_token, "%f %f %f %f", &box[0], &box[1], &box[2], &box[3]);
 			else if (!strcmp (key, "classname"))
+			{
 				is = !strcmp (com_token, "info_player_start");
+				level = !strcmp (com_token, "fpa_level");
+			}
 		}
 	}
 }
@@ -1201,11 +1248,15 @@ qboolean FPA_FarKinds (float x, float y, float *s)
 qboolean FPA_FarWood (float x, float y, fpawood_t *w)
 {
 	float		m[3], z, slope[2], copse, s[8];
+	int			i;
 
 	if ((x > far_box[0] - 160.f && x < far_box[2] + 160.f && y > far_box[1] - 160.f && y < far_box[3] + 160.f) || !FarSeen (x, y, s))
 		return false;
 	if (fpa_land.follows && fabsf (x - far_start[0]) < 120.f && fabsf (y - far_start[1]) < 120.f)
 		return false;		// room to begin
+	for (i = 0; i < far_numlevels; i++)
+		if (FarOff (&far_levels[i], x, y) < 60.f)
+			return false;		// nor through a roof
 	if (s[0] * s[0] + s[1] * s[1] < 0.045f * 0.045f || FPA_FarWater (x, y) != FPA_NO_LAND)
 		return false;		// a road's verge, or water
 	FarMap (x, y, m);

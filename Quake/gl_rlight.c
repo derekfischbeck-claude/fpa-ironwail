@@ -623,16 +623,18 @@ s and t; the lowest and highest corner).
 A window is a brush entity, fpa_window, whose see-through texture is its lead.
 =============
 */
-#define FPA_MAX_BOXES	16
+#define FPA_MAX_BOXES	16		// that the light can ask for at once: the nearest
+#define FPA_ALL_BOXES	128		// in one light window
 
 static THREAD_LOCAL struct
 {
 	char	model[16];
 	vec3_t	mins, maxs, color, at;	// at: where it hangs when shut
+	float	turn;					// how it is turned from square to the map, radians: mins and maxs are as if it weren't
 	float	stood[2][4];			// where it was last frame
 	int		moved;					// the frame it last moved in
 	int		tick;					// and by the light's clock (FPA_LightClock)
-} fpa_box[FPA_MAX_BOXES];			// the map's doors and shutters: every other brush entity
+} fpa_box[FPA_ALL_BOXES];			// the map's doors and shutters: every other brush entity
 static THREAD_LOCAL int	fpa_numboxes;
 
 static void FPA_AddWords (int n)
@@ -738,29 +740,40 @@ static void FPA_LeadTexture (texture_t *tx)
 	free (px);
 }
 
+// the largest face of a pane or a door, and which way that looks
+static mtexinfo_t *FPA_BroadFace (const dmodel_t *m, float *normal)
+{
+	const msurface_t	*best = &cl.worldmodel->surfaces[m->firstface];
+	int					i;
+
+	for (i = 1; i < m->numfaces; i++)
+	{
+		const msurface_t	*s = &cl.worldmodel->surfaces[m->firstface + i];
+		if ((float) s->extents[0] * s->extents[1] > (float) best->extents[0] * best->extents[1])
+			best = s;
+	}
+	VectorCopy (best->plane->normal, normal);
+	return best->texinfo;
+}
+
 static void FPA_AddWindow (byte *cells, const dmodel_t *m)
 {
 	mtexinfo_t	*ti;
 	texture_t	*tx;
 	vec3_t		size;
-	float		v[20];
+	float		v[20], wide;
 	int			i, k, thin, at, x, y, z, lo[3], hi[3];
 
 	if (!m->numfaces)
 		return;
-	VectorSubtract (m->maxs, m->mins, size);
-	thin = size[0] < size[1] && size[0] < size[2] ? 0 : size[1] < size[2] ? 1 : 2;
-	ti = NULL;
-	for (i = 0; i < m->numfaces; i++)		// its broad face
-		if (fabsf (cl.worldmodel->surfaces[m->firstface + i].plane->normal[thin]) > 0.9f)
-			ti = cl.worldmodel->surfaces[m->firstface + i].texinfo;
-	if (!ti)
-		return;
+	ti = FPA_BroadFace (m, v);
 	tx = cl.worldmodel->textures[ti->texnum];
 	FPA_LeadTexture (tx);
-	memset (v, 0, sizeof (v));
-	v[thin] = 1.f;
-	v[3] = (m->mins[thin] + m->maxs[thin]) * 0.5f;
+	for (thin = 2; thin >= 0 && fabsf (v[thin]) < 0.999f; thin--)
+		;							// -1: it stands aslant to the map
+	VectorAdd (m->mins, m->maxs, size);
+	v[3] = 0.5f * DotProduct (v, size);
+	v[7] = v[11] = v[15] = v[19] = 0.f;
 	for (i = 0; i < 4; i++)
 	{
 		v[4 + i] = ti->vecs[0][i] / tx->width;
@@ -775,7 +788,9 @@ static void FPA_AddWindow (byte *cells, const dmodel_t *m)
 		if (lo[i] < 0 || hi[i] >= fpa_gridsize[i])
 			return;
 	}
-	lo[thin] = hi[thin] = (int) floor ((v[3] - fpa_gridorigin[thin]) / FPA_GRID_CELL);
+	if (thin >= 0)
+		lo[thin] = hi[thin] = (int) floor ((v[3] * v[thin] - fpa_gridorigin[thin]) / FPA_GRID_CELL);
+	wide = FPA_GRID_CELL * 0.5f * (fabsf (v[0]) + fabsf (v[1]) + fabsf (v[2]));
 	at = fpa_numwords;
 	FPA_AddWords (20);
 	memcpy (fpa_words + at, v, sizeof (v));
@@ -783,6 +798,9 @@ static void FPA_AddWindow (byte *cells, const dmodel_t *m)
 		for (y = lo[1]; y <= hi[1]; y++)
 			for (x = lo[0]; x <= hi[0]; x++)
 			{
+				if (thin < 0 && fabsf ((fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL) * v[0] + (fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL) * v[1]
+					+ (fpa_gridorigin[2] + (z + 0.5f) * FPA_GRID_CELL) * v[2] - v[3]) > wide)
+					continue;		// it doesn't pass through this one
 				k = x + fpa_gridsize[0] * (y + fpa_gridsize[1] * z);
 				if (cells[k * 4 + 3] == 0 || cells[k * 4 + 3] == FPA_MIXED_ALPHA)
 				{
@@ -790,6 +808,32 @@ static void FPA_AddWindow (byte *cells, const dmodel_t *m)
 					fpa_words[c + 16] = at;
 				}
 			}
+}
+
+// a door hung aslant to the map: how far its broad face is turned from square, and its size as if it weren't
+static void FPA_BoxTurned (const dmodel_t *m, float turn, float *out, float *mins, float *maxs)
+{
+	int		i, j, k;
+	float	c, s;
+
+	turn -= floorf (turn / (0.5f * M_PI) + 0.5f) * 0.5f * M_PI;
+	c = cosf (turn); s = sinf (turn);
+	*out = turn;
+	for (i = 0; i < m->numfaces; i++)
+	{
+		const msurface_t	*f = &cl.worldmodel->surfaces[m->firstface + i];
+		for (j = 0; j < f->numedges; j++)
+		{
+			int		e = cl.worldmodel->surfedges[f->firstedge + j];
+			const float	*v = cl.worldmodel->vertexes[cl.worldmodel->edges[abs (e)].v[e < 0]].position;
+			float	p[3] = {v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]};
+			for (k = 0; k < 3; k++)
+			{
+				mins[k] = i || j ? q_min (mins[k], p[k]) : p[k];
+				maxs[k] = i || j ? q_max (maxs[k], p[k]) : p[k];
+			}
+		}
+	}
 }
 
 static void FPA_FreeWords (int cell)
@@ -1081,10 +1125,14 @@ static void FPA_BuildFine (byte *cells)
 			continue;
 		if (!strcmp (cls, "fpa_window"))
 			FPA_AddWindow (cells, &cl.worldmodel->submodels[k]);
-		else if (fpa_numboxes < FPA_MAX_BOXES)
+		else if (fpa_far && (hung[0] < fpa_gridorigin[0] - 100.f || hung[1] < fpa_gridorigin[1] - 100.f
+			|| hung[0] > fpa_gridorigin[0] + fpa_gridsize[0] * FPA_GRID_CELL + 100.f || hung[1] > fpa_gridorigin[1] + fpa_gridsize[1] * FPA_GRID_CELL + 100.f))
+			;				// of a house beyond this light window
+		else if (fpa_numboxes < FPA_ALL_BOXES)
 		{
 			const dmodel_t	*m = &cl.worldmodel->submodels[k];
 			byte			color[3];
+			vec3_t			n;
 			FPA_TextureColor (m->numfaces ? cl.worldmodel->textures[cl.worldmodel->surfaces[m->firstface].texinfo->texnum] : NULL, color);
 			q_strlcpy (fpa_box[fpa_numboxes].model, model, sizeof (fpa_box[0].model));
 			for (i = 0; i < 3; i++)
@@ -1094,10 +1142,17 @@ static void FPA_BuildFine (byte *cells)
 				fpa_box[fpa_numboxes].color[i] = color[i] / 255.f;
 				fpa_box[fpa_numboxes].at[i] = hung[i];
 			}
+			fpa_box[fpa_numboxes].turn = 0.f;
+			if (m->numfaces)
+			{
+				FPA_BroadFace (m, n);
+				if (fabsf (n[2]) < 0.1f && q_min (fabsf (n[0]), fabsf (n[1])) > 1e-4f)
+					FPA_BoxTurned (m, atan2f (n[1], n[0]), &fpa_box[fpa_numboxes].turn, fpa_box[fpa_numboxes].mins, fpa_box[fpa_numboxes].maxs);
+			}
 			fpa_numboxes++;
 		}
 		else
-			Con_Warning ("fpa: more than %d doors and shutters\n", FPA_MAX_BOXES);
+			Con_Warning ("fpa: more than %d doors and shutters\n", FPA_ALL_BOXES);
 	}
 
 	n = fpa_numwords;
@@ -1271,6 +1326,34 @@ void FPA_LightSpots (void)
 
 /*
 =============
+FPA_NearBoxes
+
+Which of them the light asks for: all where there are few enough, else the nearest. Kept in order,
+so that none changes its place while one walks between two
+=============
+*/
+static void FPA_NearBoxes (qboolean *near_)
+{
+	int		i, j, k;
+
+	for (i = 0; i < fpa_numboxes; i++)
+		near_[i] = fpa_numboxes <= FPA_MAX_BOXES;
+	for (k = 0; k < FPA_MAX_BOXES && fpa_numboxes > FPA_MAX_BOXES; k++)
+	{
+		float	best = 1e30f;
+		for (i = 0, j = -1; i < fpa_numboxes; i++)
+		{
+			vec3_t	d;
+			VectorSubtract (fpa_box[i].at, r_refdef.vieworg, d);
+			if (!near_[i] && DotProduct (d, d) < best)
+				best = DotProduct (d, d), j = i;
+		}
+		near_[j] = true;
+	}
+}
+
+/*
+=============
 FPA_SetBoxes
 
 The doors and shutters where they stand this frame, straight from our local
@@ -1283,10 +1366,12 @@ static void FPA_SetBoxes (void)
 {
 	int		i, j, n = 0;
 	qcvm_t	*old = qcvm;
+	qboolean	near_[FPA_ALL_BOXES];
 
 	r_framedata.fpaboxcount[0] = 0;
 	if (!fpa_numboxes || !sv.active)
 		return;
+	FPA_NearBoxes (near_);
 	PR_SwitchQCVM (NULL);
 	PR_SwitchQCVM (&sv.qcvm);
 	for (i = 1; i < qcvm->num_edicts && n < FPA_MAX_BOXES; i++)
@@ -1297,9 +1382,9 @@ static void FPA_SetBoxes (void)
 			continue;
 		for (j = 0; j < fpa_numboxes && strcmp (model, fpa_box[j].model); j++)
 			;
-		if (j < fpa_numboxes)
+		if (j < fpa_numboxes && near_[j])
 		{
-			float	yaw = DEG2RAD (ed->v.angles[1]), c = cosf (yaw), s = sinf (yaw), mid[3];
+			float	yaw = DEG2RAD (ed->v.angles[1]) + fpa_box[j].turn, c = cosf (yaw), s = sinf (yaw), mid[3];
 			float	(*out)[4] = &r_framedata.fpabox[n++ * 3];
 			int		k;
 			for (k = 0; k < 3; k++)
@@ -1933,8 +2018,11 @@ static qboolean FPA_SnowStopped (int x, int y, int dx, int dy, float z)
 				return true;
 			for (j = 0; j < fpa_numboxes; j++)
 			{
+				float	c = cosf (fpa_box[j].turn), s = sinf (fpa_box[j].turn), d[3], q[3];
+				VectorSubtract (p, fpa_box[j].at, d);
+				q[0] = d[0] * c + d[1] * s; q[1] = d[1] * c - d[0] * s; q[2] = d[2];
 				for (k = 0; k < 3; k++)
-					if (p[k] < fpa_box[j].at[k] + fpa_box[j].mins[k] - 0.5f || p[k] > fpa_box[j].at[k] + fpa_box[j].maxs[k] + 0.5f)
+					if (q[k] < fpa_box[j].mins[k] - 0.5f || q[k] > fpa_box[j].maxs[k] + 0.5f)
 						break;
 				if (k == 3)
 					return true;
