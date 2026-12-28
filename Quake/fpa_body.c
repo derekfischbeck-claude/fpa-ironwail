@@ -48,6 +48,8 @@ static entity_t	body_ent;
 static vec3_t	body_joint[B_NUM];			// as he stands for his model
 static cvar_t	fpa_body = {"fpa_body", "1", CVAR_NONE};		// 2: with chase_active too; 3 and more: a likeness of him goes on before the view, to look at, turned by a hundred degrees for each 1 over 3
 
+static cvar_t	fpa_shadow = {"fpa_shadow", "1", CVAR_NONE};		// his own shadow: 1 the sun's from a picture of him, other lights' from rounded shapes; 2 all from the shapes; 0 none
+
 static float BodySmooth (float a, float b, float x)
 {
 	x = CLAMP (0.f, (x - a) / (b - a), 1.f);
@@ -482,14 +484,14 @@ const void *FPA_BodyPose (const entity_t *e, size_t *size)
 	return body.bones;
 }
 
-void FPA_BodyDraw (void)		// gl_rmain.c, before what he holds
+static qboolean BodyReady (void)		// where he stands this frame, if he is to be seen
 {
 	entity_t	*e = &body_ent;
 
 	if (!fpa_body.value || !r_drawentities.value || cl.stats[STAT_HEALTH] <= 0 || !e->model || (chase_active.value && fpa_body.value < 2.f) || cl.viewentity < 1)
 	{
 		body.on = false;
-		return;
+		return false;
 	}
 	BodyFrame ();
 	VectorCopy (cl_entities[cl.viewentity].origin, e->origin);
@@ -500,7 +502,154 @@ void FPA_BodyDraw (void)		// gl_rmain.c, before what he holds
 		e->origin[1] += 80.f * sin (cl.viewangles[YAW] * M_PI / 180);
 		e->angles[YAW] = (fpa_body.value - 3.f) * 100.f;
 	}
-	R_DrawAliasModels (&e, 1);
+	return true;
+}
+
+void FPA_BodyDraw (void)		// gl_rmain.c, before what he holds
+{
+	entity_t	*e = &body_ent;
+
+	if (BodyReady ())
+		R_DrawAliasModels (&e, 1);
+}
+
+// him as rounded shapes, as he stands for his model: the bone, one end and how thick there, the other; the left side's go for the right too
+static const struct { int bone; float a[4], b[4]; } body_shapes[] =
+{
+	{B_CHEST, {0.3f, 0.f, 42.f, 1.7f}, {0.8f, 0.f, 45.5f, 1.7f}},		// (his neck and his head: the model has none, so they stand first, and serve the picture too)
+	{B_CHEST, {1.2f, 0.f, 46.f, 2.7f}, {0.8f, 0.f, 48.4f, 3.1f}},
+	{B_PELVIS, {1.1f, -2.1f, 29.f, 3.6f}, {1.1f, 2.1f, 29.f, 3.6f}},
+	{B_BELLY, {1.4f, -1.2f, 34.f, 3.4f}, {1.4f, 1.2f, 34.f, 3.4f}},
+	{B_CHEST, {1.2f, -2.4f, 37.8f, 3.4f}, {1.2f, 2.4f, 37.8f, 3.4f}},
+	{B_CHEST, {1.f, -3.8f, 40.8f, 2.9f}, {1.f, 3.8f, 40.8f, 2.9f}},
+	{B_THIGH, {0.6f, 3.1f, 25.5f, 3.f}, {0.7f, 2.85f, 13.3f, 2.1f}},
+	{B_SHIN, {0.5f, 2.85f, 13.3f, 2.1f}, {0.f, 3.f, 2.5f, 1.3f}},
+	{B_FOOT, {-0.5f, 3.f, 1.f, 1.3f}, {3.5f, 3.f, 0.7f, 1.3f}},
+	{B_TOES, {3.6f, 3.f, 0.4f, 1.2f}, {4.8f, 3.f, 0.3f, 1.f}},
+	{B_ARM, {0.44f, 5.6f, 39.8f, 1.8f}, {0.39f, 9.36f, 34.9f, 1.5f}},
+	{B_FORE, {0.39f, 9.36f, 34.9f, 1.4f}, {5.26f, 12.9f, 31.77f, 0.9f}},
+	{B_FORE, {5.26f, 12.9f, 31.77f, 1.f}, {8.2f, 13.4f, 29.4f, 1.2f}},
+};
+#define BODY_WIDE		46.f		// from his middle to the end of what he holds
+#define BODY_SUN_SIDE	512			// the sun's picture of him, texels
+
+static GLuint	body_suntex, body_sunfbo;
+
+static void BodyShape (int n, const float v[4], int bone, float side, float out[4])
+{
+	const float	*m = body.bones[bone].mat, a = body_ent.angles[YAW] * M_PI / 180;
+	float		p[3];
+	int			i;
+
+	for (i = 0; i < 3; i++)
+		p[i] = m[i * 4] * v[0] + m[i * 4 + 1] * v[1] * side + m[i * 4 + 2] * v[2] + m[i * 4 + 3];
+	out[0] = body_ent.origin[0] + cos (a) * p[0] - sin (a) * p[1];
+	out[1] = body_ent.origin[1] + sin (a) * p[0] + cos (a) * p[1];
+	out[2] = body_ent.origin[2] + p[2];
+	out[3] = v[3];
+}
+
+// gl_rmain.c, before the frame's numbers go to the card: what his shadow needs
+void FPA_BodyShade (void)
+{
+	gpuframedata_t	*f = &r_framedata;
+	int				i, k, n = 0;
+
+	f->fpabodyat[3] = 0.f;
+	f->fpabodyhow[0] = f->fpabodyhow[1] = 0;
+	if (!fpa_shadow.value || !BodyReady ())
+		return;
+	VectorCopy (body_ent.origin, f->fpabodyat);
+	f->fpabodyat[2] += 3.f;
+	f->fpabodyat[3] = BODY_WIDE;
+	for (i = 0; i < countof (body_shapes); i++)
+		for (k = 0; k < (body_shapes[i].bone >= B_THIGH ? 2 : 1); k++)
+		{
+			int		bone = body_shapes[i].bone + k * B_SIDE;
+			float	*m = body.bones[bone].mat;
+			if (n * 2 + 2 > countof (f->fpabodyshape) || (!m[0] && !m[1] && !m[2]))		// (arms not his own aren't drawn)
+				continue;
+			BodyShape (n, body_shapes[i].a, bone, k ? -1.f : 1.f, f->fpabodyshape[n * 2]);
+			BodyShape (n, body_shapes[i].b, bone, k ? -1.f : 1.f, f->fpabodyshape[n * 2 + 1]);
+			n++;
+		}
+	f->fpabodyhow[0] = n;
+	if (fpa_shadow.value == 1.f && gl_clipcontrol_able && f->fpasun[3] && f->fpasun[2] > 0.f && q_max (f->fpasuncolor[0], f->fpasuncolor[1]) > 0.002f)
+	{	// across it to the right, up it, and toward the sun (0 to 1, the nearest the sun 1)
+		vec3_t	ahead, right, up, any = {0.f, 0.f, 1.f};
+		float	*m = f->fpabodysun;
+
+		VectorScale (f->fpasun, -1.f, ahead);
+		if (fabsf (ahead[2]) > 0.95f)
+			VectorSet (any, 1.f, 0.f, 0.f);
+		CrossProduct (ahead, any, right);
+		VectorNormalize (right);
+		CrossProduct (right, ahead, up);
+		for (i = 0; i < 3; i++)
+		{
+			m[i * 4] = right[i] / BODY_WIDE;
+			m[i * 4 + 1] = up[i] / BODY_WIDE;
+			m[i * 4 + 2] = -0.5f * ahead[i] / BODY_WIDE;
+			m[i * 4 + 3] = 0.f;
+		}
+		m[12] = -DotProduct (right, f->fpabodyat) / BODY_WIDE;
+		m[13] = -DotProduct (up, f->fpabodyat) / BODY_WIDE;
+		m[14] = 0.5f + 0.5f * DotProduct (ahead, f->fpabodyat) / BODY_WIDE;
+		m[15] = 1.f;
+		f->fpabodyhow[1] = 1;
+	}
+}
+
+// gl_rmain.c, before anything is lit: him and what he holds, as the sun sees them
+void FPA_BodySun (void)
+{
+	entity_t	*ents[2] = {&body_ent, &cl.viewent};
+	GLint		was, view[4];
+	float		mine[16];
+
+	if (!r_framedata.fpabodyhow[1])
+		return;
+	GL_BeginGroup ("fpa body, as the sun sees it");
+	glGetIntegerv (GL_FRAMEBUFFER_BINDING, &was);
+	glGetIntegerv (GL_VIEWPORT, view);
+	if (!body_sunfbo)
+	{
+		glGenTextures (1, &body_suntex);
+		GL_BindNative (GL_TEXTURE28, GL_TEXTURE_2D, body_suntex);
+		GL_ObjectLabelFunc (GL_TEXTURE, body_suntex, -1, "fpa body, as the sun sees it");
+		glTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, BODY_SUN_SIDE, BODY_SUN_SIDE, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		GL_GenFramebuffersFunc (1, &body_sunfbo);
+		GL_BindFramebufferFunc (GL_FRAMEBUFFER, body_sunfbo);
+		GL_FramebufferTexture2DFunc (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, body_suntex, 0);
+		glDrawBuffer (GL_NONE);
+	}
+	GL_BindNative (GL_TEXTURE28, GL_TEXTURE_2D, 0);
+	GL_BindFramebufferFunc (GL_FRAMEBUFFER, body_sunfbo);
+	glViewport (0, 0, BODY_SUN_SIDE, BODY_SUN_SIDE);
+	GL_SetState (GLS_DEFAULT_STATE);
+	glClear (GL_DEPTH_BUFFER_BIT);
+
+	memcpy (mine, r_matviewproj, sizeof (mine));		// (models are placed by this one, not the frame's)
+	memcpy (r_matviewproj, r_framedata.fpabodysun, sizeof (mine));
+	FPA_ShadowModels (ents, 1);
+	if (cl.viewent.model && r_drawviewmodel.value && fpa_body.value < 3.f)
+	{
+		if (FPA_AxeLeft ())		// mirrored
+			glFrontFace (GL_CCW);
+		FPA_ShadowModels (ents + 1, 1);
+		glFrontFace (GL_CW);
+	}
+
+	memcpy (r_matviewproj, mine, sizeof (mine));
+	GL_BindFramebufferFunc (GL_FRAMEBUFFER, was);
+	glViewport (view[0], view[1], view[2], view[3]);
+	GL_BindNative (GL_TEXTURE28, GL_TEXTURE_2D, body_suntex);
+	GL_EndGroup ();
 }
 
 void FPA_BodyStart (void)		// gl_rlight.c, with a map

@@ -119,6 +119,9 @@ void		FPA_BodyStart (void);
 void		FPA_BodyEye (const vec3_t eye);
 float		FPA_BodyArms (void);
 void		FPA_BodyDraw (void);
+void		FPA_BodyShade (void);
+void		FPA_BodySun (void);
+void		FPA_ShadowModels (entity_t **ents, int count);	// r_alias.c
 const void	*FPA_BodyPose (const struct entity_s *e, size_t *size);
 
 // gl_rlight.c

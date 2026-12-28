@@ -956,6 +956,7 @@ void R_UploadFrameData (void)
 	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 0, buf, (GLintptr)ofs, size);
 
 	FPA_SetFrameLightGrid (); // fpa
+	FPA_BodyShade ();
 	GL_Upload (GL_UNIFORM_BUFFER, &r_framedata, sizeof (r_framedata), &buf, &ofs);
 	GL_BindBufferRange (GL_UNIFORM_BUFFER, 0, buf, (GLintptr)ofs, sizeof (r_framedata));
 }
@@ -1928,6 +1929,8 @@ void R_RenderScene (void)
 	R_Clear ();
 
 	S_ExtraUpdate (); // don't let sound get messed up if going slow
+
+	FPA_BodySun (); // fpa: before anything is lit
 
 	R_DrawEntitiesOnList (false); //johnfitz -- false means this is the pass for nonalpha entities
 

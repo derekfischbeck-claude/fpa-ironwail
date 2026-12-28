@@ -778,6 +778,17 @@ void R_DrawAliasModels (entity_t **ents, int count)
 	}
 }
 
+// fpa: their depth alone, for a picture of them from the sun (fpa_body.c)
+void FPA_ShadowModels (entity_t **ents, int count)
+{
+	int		i;
+	fpa_proppass = 0;
+	for (i = 0; i < count; i++)
+		R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
+	R_FlushAliasInstances (false);
+	fpa_proppass = -1;
+}
+
 /*
 =================
 FPA_DrawStill

@@ -330,6 +330,10 @@ NOISE_FUNCTIONS
 "	vec4	FPALand;\n"\
 "	vec4	FPADug[8];\n"\
 "	vec4	FPAOther;\n"\
+"	vec4	FPABodyAt;\n"\
+"	ivec4	FPABodyHow;\n"\
+"	mat4	FPABodySun;\n"\
+"	vec4	FPABodyShape[48];\n"\
 "};\n"\
 "\n"\
 "// how much of a storm's rain falls at o, meters from the middle of it: all inside,\n"\
@@ -1743,6 +1747,63 @@ WORLD_VERTEX_BUFFER
 
 ////////////////////////////////////////////////////////////////
 
+// fpa: wants FRAMEDATA_BUFFER
+#define FPA_BODY_FUNCS \
+"// The player's own body in the light (fpa_body.c FPA_BodyShade): how much of a light toward dir, far\n"\
+"// off, gets by it to p; wide: how far across the light is, by its distance. The sun from a small\n"\
+"// picture of him taken from where it stands, or him as rounded shapes; any other light by the shapes\n"\
+"layout(binding=28) uniform sampler2D FPABodyTex;\n"\
+"float FPA_Body(vec3 p, vec3 dir, float far, float wide)\n"\
+"{\n"\
+"	if (FPABodyAt.w <= 0.)\n"\
+"		return 1.;\n"\
+"	vec3 o = FPABodyAt.xyz - p;\n"\
+"	float t = dot(o, dir), v = 1.;\n"\
+"	vec3 off = o - dir * t;\n"\
+"	float r = FPABodyAt.w + max(t, 0.) * wide;\n"\
+"	if (t < -FPABodyAt.w || t > far + FPABodyAt.w || dot(off, off) > r * r)\n"\
+"		return 1.;\n"\
+"	int shapes = FPABodyHow.x;\n"\
+"	if (FPABodyHow.y != 0 && far > 1e5)\n"\
+"	{\n"\
+"		vec3 m = (FPABodySun * vec4(p, 1.)).xyz;\n"\
+"		vec2 at = m.xy * 0.5 + 0.5;\n"\
+"		float one = 0.5 / FPABodyAt.w, deep = 0., n = 0., gone = 0.;	// a unit across the picture, and deep in it\n"\
+"		float near = max(m.z + 0.4 * one, 1e-4);	// (nothing there: 0)\n"\
+"		for (int i = 0; i < 12; i++)\n"\
+"		{	// what stands there, and how far off\n"\
+"			float a = float(i) * 2.39996, d = textureLod(FPABodyTex, at + sqrt((float(i) + 0.5) / 12.) * vec2(cos(a), sin(a)) * one * 1.2, 0.).r;\n"\
+"			if (d > near)\n"\
+"				deep += d - m.z, n += 1.;\n"\
+"		}\n"\
+"		float soft = max(deep / max(n, 1.) * wide, 0.3 * one);\n"\
+"		for (int i = 0; i < 16 && n > 0.; i++)\n"\
+"		{\n"\
+"			float a = float(i) * 2.39996;\n"\
+"			gone += step(near, textureLod(FPABodyTex, at + sqrt((float(i) + 0.5) / 16.) * vec2(cos(a), sin(a)) * soft, 0.).r);\n"\
+"		}\n"\
+"		v = 1. - gone / 16.;\n"\
+"		shapes = 2;	// only his neck and head, which the model lacks\n"\
+"	}\n"\
+"	for (int i = 0; i < shapes; i++)\n"\
+"	{	// where the way to the light comes nearest to it\n"\
+"		vec4 a = FPABodyShape[i * 2], b = FPABodyShape[i * 2 + 1];\n"\
+"		vec3 ba = b.xyz - a.xyz, pa = p - a.xyz;\n"\
+"		float bb = dot(ba, ba), bd = dot(ba, dir), pd = dot(pa, dir), pb = dot(pa, ba);\n"\
+"		float s = clamp((pb - pd * bd) / max(bb - bd * bd, 1e-3), 0., 1.), k = clamp(s * bd - pd, 0., far);\n"\
+"		s = clamp((pb + k * bd) / bb, 0., 1.);\n"\
+"		float e = max(k * wide, 0.3), d = length(pa + dir * k - ba * s) - mix(a.w, b.w, s);\n"\
+"		v = min(v, smoothstep(-e, e, d));\n"\
+"	}\n"\
+"	return v;\n"\
+"}\n"\
+"float FPA_BodyLamp(vec3 p, vec3 lamp, float minlight)	// a lamp, a fire, a torch; the player's own light (minlight < 0) is in his hand\n"\
+"{\n"\
+"	vec3 to = lamp - p;\n"\
+"	float d = max(length(to), 1e-3);\n"\
+"	return minlight < 0. ? 1. : FPA_Body(p, to / d, d, 2.5 / max(d, 3.));\n"\
+"}\n"
+
 // fpa: remembered light, for the world shader and the spots' (fpa_spots_compute_shader)
 #define FPA_REMEMBER_FUNCS \
 "uvec4 fpa_mem = uvec4(0u, 0u, ~0u, ~0u);\n"\
@@ -1956,7 +2017,7 @@ WORLD_VERTEX_BUFFER
 "	vec3	pos;\n"\
 "	uint	normal;\n"\
 "	uint	sunmoon;	// the frame it was learned | the sun | the moon (FPA_REMEMBER_FUNCS)\n"\
-"	uint	fixedA, fixedB;	// eight fixed lights\n"\
+"	uint	fixedA, fixedB;	// eight fixed lights (on snow fixedB is what the player's body leaves of the light)\n"\
 "	uint	open;		// to the sky straight above: 0, 1, 2 not known\n"\
 "};\n"\
 "layout(std430, binding=4) restrict coherent buffer FPASpotBuffer\n"\
@@ -5535,6 +5596,7 @@ FPA_SPOTS_BUFFER
 "#define FPA_REMEMBER 1\n"
 "#define FPA_ROUGH 1\n"
 FPA_REMEMBER_FUNCS
+FPA_BODY_FUNCS
 "layout(binding=8) uniform sampler2D FPASnowTex;\n"
 FPA_OFF_WALL
 "layout(local_size_x=64) in;\n"
@@ -5579,6 +5641,25 @@ FPA_OFF_WALL
 "		vec3 bounce = FPAProbeSize.w != 0 ? FPA_Bounce(p + FPA_OffWall(p.xy), normalize(n + vec3(0., 0., 1.))) * FPABounce.x : vec3(0.);	// more of the sky than of what stands beside: that is snow too\n"
 "		uvec3 b = uvec3(sqrt(clamp(bounce, 0., 1.)) * 1023. + 0.5);\n"
 "		FPASpotLight[slot] = b.r | b.g << 10 | b.b << 20;\n"
+"		// what the player's body leaves of the sun, the moon and the lamps, where other ground keeps its lamps\n"
+"		vec4 body = vec4(FPA_Body(p + n * 0.5, FPASun.xyz, 1e6, 0.0175), FPA_Body(p + n * 0.5, FPAMoon.xyz, 1e5, 0.0175), 1., 1.);\n"
+"		float all_ = 0., left = 0., least = 1.;\n"
+"		for (uint j = 0u; j < NumLights; j++)\n"
+"			if (distance(p, Lights[j].origin) < Lights[j].radius)\n"
+"				least = min(least, FPA_BodyLamp(p + n * 0.5, Lights[j].origin, Lights[j].minlight));\n"
+"		for (uint j = 0u; j < NumLights && least < 1.; j++)\n"
+"		{\n"
+"			Light l = Lights[j];\n"
+"			float d = distance(p, l.origin);\n"
+"			if (d >= l.radius || FPA_Blocked(l.origin, p + n * 2.))\n"
+"				continue;\n"
+"			float v = (l.minlight < 0. ? FPA_FlameFall(p - l.origin, p, l.radius, 0.) : FPA_LampFall(d, l.radius)) * (l.color.r + l.color.g + l.color.b);\n"
+"			all_ += v;\n"
+"			left += v * FPA_BodyLamp(p + n * 0.5, l.origin, l.minlight);\n"
+"		}\n"
+"		if (all_ > 0.)\n"
+"			body.z = left / all_;\n"
+"		FPASpots[slot].fixedB = packUnorm4x8(body);\n"
 "		return;\n"
 "	}\n"
 "	float own = prop == 0u ? 0. : prop == 1u ? 2. : 9.;\n"
@@ -5600,15 +5681,15 @@ FPA_OFF_WALL
 "		if (v <= 0.)\n"
 "			continue;\n"
 "		// fixed lights are numbered from 0.001 on (R_PushDlights)\n"
-"		light += v * l.color * FPA_From(l.origin, p + n + (own > 0. ? (l.origin - p) * min(own / max(length(l.origin - p), 1e-3), 0.5) : vec3(0.)), l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
+"		light += FPA_BodyLamp(p + n, l.origin, l.minlight) * v * l.color * FPA_From(l.origin, p + n + (own > 0. ? (l.origin - p) * min(own / max(length(l.origin - p), 1e-3), 0.5) : vec3(0.)), l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
 "	}\n"
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		float ds = dot(FPASun.xyz, n), dm = dot(FPAMoon.xyz, n);\n"
 "		if (ds > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002)\n"
-"			light += FPASunColor.rgb * ds * FPA_Sky(0u, p + n + FPASun.xyz * own, FPASun.xyz);\n"
+"			light += FPASunColor.rgb * ds * FPA_Sky(0u, p + n + FPASun.xyz * own, FPASun.xyz) * FPA_Body(p + n * 0.5, FPASun.xyz, 1e6, 0.0175);\n"
 "		if (dm > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
-"			light += FPAMoonColor.rgb * dm * FPA_Sky(8u, p + n + FPAMoon.xyz * own, FPAMoon.xyz);\n"
+"			light += FPAMoonColor.rgb * dm * FPA_Sky(8u, p + n + FPAMoon.xyz * own, FPAMoon.xyz) * FPA_Body(p + n * 0.5, FPAMoon.xyz, 1e5, 0.0175);\n"
 "		float open = 1.;\n"
 "		if (prop != 0u && FPASunColor.w > 0.)\n"
 "		{\n"
@@ -6600,6 +6681,9 @@ FPA_FIND_SPOT
 "	vec3 moon = seen.y < 128u ? vec3(float(seen.y) / 127.) : seen.y == 255u ? vec3(1.) : float(seen.y - 128u) / 126. * vec3(0.952, 1., 0.833);\n"
 "	vec3 bounce = vec3(uvec3(light, light >> 10, light >> 20) & 1023u) / 1023.;\n"
 "	bounce *= bounce;\n"
+"	vec4 body = unpackUnorm4x8(FPASpots[slot].fixedB);	// what he leaves of it: of the sun, the moon, the lamps\n"
+"	sun *= body.x;\n"
+"	moon *= body.y;\n"
 "#else\n"
 "	vec3 p = in_pos + n * 2.;\n"
 "	vec3 sun = max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(p) ? FPA_Tint : vec3(0.);\n"
@@ -6623,6 +6707,9 @@ FPA_FIND_SPOT
 "		vec3 from = normalize(in_from + vec3(0., 0., max(1. - length(in_from), 0.) + 1e-3));\n"
 "		vec2 ndl = vec2(dot(from, n), dot(from, flat_));\n"
 "		vec3 dyn = in_dyn * mix(FPA_Facing(ndl.x), FPA_Facing(ndl.y), 0.45);\n"
+"#if FPA_SPOTS == 1\n"
+"		dyn *= body.z;\n"
+"#endif\n"
 "		total += max(min(dyn, 1. - total), 0.);\n"
 "	}\n"
 "	// the open sky lights what faces up best, so drifts show even in flat light\n"
@@ -6665,6 +6752,7 @@ FPA_FIND_SPOT
 
 static const char fpa_grasslight_compute_shader[] =
 FRAMEDATA_BUFFER
+FPA_BODY_FUNCS
 LIGHT_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
@@ -6710,7 +6798,7 @@ FPA_OFF_WALL
 "		else\n"
 "			v = FPA_LampFall(d, l.radius);\n"
 "		if (v > 0.)\n"
-"			light += v * l.color * FPA_From(l.origin, p, l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
+"			light += FPA_BodyLamp(p, l.origin, l.minlight) * v * l.color * FPA_From(l.origin, p, l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
 "	}\n"
 "	float sun = 0.;\n"
 "	if (FPASun.w != 0.)\n"
@@ -6718,7 +6806,7 @@ FPA_OFF_WALL
 "		if (FPASun.z > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_Sky(0u, p, FPASun.xyz) != vec3(0.))\n"
 "			sun = 1.;\n"
 "		if (FPAMoon.z > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_Sky(8u, p, FPAMoon.xyz) != vec3(0.))\n"
-"			light += FPAMoonColor.rgb * FPAMoon.z;\n"
+"			light += FPAMoonColor.rgb * FPAMoon.z * FPA_Body(p, FPAMoon.xyz, 1e5, 0.0175);\n"
 "	}\n"
 "	if (fpa_learned || Job.w > 0.)\n"
 "		imageStore(FPAGrassKept, c, FPA_Kept(kept.x));\n"
@@ -6756,6 +6844,7 @@ FPA_OFF_WALL
 
 static const char fpa_grass_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_BODY_FUNCS
 FPA_LAND_READ
 "layout(std430, binding=2) restrict readonly buffer FPAPatchBuffer\n"
 "{\n"
@@ -6909,7 +6998,7 @@ FPA_BLADE_FUNCS
 "		vec3 eye = normalize(p - EyePos), n = vec3(-face.y, face.x, 0.6);\n"
 "		float ds = mix(max(FPASun.z, 0.), abs(dot(normalize(n), FPASun.xyz)), 0.4);\n"
 "		ds += 0.45 * t * pow(max(dot(eye, FPASun.xyz), 0.), 3.);\n"
-"		l += FPASunColor.rgb * ds * light.a;\n"
+"		l += FPASunColor.rgb * ds * light.a * FPA_Body(p, FPASun.xyz, 1e6, 0.0175);\n"
 "		l += vec3(0.8, 0.85, 1.) * FPASunColor.w * 0.8;\n"
 "	}\n"
 "	out_color = c3 * min(l, vec3(1.)) * 2.;\n"
@@ -6960,6 +7049,7 @@ static const char fpa_box_fragment_shader[] =
 // straws, each made here as a blade of grass is; the grass's fragment shader draws them
 static const char fpa_strawlight_compute_shader[] =
 FRAMEDATA_BUFFER
+FPA_BODY_FUNCS
 LIGHT_BUFFER
 FPA_GRID_FUNCS
 FPA_PROBE_READ
@@ -7001,7 +7091,7 @@ FPA_KEPT_FUNCS
 "			v = FPA_LampFall(d, l.radius);\n"
 "		v *= min(1., 0.35 + face);\n"
 "		if (v > 0.)\n"
-"			light += v * l.color * FPA_From(l.origin, p + to * (min(OWN, d * 0.5) / max(d, 1e-3)), l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
+"			light += FPA_BodyLamp(p, l.origin, l.minlight) * v * l.color * FPA_From(l.origin, p + to * (min(OWN, d * 0.5) / max(d, 1e-3)), l.minlight > 0. && l.minlight < 0.5 ? int(l.minlight * 1000. + 0.5) - 1 : -1);\n"
 "	}\n"
 "	float sun = 0.;\n"
 "	if (FPASun.w != 0.)\n"
@@ -7021,6 +7111,7 @@ FPA_KEPT_FUNCS
 
 static const char fpa_straw_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_BODY_FUNCS
 "struct Corner { vec4 at, n; };\n"
 "layout(std430, binding=2) restrict readonly buffer FPACornerBuffer { Corner Corners[]; };\n"
 "layout(std430, binding=3) restrict readonly buffer FPAStrawLightBuffer { vec4 StrawLight[]; };\n"
@@ -7112,7 +7203,7 @@ FPA_BLADE_FUNCS
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		vec3 m = normalize(n + cross(way, n) * (r.z - 0.5) * 1.1 - way * (up - 0.1));	// its own face\n"
-"		l += FPASunColor.rgb * (max(dot(m, FPASun.xyz), 0.) * 0.9 + 0.1) * light.a;\n"
+"		l += FPASunColor.rgb * (max(dot(m, FPASun.xyz), 0.) * 0.9 + 0.1) * light.a * FPA_Body(at.xyz, FPASun.xyz, 1e6, 0.0175);\n"
 "	}\n"
 "	out_color = straw * min(l, vec3(1.)) * 2.;\n"
 "	out_grain = vec2(run, q.w * 64. + r.x);\n"
@@ -7125,6 +7216,7 @@ FPA_BLADE_FUNCS
 // stalks, leaves, and heads that lie, stand or hang; it stands among the blades and sways as they do
 static const char fpa_flower_vertex_shader[] =
 FRAMEDATA_BUFFER
+FPA_BODY_FUNCS
 FPA_LAND_READ
 "#define PIECES 14\n"
 "struct Square { vec2 at; uint what; float tall; };	// a plant's square, its middle; kind (6 bits) and which plant in it, open, grown, root, a byte each; the grass's height there, meters\n"
@@ -7252,7 +7344,7 @@ FPA_BLADE_FUNCS
 "	if (FPASun.w != 0.)\n"
 "	{\n"
 "		float ds = mix(max(FPASun.z, 0.), abs(dot(n, FPASun.xyz)), 0.45) + 0.3 * pow(max(dot(to, FPASun.xyz), 0.), 3.);\n"
-"		l += FPASunColor.rgb * ds * light.a;\n"
+"		l += FPASunColor.rgb * ds * light.a * FPA_Body(p, FPASun.xyz, 1e6, 0.0175);\n"
 "		l += vec3(0.8, 0.85, 1.) * FPASunColor.w * 0.8;\n"
 "	}\n"
 "	out_light = min(l, vec3(1.)) * 2. * shade * (0.9 + 0.2 * q.y);\n"

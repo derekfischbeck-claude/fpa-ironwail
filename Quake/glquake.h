@@ -490,6 +490,10 @@ typedef struct gpuframedata_s {
 	float	fpaland[4];				// fpa: the land's first corner (x, y), units a square (0: the map has none)
 	float	fpadug[8][4];			// fpa: where land was dug or laid of late: its middle; the light's tick then, and 65536 for every 8 units it reaches (gl_rlight.c FPA_LandRelight)
 	float	fpaother[4];			// fpa: the light's grid before this one, or the one being made: its corners (gl_rlight.c FPA_GrassGrows)
+	float	fpabodyat[4];			// fpa: the player's body, for its shadow (fpa_body.c FPA_BodyShade): its middle, how far it reaches (0: none)
+	int		fpabodyhow[4];			// fpa: how many rounded shapes it is; 1 when the sun's picture of it is there
+	float	fpabodysun[16];			// fpa: from the world to that picture
+	float	fpabodyshape[48][4];	// fpa: each shape its two ends, how thick at each
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
