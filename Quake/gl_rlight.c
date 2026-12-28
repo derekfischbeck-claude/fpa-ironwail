@@ -1405,15 +1405,20 @@ static void FPA_LightClock (void)
 }
 
 // The card stops for the longest ray of each job, however little of it there is, and the driver has
-// the drawing wait for it, so the jobs take turns, every other frame one of them: 0 probes, 1 haze, 2 grass, 3 straw, 4 water.
+// the drawing wait for it, so the jobs normally take turns: 0 probes, 1 haze, 2 grass, 3 straw, 4 water.
 // The part of a round that job has to do now: 0 when it isn't its turn
 #define FPA_LIGHT_TURNS	12
 float FPA_LightShare (int job)
 {
 	static double	at[FPA_LIGHT_TURNS];
 	float			share;
+	qboolean		due = r_framecount % FPA_LIGHT_TURNS == job * 2;
 
-	if (r_framecount % FPA_LIGHT_TURNS != job * 2 && fpa_lightrush <= FPA_RUSH - 17)
+	// A fast-changing sky can queue over 10000 probes in twelve frames.
+	// Give a large batch an earlier turn without adding work to a quiet sky.
+	if (job == 0 && !fpa_lightrush && r_framecount % 3 == 0 && fpa_lightrounds - at[0] >= 1. / 48.)
+		due = true;
+	if (!due && fpa_lightrush <= FPA_RUSH - 17)
 		return 0.f;
 	share = q_min (fpa_lightrounds - at[job], 1.);
 	if (fpa_lightrush && fpa_lightrush <= FPA_RUSH - 17 && job > 1)	// all of what the probes light, while they settle, or it would show how far it is
@@ -3921,15 +3926,55 @@ static void FPA_StateCopy (fpastate_t *s, int way)	// 0 out of this thread's, 1 
 		Sys_Error ("FPA_StateCopy: %d bytes", (int) (b - s->b));
 }
 
-static void FPA_StateFree (void)
+// Releasing the old grid's large allocations can take a frame. Only the CPU
+// storage changes hands. The renderer still owns and deletes every texture.
+static SDL_Thread *fpa_releasing;
+
+static void FPA_ReleaseJoin (void)
 {
+	if (fpa_releasing)
+	{
+		SDL_WaitThread (fpa_releasing, NULL);
+		fpa_releasing = NULL;
+	}
+}
+
+static int FPA_ReleaseGrid (void *state)
+{
+	if (state)
+	{
+		SDL_SetThreadPriority (SDL_THREAD_PRIORITY_LOW);
+		FPA_StateCopy ((fpastate_t *) state, 1);
+	}
 	FPA_GroundFree (&fpa_ground);
 #define X(v) free (v); v = NULL;
 	FPA_OWNED (X)
 #undef X
+	return 0;
+}
+
+static void FPA_StateFree (qboolean later)
+{
+	static fpastate_t retired;
+
 #define X(v) if (v) GL_DeleteNativeTexture (v); v = 0;
 	FPA_ON_CARD (X)
 #undef X
+	if (later)
+	{
+		FPA_ReleaseJoin ();
+		FPA_StateCopy (&retired, 0);
+		fpa_releasing = SDL_CreateThread (FPA_ReleaseGrid, "FPA release grid", &retired);
+		if (fpa_releasing)
+		{
+			memset (&fpa_ground, 0, sizeof (fpa_ground));
+#define X(v) v = NULL;
+			FPA_OWNED (X)
+#undef X
+			return;
+		}
+	}
+	FPA_ReleaseGrid (NULL);
 }
 
 // what is set aside is of no more use
@@ -3939,7 +3984,7 @@ static void FPA_HomeForget (void)
 		return;
 	fpa_home.there = false;
 	FPA_StateCopy (&fpa_aside, 2);
-	FPA_StateFree ();
+	FPA_StateFree (false);
 	FPA_StateCopy (&fpa_aside, 2);
 }
 
@@ -4025,7 +4070,7 @@ static void FPA_ApartDrop (void)
 	SDL_AtomicSet (&fpa_drop, 1);
 	FPA_ApartJoin ();
 	FPA_StateCopy (&fpa_other, 2);
-	FPA_StateFree ();
+	FPA_StateFree (false);
 	FPA_StateCopy (&fpa_other, 2);
 	fpa_new.doing = 0;
 }
@@ -4035,6 +4080,7 @@ void FPA_ApartStop (void)
 {
 	FPA_HomeForget ();
 	FPA_ApartDrop ();
+	FPA_ReleaseJoin ();
 }
 
 static void FPA_GridUniforms (void)
@@ -4511,21 +4557,28 @@ static void FPA_ApartFrame (int season, qboolean send)
 }
 
 // the part of a texture that lies in both grids, from the old one's: org and size in texels; rim: so many round the old one's edge left out
-static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each, int rim)
+static qboolean FPA_Overlap (const int *old, const int *now, const int *oldsize, const int *size, int rim, int *a, int *b, int *n)
 {
-	int		k, a[3], b[3], n[3];
+	int		k;
 
-	if (!from || !to)
-		return;
 	for (k = 0; k < 3; k++)
 	{
 		int		lo = q_max (old[k] + rim, now[k]), hi = q_min (old[k] + oldsize[k] - rim, now[k] + size[k]);
 		if (hi <= lo)
-			return;
+			return false;
 		a[k] = lo - old[k];
 		b[k] = lo - now[k];
 		n[k] = hi - lo;
 	}
+	return true;
+}
+
+static void FPA_Carry (GLuint from, GLuint to, GLenum target, const int *old, const int *now, const int *oldsize, const int *size, int each, int rim)
+{
+	int		a[3], b[3], n[3];
+
+	if (!from || !to || !FPA_Overlap (old, now, oldsize, size, rim, a, b, n))
+		return;
 	GL_CopyImageSubDataFunc (from, target, 0, a[0] * each, a[1], a[2], to, target, 0, b[0] * each, b[1], b[2], n[0] * each, n[1], n[2]);
 }
 
@@ -4570,17 +4623,19 @@ static void FPA_ApartTake (void)
 	if (fpa_numgrasspatches && old.ground.q > fpa_ground.q)
 		FPA_GroundNow ();	// a quarter of a day has gone by meanwhile
 	FPA_Carry (old.probes, fpa_probetexture, GL_TEXTURE_3D, old.porg, porg, old.psize, fpa_probesize, 6, 1);	// (those on its rim stood in what it took for sky: no light)
-	for (i = 0; i < fpa_numprobes; i++)
-	{	// light there already is at rest
-		int		q[3] = {fpa_probelist[i] % fpa_probesize[0], fpa_probelist[i] / fpa_probesize[0] % fpa_probesize[1], fpa_probelist[i] / (fpa_probesize[0] * fpa_probesize[1])};
-		for (k = 0; k < 3; k++)
-			if ((q[k] += porg[k] - old.porg[k]) < 1 || q[k] >= old.psize[k] - 1)
-				break;
-		if (k == 3)
-			fpa_probelit[fpa_probelist[i]] = old.lit[q[0] + old.psize[0] * (q[1] + old.psize[1] * q[2])];
-		else if (fpa_new.kept)
-			fpa_probelit[fpa_probelist[i]] = 0;	// as it was when they left: worked out once more, as if it were new
-		fpa_stirred[i] = fpa_probeframe;
+	if (fpa_numprobes)
+	{	// Carry the flags in the same rows as the texture, without unpacking each probe number.
+		int		a[3], b[3], span[3], z;
+
+		if (fpa_new.kept)
+			memset (fpa_probelit, 0, (size_t) fpa_probesize[0] * fpa_probesize[1] * fpa_probesize[2]);
+		if (old.lit && FPA_Overlap (old.porg, porg, old.psize, fpa_probesize, 1, a, b, span))
+			for (z = 0; z < span[2]; z++)
+				for (y = 0; y < span[1]; y++)
+					memcpy (fpa_probelit + b[0] + fpa_probesize[0] * (b[1] + y + fpa_probesize[1] * (b[2] + z)),
+						old.lit + a[0] + old.psize[0] * (a[1] + y + old.psize[1] * (a[2] + z)), span[0]);
+		for (i = 0; i < fpa_numprobes; i++)
+			fpa_stirred[i] = fpa_probeframe;
 	}
 	x0 = q_max (old.org[0], org[0]); x1 = q_min (old.org[0] + old.size[0], org[0] + fpa_gridsize[0]);
 	y0 = q_max (old.org[1], org[1]); y1 = q_min (old.org[1] + old.size[1], org[1] + fpa_gridsize[1]);
@@ -4644,7 +4699,7 @@ static void FPA_ApartTake (void)
 	else
 	{
 		FPA_StateCopy (&fpa_other, 2);
-		FPA_StateFree ();
+		FPA_StateFree (true);
 		FPA_StateCopy (&fpa_other, 2);
 	}
 	FPA_PropsTake (fpa_new.season);
