@@ -48,6 +48,7 @@ float		FPA_SwingFraction (float *strike);	// the swing's progress for the weapon
 qboolean	FPA_ThingPose (entity_t *e, int numframes, int *a, int *b, float *blend);	// a monster model's pose
 int			FPA_Lights (float (*out)[8], int max, qboolean steady);	// gl_rlight.c: the lights standing in the level, nearest first, as gpulight_t: place, radius, color, falloff
 int			FPA_PieceLights (float (*out)[8], int max);	// and of smashed torches still burning
+qboolean	FPA_OpenAir (void);		// gl_rlight.c: this map lies under the open sky (no dungeon level or cave)
 int			FPA_LightTable (float (*pos)[4], float (*color)[4], int max);	// gl_rlight.c: every light standing in the level by its number: place and reach (0: none), color now
 qboolean	FPA_Crowns (float *out, int nx, int ny, const vec3_t origin, float cell, qboolean all);	// gl_rlight.c: what the props' leaves and branches keep off, by the column
 void		FPA_PlantsLoad (const char *mapname);	// gl_rlight.c: a map's own trees, bushes and stones

@@ -877,7 +877,7 @@ NOISE_FUNCTIONS
 "{\n"\
 "	vec3 uvw = ((p + n * 4.) - FPAGrid.xyz) / (FPAGrid.w * vec3(FPAGridSize.xyz));\n"\
 "	float occ = texture(FPAOccTex, uvw).r;\n"\
-"	return clamp(1. - (occ - 0.4) * 2., 0., 1.);\n"\
+"	return clamp(1. - (occ - 0.4) * 2., 0.2, 1.);\n"\
 "}\n"\
 "// a cut in a trunk is smaller than the grid can tell from wood: where no light is found at all, that\n"\
 "// of the air beside it, as much as gets in\n"\
@@ -3209,7 +3209,7 @@ FPA_GROUND_LOOKS
 "	float hid = 0.;\n"
 "	for (int i = 0; i < 6; i++)\n"
 "		hid += min(max(max((FPA_Land(p.xy + way[i] * 9.).x - p.z) / 9., (FPA_Land(p.xy + way[i] * 20.).x - p.z) / 20.), 0.), 1.2);\n"
-"	return 1. / (1. + 0.45 * hid);\n"
+"	return 1. / (1. + 0.2 * hid);\n"
 "}\n"
 "// how a spot of it faces: bare ground is rough\n"
 "vec3 FPA_LandFront(vec2 xy, vec2 slope)\n"
@@ -3226,7 +3226,7 @@ FPA_GROUND_LOOKS
 "	}\n"
 "	vec4 m = FPA_LandGround(xy);\n"
 "	vec2 rough = (vec2(FPA_SnowHash(floor(xy)), FPA_SnowHash(floor(xy) + 57.)) - 0.5) * 0.35 + (vec2(FPA_SnowNoise(xy / 3.), FPA_SnowNoise(xy / 3. + 23.)) - 0.5) * 0.5;\n"
-"	return normalize(vec3(-slope + rough * clamp(m.r + 0.45 * m.g + 1.2 * m.b, 0., 1.), 1.));\n"
+"	return normalize(vec3(-slope + rough * clamp(m.r + 0.45 * m.g + 1.2 * m.b, 0., 1.) * (1. - 0.7 * dug), 1.));	// (dug, its clods are its roughness)\n"
 "}\n"
 "#endif\n"
 "void main()\n"
@@ -3400,7 +3400,7 @@ FPA_FIND_SPOT
 "			float deep = fpa_l.w - fpa_l.x, high;\n"
 "			vec2 fine = (floor((fpa_front.z > 0.6 ? in_pos.xy : g + vec2(0., in_pos.z - fpa_pos.z)) * 2.) + 0.5) / 2.;	// half a unit a dot\n"
 "			high = FPA_Clods(fine);\n"
-"			vec3 c = result.rgb * mix(1.05, 0.72, smoothstep(0., 9., deep)) * (0.6 + 0.58 * smoothstep(0.1, 1.5, high)) * (0.86 + 0.28 * FPA_SnowHash(fine * 2. + 5.));\n"
+"			vec3 c = result.rgb * mix(1.05, 0.82, smoothstep(0., 9., deep)) * (0.6 + 0.58 * smoothstep(0.1, 1.5, high)) * (0.86 + 0.28 * FPA_SnowHash(fine * 2. + 5.));\n"
 "			float rim = smoothstep(0.2, 0.7, deep + n * 0.8) * (1. - smoothstep(1.1, 2.2, deep + n * 0.8)) * clamp(1.3 - m.r - m.g - m.b + 0.35, 0., 1.);\n"
 "			c = mix(c, vec3(0.085, 0.072, 0.045) * (0.7 + 0.7 * FPA_SnowHash(floor(g) + 63.)), rim * 0.75);\n"
 "			result.rgb = mix(result.rgb, c * FPA_InHole(fpa_pos), dug);\n"
@@ -3415,7 +3415,7 @@ FPA_FIND_SPOT
 "		{\n"
 "			float rise = mix(20., 5., clamp(m.g + m.b, 0., 1.)) * (0.8 + 0.4 * n), over = -calm.w;\n"
 "			fpa_soaked = dug * smoothstep(rise, rise * 0.35, over);\n"
-"			result.rgb *= mix(vec3(1.), vec3(0.60, 0.56, 0.52), fpa_soaked);\n"
+"			result.rgb *= mix(vec3(1.), vec3(0.74, 0.69, 0.64), fpa_soaked);\n"
 "		}\n"
 "		if (w.x > fpa_pos.z - 2.9)\n"
 "			result.rgb *= mix(1., 0.62, smoothstep(-2.8, 0.2, w.x - fpa_pos.z + (n - 0.5) * 2.) * max(max(k.r, k.g), max(k.b, 0.4)));\n"
@@ -3658,6 +3658,17 @@ FPA_FIND_SPOT
 "	result.rgb *= total_light;\n"
 "#endif\n"
 "	result.rgb += fullbright;\n"
+"#if FPA_LAND\n"
+"	if (fpa_soaked > 0.)\n"
+"	{	// wet earth shines, clod by clod: the sky at a slant, and the sun\n"
+"		vec3 v = normalize(in_pos - EyePos), up = normalize(fpa_front + 0.25 * vec3(FPA_SnowHash(floor(fpa_pos.xy) + 7.) - 0.5, FPA_SnowHash(floor(fpa_pos.xy) + 31.) - 0.5, 0.)), r = reflect(v, up);\n"
+"		float wet = fpa_soaked * (0.35 + 0.65 * FPA_SnowHash(floor(in_pos.xy * 2.) + 3.));\n"
+"		result.rgb += total_light * vec3(0.8, 0.9, 1.) * wet * (0.03 + 0.5 * pow(1. - max(dot(-v, up), 0.), 4.)) * smoothstep(-0.1, 0.3, r.z);\n"
+"		float glint = pow(max(dot(r, FPASun.xyz), 0.), 40.) * step(0., FPASun.z) * wet;\n"
+"		if (glint > 0.02 && FPA_SunVisible(fpa_pos + fpa_front))\n"
+"			result.rgb += FPASunColor.rgb * glint * 0.3;\n"
+"	}\n"
+"#endif\n"
 "	result = clamp(result, 0.0, 1.0);\n"
 "	result.rgb = ApplyFog(result.rgb, in_pos - EyePos);\n"
 "\n"

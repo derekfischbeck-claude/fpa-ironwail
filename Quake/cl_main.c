@@ -59,6 +59,7 @@ cvar_t	cl_confirmquit = {"cl_confirmquit", "2", CVAR_ARCHIVE}; // 0=off; 1=simpl
 // LIGHT_2, Lantern LIGHT_3: object.txt). Set by hand for now; the Angband
 // server will set it from the player's real light.
 cvar_t	fpa_carried_light = {"fpa_carried_light", "2", CVAR_NONE};
+cvar_t	fpa_inhand = {"fpa_inhand", "0", CVAR_NONE};	// for testing, 1: it is in the hand, so it lights the open world too
 
 client_static_t	cls;
 client_state_t	cl;
@@ -581,6 +582,8 @@ fades to nothing half a square past that (128 units a square), and is as
 bright close in whatever its reach (a dynamic light's brightness grows with
 its radius, so the color is scaled down). A torch (light 2 or less)
 flickers; a lantern burns steady.
+Only in dungeons and caves: under the open sky nobody glows, one must hold a
+torch or a lantern there (user, 2026-12-28; nothing can be held yet).
 ===============
 */
 static void CL_CarriedLight (void)
@@ -590,7 +593,7 @@ static void CL_CarriedLight (void)
 	float		light = fpa_carried_light.value;
 	vec3_t		forward, right, up;
 
-	if (light <= 0 || cls.signon != SIGNONS || !cl.viewentity)
+	if (light <= 0 || (FPA_OpenAir () && !fpa_inhand.value) || cls.signon != SIGNONS || !cl.viewentity)
 		return;
 	ent = &cl_entities[cl.viewentity];
 	dl = CL_AllocDlight (cl.viewentity);
@@ -1138,6 +1141,7 @@ void CL_Init (void)
 
 	Cvar_RegisterVariable (&cl_name);
 	Cvar_RegisterVariable (&fpa_carried_light); // fpa
+	Cvar_RegisterVariable (&fpa_inhand); // fpa
 	Cvar_RegisterVariable (&cl_color);
 	Cvar_RegisterVariable (&cl_upspeed);
 	Cvar_RegisterVariable (&cl_forwardspeed);

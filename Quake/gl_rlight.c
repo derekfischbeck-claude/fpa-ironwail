@@ -165,6 +165,7 @@ cvar_t	fpa_glow = {"fpa_glow", "1", CVAR_NONE};		// how much bright windows and 
 // (THREAD_LOCAL), so another thread can make a whole new one while this one is used (FPA_ApartFrame).
 static int		fpa_kept[4];			// the columns of the grid being made that the one in use has too: first x, y, past the last
 static vec3_t	fpa_homebox[2];			// the grid as the map is loaded: the farm's
+static float	fpa_homeground;			// fpa_gridground there
 static float	fpa_meadowgoal[2], fpa_meadow[4] = {0.f, 0.f, -1.f, 0.f};	// the grass on the whole: how brown, how much it covers, how dead
 static THREAD_LOCAL qboolean	fpa_apart;	// this is that thread: nothing goes to the card from here
 static THREAD_LOCAL GLuint	fpa_gridtexture;
@@ -2655,6 +2656,13 @@ static void FPA_TreadSend (void)
 	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
 }
 
+static qboolean	fpa_openair;
+
+qboolean FPA_OpenAir (void)
+{
+	return fpa_openair;
+}
+
 static void FPA_TreadLevel (qboolean open, float ground)
 {
 	float	w = fpa_gridsize[0] * FPA_GRID_CELL, h = fpa_gridsize[1] * FPA_GRID_CELL;
@@ -2666,6 +2674,7 @@ static void FPA_TreadLevel (qboolean open, float ground)
 	memset (fpa_treadused, 0, sizeof (fpa_treadused));
 	if (!fpa_apart)
 		memset (fpa_pressed, 0, sizeof (fpa_pressed));
+	fpa_openair = open;
 	fpa_treadground = ground;
 	fpa_treaddepth = 0.f;
 	fpa_treadsnow = false;
@@ -4217,10 +4226,30 @@ static qboolean FPA_ApartHomeward (const float to[2])
 	return false;
 }
 
+// how low and how high a grid of the wide land reaches, where the player stands at x, y; and how high its ground lies
+static float FPA_GridReach (vec3_t box[2], float px, float py)
+{
+	float	low = 1e6f, high = -1e6f, ground, x, y;
+
+	for (y = box[0][1]; y <= box[1][1]; y += 32.f)
+		for (x = box[0][0]; x <= box[1][0]; x += 32.f)
+		{
+			float	z = FPA_LandZ (x, y);
+			if (z == FPA_NO_LAND)
+				continue;
+			low = q_min (low, z);
+			high = q_max (high, z);
+		}
+	ground = floorf (FPA_LandZ (px, py) / 32.f) * 32.f;	// on a steep side, what is near the player's own height
+	box[0][2] = floorf (q_max (low - 56.f, ground - 640.f) / 32.f) * 32.f;
+	box[1][2] = q_min (high + 560.f, ground + 800.f);
+	return ground;
+}
+
 // where it should lie: round the player, or as at first where that will do
 static qboolean FPA_ApartWhere (void)
 {
-	float	at[2], to[2], p[2], *v = r_refdef.vieworg, low = 1e6f, high = -1e6f, x, y;
+	float	at[2], to[2], p[2], *v = r_refdef.vieworg;
 	int		i;
 	qboolean	home = true, near_ = true;
 
@@ -4246,7 +4275,7 @@ static qboolean FPA_ApartWhere (void)
 		return false;
 	VectorCopy (fpa_homebox[0], fpa_new.box[0]);
 	VectorCopy (fpa_homebox[1], fpa_new.box[1]);
-	fpa_new.ground = 0.f;
+	fpa_new.ground = fpa_homeground;
 	if (home)
 		return true;
 	for (i = 0; i < 2; i++)
@@ -4255,17 +4284,7 @@ static qboolean FPA_ApartWhere (void)
 		fpa_new.box[0][i] += d;
 		fpa_new.box[1][i] += d;
 	}
-	for (y = fpa_new.box[0][1]; y <= fpa_new.box[1][1]; y += 32.f)
-		for (x = fpa_new.box[0][0]; x <= fpa_new.box[1][0]; x += 32.f)
-		{
-			float	z = FPA_LandZ (x, y);
-			low = q_min (low, z);
-			high = q_max (high, z);
-		}
-	x = floorf ((FPA_LandZ (v[0], v[1]) - 0.f) / 32.f) * 32.f;	// on a steep side, what is near the player's own height
-	fpa_new.ground = x;
-	fpa_new.box[0][2] = floorf (q_max (low - 56.f, x - 640.f) / 32.f) * 32.f;
-	fpa_new.box[1][2] = q_min (high + 560.f, x + 800.f);
+	fpa_new.ground = FPA_GridReach (fpa_new.box, v[0], v[1]);
 	return true;
 }
 
@@ -4781,6 +4800,7 @@ void FPA_BuildLightGrid (void)
 	fpa_probespacing = FPA_IsLevel (cl.worldmodel->name) ? FPA_SQUARE : 32;
 	FPA_LandLoad (cl.worldmodel->name, false);
 	FPA_FarStart (cl.worldmodel);
+	fpa_homeground = 0.f;
 	FPA_BodyStart ();
 	FPA_PlantsLoad (cl.worldmodel->name);
 	FPA_StrawLoad (cl.worldmodel->name);
@@ -4791,6 +4811,8 @@ void FPA_BuildLightGrid (void)
 			low = q_min (low, fpa_land.v[i][0]);
 		VectorSet (fpa_gridbox[0], fpa_land.org[0] - 16.f, fpa_land.org[1] - 16.f, low - 56.f);
 		VectorSet (fpa_gridbox[1], fpa_land.org[0] + fpa_land.w * 8 + 16.f, fpa_land.org[1] + fpa_land.h * 8 + 16.f, 656.f);
+		if (fpa_land.follows)	// (a farm's yard lies at 0, any other start as high as it likes)
+			fpa_homeground = FPA_GridReach (fpa_gridbox, fpa_land.org[0] + fpa_land.w * 4, fpa_land.org[1] + fpa_land.h * 4);
 	}
 	else
 	{
@@ -4802,7 +4824,7 @@ void FPA_BuildLightGrid (void)
 		fpa_homebox[0][i] = floorf (fpa_gridbox[0][i] / fpa_gridcell) * fpa_gridcell;
 		fpa_homebox[1][i] = fpa_gridbox[1][i];
 	}
-	fpa_gridground = 0.f;
+	fpa_gridground = fpa_homeground;
 	FPA_GridMake ();
 	for (i = 0; i < FPA_PARTS; i++)
 		FPA_SendPart (i);
