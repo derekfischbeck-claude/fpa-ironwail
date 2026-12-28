@@ -1405,15 +1405,20 @@ static void FPA_LightClock (void)
 }
 
 // The card stops for the longest ray of each job, however little of it there is, and the driver has
-// the drawing wait for it, so the jobs take turns, every other frame one of them: 0 probes, 1 haze, 2 grass, 3 straw, 4 water.
+// the drawing wait for it, so the jobs normally take turns: 0 probes, 1 haze, 2 grass, 3 straw, 4 water.
 // The part of a round that job has to do now: 0 when it isn't its turn
 #define FPA_LIGHT_TURNS	12
 float FPA_LightShare (int job)
 {
 	static double	at[FPA_LIGHT_TURNS];
 	float			share;
+	qboolean		due = r_framecount % FPA_LIGHT_TURNS == job * 2;
 
-	if (r_framecount % FPA_LIGHT_TURNS != job * 2 && fpa_lightrush <= FPA_RUSH - 17)
+	// A fast-changing sky can queue over 10000 probes in twelve frames.
+	// Give a large batch an earlier turn without adding work to a quiet sky.
+	if (job == 0 && !fpa_lightrush && r_framecount % 3 == 0 && fpa_lightrounds - at[0] >= 1. / 48.)
+		due = true;
+	if (!due && fpa_lightrush <= FPA_RUSH - 17)
 		return 0.f;
 	share = q_min (fpa_lightrounds - at[job], 1.);
 	if (fpa_lightrush && fpa_lightrush <= FPA_RUSH - 17 && job > 1)	// all of what the probes light, while they settle, or it would show how far it is
