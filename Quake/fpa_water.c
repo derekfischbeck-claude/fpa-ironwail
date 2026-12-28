@@ -334,6 +334,7 @@ static void FPA_WaterSlow (float t)
 			float	*v = fpa_land.v[i], *d = &fpa_water.d[i], deep = v[3] - v[0], under, fast = 0.f;
 			if (*d > 0.f && !fpa_water.home[i])
 				*d = q_max (*d - t * (*d < 0.25f && fpa_water.rain < 0.4f ? 0.03f : 0.002f), 0.f);
+			fpa_water.calm[i][3] = -90.f;
 			if (deep < 1.f || fpa_water.home[i])
 				continue;
 			*d += t * fpa_water.rain * 0.0056f * q_min (deep / 8.f, 1.f);
@@ -345,6 +346,7 @@ static void FPA_WaterSlow (float t)
 			}
 			else
 				under = v[3] - under;
+			fpa_water.calm[i][3] = under - v[0];	// (the earth over it is wet: gl_shaders.h)
 			if (deep > most[0])
 				most[0] = deep, most[1] = v[3] - under, most[2] = *d;
 			under -= v[0] + *d;

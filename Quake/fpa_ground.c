@@ -608,6 +608,8 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 		o->holds = 26.f + 66.f * Smooth (0.15f, 0.85f, Patches (u / 260.f, v / 260.f, seed + 1) * 0.65f + Patches (u / 70.f, v / 70.f, seed + 2) * 0.35f);
 		// how deep the ground water lies here: a farm stands where it is near, and low places reach it
 		o->deep = 0.35f + 1.1f * Patches (u / 420.f, v / 420.f, seed + 3) + 0.25f * (Patches (u / 90.f, v / 90.f, seed + 4) - 0.5f);
+		if (at->how)
+			o->deep = G_MAX (0.f, o->deep - 1.1f * at->how[i * 2 + 1] / 255.f);
 		o->luck = Patches (u / 45.f, v / 45.f, seed + 5) * 0.6f + Patches (u / 17.f, v / 17.f, seed + 6) * 0.4f;
 		many[(int) (o->luck * 1023.f)]++;
 		o->pretty = Patches (u / 75.f, v / 75.f, seed + 30);
@@ -622,7 +624,7 @@ void FPA_GroundStart (fpaground_t *g, const fpaplace_t *at, unsigned int seed, i
 		s->rich = 0.25f + 0.6f * Patches (u / 330.f, v / 330.f, seed + 10);
 		// the north's soils are sour, most of all under needles; here and there lime sweetens them
 		o->sour = 0.2f + 0.55f * Patches (u / 370.f, v / 370.f, seed + 11) + (at->wood && at->wood[i] >= 128 ? 0.4f * (at->wood[i] - 128) / 127.f : 0.f);
-		s->thick = 0.9f;
+		s->thick = 0.9f * at->grass[i] / 255.f;
 		s->tall = 0.15f;
 		for (k = 0; k < FPA_GRASSES; k++)
 		{
@@ -832,7 +834,7 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 		rich = 0.45f + 0.55f * s->rich;
 		grow = G_MIN (G_MIN (warm, wet), G_MIN (light, rich)) * (1.f - s->brown);
 		like = G_CLAMP (0.f, Likes (s->kind, s, sun), 1.f);
-		room = G_CLAMP (0.f, 0.45f + 0.9f * like, 1.f) * Smooth (0.02f, 0.3f, sun);	// deep shade thins it
+		room = G_CLAMP (0.f, 0.45f + 0.9f * like, 1.f) * Smooth (0.02f, 0.3f, sun) * g->at.grass[i] / 255.f;	// deep shade thins it, and poor ground
 		if (s->thick > 0.02f)
 			s->thick += (room - s->thick) * (s->thick < room ? 0.16f * grow : 0.03f);
 		// it creeps into bare ground beside it, most of all in spring
@@ -860,7 +862,7 @@ void FPA_GroundStep (fpaground_t *g, const fpaquarter_t *w)
 		else if (roll > 0.994f && Likes (dice >> 4 & 3, s, sun) > like + 0.12f)
 			s->kind = dice >> 4 & 3;
 		// up to what its kind, and the place, allow; fastest in spring, when it is shortest
-		best = kind_height[s->kind] * (0.25f + 0.75f * G_MIN (1.f, 1.6f * s->damp) * (0.45f + 0.55f * s->rich) * (0.35f + 0.65f * sun)) * (0.6f + 0.4f * like) * o->crop;
+		best = kind_height[s->kind] * (0.25f + 0.75f * G_MIN (1.f, 1.6f * s->damp) * (0.45f + 0.55f * s->rich) * (0.35f + 0.65f * sun)) * (0.6f + 0.4f * like) * o->crop * (0.3f + 0.7f * g->at.grass[i] / 255.f);
 		if (s->tall < best)
 			s->tall += (best - s->tall) * (spring ? 0.3f : 0.2f) * grow;
 		else
@@ -908,6 +910,8 @@ void FPA_GroundLook (const fpaground_t *g, unsigned char *out)
 		out[1] = (unsigned char) (255.f * G_MIN (s->tall, 1.f));
 		out[2] = (unsigned char) (s->kind * 64);
 		out[3] = (unsigned char) (255.f * s->brown);
+		if (g->at.how)
+			out[3] = (unsigned char) G_MAX (out[3], g->at.how[i * 2]);
 	}
 }
 

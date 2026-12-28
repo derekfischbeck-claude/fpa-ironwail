@@ -240,6 +240,8 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 		fpa_land.v[i][3] = fpa_land.v[i][0];
 	}
 	memcpy (fpa_land.mat, file + 20 + n * 4, n * 4);
+	for (i = 0; i < n; i++)
+		fpa_land.mat[i][3] = 128;	// (FPA_FarMats)
 	fpa_land.highest = FPA_NO_LAND;
 	fpa_land.on = true;
 	FPA_LandChanged (0, 0, w, h);
@@ -452,6 +454,23 @@ void FPA_LandSlope (float x, float y, float *out)
 	up = v + (fpa_land.w + 1) * 4;
 	for (k = 0; k < 2; k++)
 		out[k] = (v[1 + k] * (1.f - u) + v[5 + k] * u) * (1.f - w) + (up[1 + k] * (1.f - u) + up[5 + k] * u) * w;
+}
+
+qboolean FPA_LandTurned (float x, float y)
+{
+	int		ix = (int) floorf ((x - fpa_land.org[0]) / FPA_LAND_CELL + 0.5f), iy = (int) floorf ((y - fpa_land.org[1]) / FPA_LAND_CELL + 0.5f);
+
+	if (fpa_land.follows && (FPA_FarApart () || ix < 0 || iy < 0 || ix > fpa_land.w || iy > fpa_land.h))
+	{
+		const dugpiece_t	*p;
+		ix = (int) floorf (x / FPA_LAND_CELL + 0.5f);
+		iy = (int) floorf (y / FPA_LAND_CELL + 0.5f);
+		p = land_anydug ? FPA_DugPiece (ix, iy, false) : NULL;
+		return p && p->is[DUG_I (ix, iy)] && fabsf (p->up[DUG_I (ix, iy)]) > 0.3f;
+	}
+	if (!fpa_land.on || ix < 0 || iy < 0 || ix > fpa_land.w || iy > fpa_land.h)
+		return false;
+	return fabsf (fpa_land.v[iy * (fpa_land.w + 1) + ix][0] - fpa_land.v[iy * (fpa_land.w + 1) + ix][3]) > 0.3f;
 }
 
 int FPA_LandMat (float x, float y)

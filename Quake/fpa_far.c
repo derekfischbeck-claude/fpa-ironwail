@@ -39,7 +39,7 @@ typedef struct
 	float		z, water;		// how high the land is, and the water there (FPA_NO_LAND: none)
 	short		rise[2];		// how much the small hills and the rock rise and fall, quarters of a unit
 	short		road[2];		// the way to the nearest, 32767 being 3200 units
-	byte		share[8];		// forest, fields, swamp, stone, hills, desert, -, -
+	byte		share[8];		// forest, fields, swamp, stone, hills, desert, less grass, more (the editor's brush)
 } farcorner_t;
 typedef struct { float at[2], level, half; } farpoint_t;	// a river's middle there, its water's height, half its width
 typedef struct { const farpoint_t *p; float depth, run[2][3]; } farreach_t;	// from one point to the next; which way the water runs at each and how steeply it falls
@@ -56,6 +56,7 @@ static struct
 	int			w, h;			// corners each way
 	float		org[2], cell, low, high;
 	farcorner_t	*c;
+	byte		(*look)[4];		// worked out of those (FarLooks): how dry it is, how near open water, less grass, more
 	byte		*file;
 	char		name[MAX_QPATH];
 	qboolean	sent;
@@ -67,6 +68,8 @@ static GLuint		far_heights, far_shades;	// each ring's heights; how high the hil
 static int			far_shaded;
 qboolean			fpa_far;
 
+static qboolean FarSeen (float x, float y, float *s);
+static void FarLooks (void);
 static float FarNoise (float x, float y, float size, unsigned seed)
 {
 	float		fx, fy, c[4];
@@ -372,7 +375,6 @@ apart and kept, for what is dug asks a few times a second.
 #define SOAK_HILL	0.35f		// this much of a hill's height is dry
 #define SOAK_DESERT	1100.f		// 40 m
 
-static qboolean FarSeen (float x, float y, float *s);
 static const farsoak_t *FarSoakAt (int ix, int iy)
 {
 	unsigned int	k = ((unsigned int) ix * 73856093u ^ (unsigned int) iy * 19349663u) & (countof (far_soak) - 1);
@@ -665,6 +667,7 @@ void FPA_FarStart (const qmodel_t *world)
 		char	name[MAX_QPATH];
 		byte	*file;
 		free (far_map.file);
+		free (far_map.look);
 		free (far_rivers.all);
 		free (far_rivers.first);
 		free (far_rivers.in);
@@ -696,6 +699,7 @@ void FPA_FarStart (const qmodel_t *world)
 					far_map.high = q_max (far_map.high, q_max (c->z + up, c->water));
 				}
 				FarRivers (file + 24 + n[0] * n[1] * sizeof (farcorner_t), file + size);
+				FarLooks ();
 				FarBegins (world);
 			}
 			else
@@ -775,14 +779,14 @@ void FPA_FarFrame (void)
 		if (!far_mapped)
 			glGenTextures (1, &far_mapped);
 		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, far_mapped);
-		GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16_SNORM, far_map.w, far_map.h, 2, 0, GL_RGBA, GL_SHORT, NULL);
-		for (k = 0; k < 2; k++)
+		GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16_SNORM, far_map.w, far_map.h, 3, 0, GL_RGBA, GL_SHORT, NULL);
+		for (k = 0; k < 3; k++)
 		{
 			for (i = 0; i < all; i++)
-			{	// the way to the nearest road, forest, fields; swamp, stone, hills, desert
+			{	// the way to the nearest road, forest, fields; swamp, stone, hills, desert; how dry, how near water, less grass, more
 				const farcorner_t	*c = &far_map.c[i];
 				for (x = 0; x < 4; x++)
-					b[i * 4 + x] = !k && x < 2 ? c->road[x] : (short) (c->share[k * 4 + x - 2] * 32767 / 255);
+					b[i * 4 + x] = k == 2 ? (short) (far_map.look[i][x] * 32767 / 255) : !k && x < 2 ? c->road[x] : (short) (c->share[k * 4 + x - 2] * 32767 / 255);
 			}
 			GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, 0, k, far_map.w, far_map.h, 1, GL_RGBA, GL_SHORT, b);
 		}
@@ -913,23 +917,249 @@ static qboolean FarSeen (float x, float y, float *s)
 	return true;
 }
 
+/*
+=============
+How grounds meet, and where grass grows (DESIGN.md, the user, 2026-12-28)
+
+No strip between two grounds is used twice: the border is worked out from the place. First, once
+for the map, how dry each of its corners is (FarLooks): the desert as painted, never narrower than
+some 50 m, bent and broken into tongues and islands, drier on ridges and sunny slopes, greener in
+hollows and by water. Then at any spot what shows there and how much grass (FarLook): green, straw,
+short and thin, tufts on cracked earth, sand. One rule: the ground, the blades, what a dug sod is
+and the land seen from afar (gl_shaders.h FPA_GROUNDS, the same sums) all follow it.
+=============
+*/
+#define LOOK_WIDE		672.f	// units each way: how far a hard edge is spread
+#define LOOK_WATER		1100.f	// 39 m: as far does open water keep it green
+
+static void FarLooks (void)
+{
+	int			i, k, x, y, pass, w = far_map.w, h = far_map.h, n = w * h, r = CLAMP (1, (int) (LOOK_WIDE / far_map.cell + 0.5f), 12);
+	float		cell = far_map.cell, *dry, *line;
+	float		*dist, *level;
+	qboolean	any = false;
+	double		t = Sys_DoubleTime ();
+
+	free (far_map.look);
+	far_map.look = (byte (*)[4]) calloc (n, 4);
+	dry = (float *) malloc (n * sizeof (float));
+	dist = (float *) malloc (n * sizeof (float));
+	level = (float *) malloc (n * sizeof (float));
+	line = (float *) malloc ((q_max (w, h) + 1) * sizeof (float));
+	for (i = 0; i < n; i++)
+	{
+		const farcorner_t	*c = &far_map.c[i];
+		dry[i] = c->share[5] / 255.f;
+		any |= c->share[5] != 0;
+		dist[i] = c->water > c->z ? 0.f : 1e6f;
+		level[i] = c->water;
+		far_map.look[i][2] = c->share[6];
+		far_map.look[i][3] = c->share[7];
+	}
+	for (i = 0; i < far_rivers.many; i++)
+	{
+		const farpoint_t	*p = far_rivers.all[i].p, *q = p + 1;
+		int		steps = 1 + (int) (hypotf (q->at[0] - p->at[0], q->at[1] - p->at[1]) * 2.f / cell), s;
+		for (s = 0; s <= steps; s++)
+		{
+			float	f = (float) s / steps, at[2] = {p->at[0] + (q->at[0] - p->at[0]) * f, p->at[1] + (q->at[1] - p->at[1]) * f};
+			float	u = (at[0] - far_map.org[0]) / cell, v = (at[1] - far_map.org[1]) / cell;
+			for (k = 0; k < 4; k++)
+			{
+				float	d;
+				x = (int) floorf (u) + (k & 1);
+				y = (int) floorf (v) + (k >> 1);
+				if (x < 0 || y < 0 || x >= w || y >= h)
+					continue;
+				d = q_max (hypotf (x - u, y - v) * cell - p->half - (q->half - p->half) * f, 0.f);
+				if (d < dist[y * w + x])
+				{
+					dist[y * w + x] = d;
+					level[y * w + x] = p->level + (q->level - p->level) * f;
+				}
+			}
+		}
+	}
+	// how far the nearest open water is, and how high it stands
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < n; i++)
+		{
+			static const signed char	to[4][2] = {{-1, 0}, {0, -1}, {-1, -1}, {1, -1}};
+			int		j = pass ? n - 1 - i : i, d = pass ? -1 : 1;
+			x = j % w; y = j / w;
+			for (k = 0; k < 4; k++)
+			{
+				int		xx = x + to[k][0] * d, yy = y + to[k][1] * d, m = yy * w + xx;
+				float	f;
+				if (xx < 0 || yy < 0 || xx >= w || yy >= h)
+					continue;
+				f = dist[m] + cell * (k < 2 ? 1.f : 1.4142f);
+				if (f < dist[j])
+				{
+					dist[j] = f;
+					level[j] = level[m];
+				}
+			}
+		}
+	// the desert's edge spread, twice over a box
+	for (pass = 0; any && pass < 4; pass++)
+	{
+		int		many = pass & 1 ? w : h, len = pass & 1 ? h : w, step = pass & 1 ? w : 1;
+		for (i = 0; i < many; i++)
+		{
+			float	*p = dry + (pass & 1 ? i : i * w);
+			line[0] = 0.f;
+			for (k = 0; k < len; k++)
+				line[k + 1] = line[k] + p[k * step];
+			for (k = 0; k < len; k++)
+			{
+				int		a = q_max (k - r / 2 - 1, 0), b = q_min (k + r / 2 + 2, len);
+				p[k * step] = (line[b] - line[a]) / (b - a);
+			}
+		}
+	}
+	for (y = 0, i = 0; y < h; y++)
+		for (x = 0; x < w; x++, i++)
+		{
+			const farcorner_t	*c = &far_map.c[i];
+			float	d = 0.f, lush = dist[i] < LOOK_WATER && dist[i] >= 0.f ? FarSmooth (LOOK_WATER, 0.f, dist[i]) * FarSmooth (170.f, 40.f, c->z - level[i]) : 0.f;
+			far_map.look[i][1] = (byte) (lush * 255.f + 0.5f);
+			if (!any)
+				continue;
+			{	// bent: no stretch of it runs as it was painted
+				float	at[2] = {far_map.org[0] + x * cell, far_map.org[1] + y * cell}, u, v, much, by[2];
+				int		ix, iy;
+				much = 420.f + 900.f * FarNoise (at[0], at[1], 9000.f, 61);
+				by[0] = much * (0.7f * FarNoise (at[0], at[1], 3100.f, 62) + 0.3f * FarNoise (at[0], at[1], 1100.f, 63) - 0.5f) * 2.f;
+				by[1] = much * (0.7f * FarNoise (at[0], at[1], 3100.f, 64) + 0.3f * FarNoise (at[0], at[1], 1100.f, 65) - 0.5f) * 2.f;
+				u = CLAMP (0.f, x + by[0] / cell, w - 1.001f);
+				v = CLAMP (0.f, y + by[1] / cell, h - 1.001f);
+				ix = (int) u; iy = (int) v;
+				u -= ix; v -= iy;
+				d = (dry[iy * w + ix] * (1.f - u) + dry[iy * w + ix + 1] * u) * (1.f - v) + (dry[(iy + 1) * w + ix] * (1.f - u) + dry[(iy + 1) * w + ix + 1] * u) * v;
+				if (d > 0.004f && d < 0.996f)
+				{
+					int		a = 2, xl = q_max (x - a, 0), xr = q_min (x + a, w - 1), yl = q_max (y - a, 0), yr = q_min (y + a, h - 1);
+					float	west = far_map.c[y * w + xl].z, east = far_map.c[y * w + xr].z, south = far_map.c[yl * w + x].z, north = far_map.c[yr * w + x].z;
+					float	ridge = CLAMP (-1.f, (c->z - 0.25f * (west + east + south + north)) / (0.08f * a * cell), 1.f), sunny = CLAMP (-1.f, 3.f * (north - south) / (2.f * a * cell), 1.f);
+					float	mixes = 4.f * d * (1.f - d);
+					d += mixes * (0.9f * (FarNoise (at[0], at[1], 1500.f, 66) - 0.5f) + 0.7f * (FarNoise (at[0], at[1], 560.f, 67) - 0.5f) + 0.25f * ridge + 0.12f * sunny - 0.3f * lush);
+				}
+				if (dist[i] < 500.f && d > 0.f)		// even in a desert a strip along the water is green
+					d -= 0.75f * FarSmooth (500.f, 60.f, dist[i]) * (lush > 0.f);
+				far_map.look[i][0] = (byte) (CLAMP (0.f, d, 1.f) * 255.f + 0.5f);
+			}
+		}
+	free (dry);
+	free (dist);
+	free (level);
+	free (line);
+	Con_DPrintf ("FPA: how the map's grounds meet: %.0f ms\n", (Sys_DoubleTime () - t) * 1000.0);
+}
+
+// as gl_shaders.h Hash and Noise, to the dot: near and far must agree
+static float LookHash (int x, int y)
+{
+	unsigned	h = (unsigned) (x + 1048576) * 1597334677u ^ (unsigned) (y + 1048576) * 3812015801u;
+	h = (h ^ h >> 15) * 2246822519u;
+	return ((h ^ h >> 13) & 0xffffu) / 65535.f;
+}
+
+static float LookNoise (float x, float y)
+{
+	int		ix = (int) floorf (x), iy = (int) floorf (y);
+	float	fx = x - ix, fy = y - iy, a, b;
+
+	fx *= fx * (3.f - 2.f * fx); fy *= fy * (3.f - 2.f * fy);
+	a = LookHash (ix, iy); a += (LookHash (ix + 1, iy) - a) * fx;
+	b = LookHash (ix, iy + 1); b += (LookHash (ix + 1, iy + 1) - b) * fx;
+	return a + (b - a) * fy;
+}
+
+// what a spot of the wide land that high is, all 0-1
+typedef struct { float grass, straw, lush, earth, sand, stony, cracked, litter, road; } farlook_t;
+
+static qboolean FarLook (float x, float y, float z, farlook_t *o)
+{
+	float		s[8], l[4] = {0.f, 0.f, 0.f, 0.f}, patch_, field, clump, tuft, q, give, some, rock, road, wood, wet, bare, free_ = 1.f;
+	int			i, k, ix, iy;
+	float		u, v;
+
+	memset (o, 0, sizeof (*o));
+	if (!far_map.look || !FarSeen (x, y, s))
+		return false;
+	u = (x - far_map.org[0]) / far_map.cell; v = (y - far_map.org[1]) / far_map.cell;
+	ix = (int) u; iy = (int) v;
+	u -= ix; v -= iy;
+	for (i = 0; i < 4; i++)
+		for (k = 0; k < 4; k++)
+			l[k] += (i & 1 ? u : 1.f - u) * (i & 2 ? v : 1.f - v) * far_map.look[(iy + (i >> 1)) * far_map.w + ix + (i & 1)][k] / 255.f;
+	patch_ = LookNoise (x / 34.f + 7.f, y / 34.f + 7.f);
+	field = LookNoise (x / 190.f + 3.f, y / 190.f + 3.f);
+	clump = LookNoise (x / 26.f + 17.f, y / 26.f + 17.f);
+	tuft = LookNoise (x / 7.f, y / 7.f);
+
+	// from meadow to desert (gl_shaders.h FPA_GROUNDS)
+	some = FarSmooth (0.f, 0.1f, l[0]) * FarSmooth (1.f, 0.9f, l[0]);
+	q = l[0] + some * (0.30f * (field - 0.5f) + 0.22f * (patch_ - 0.5f));
+	o->straw = FarSmooth (0.10f, 0.42f, q);
+	give = FarSmooth (0.70f, 0.30f, q);
+	o->sand = FarSmooth (0.60f, 0.78f, q);
+	bare = FarSmooth (0.40f, 0.58f, q) * (1.f - o->sand);
+	o->cracked = FarSmooth (0.32f, 0.5f, q) * (1.f - o->sand);
+	// stones: little grows between them
+	rock = s[5] + FarSmooth (0.f, 0.15f, s[5]) * (0.5f * (field - 0.5f) + 0.4f * (patch_ - 0.5f));
+	o->stony = q_max (FarSmooth (0.5f, 0.85f, rock), s[5] * FarSmooth (5500.f, 9500.f, z));
+	give *= 1.f - 0.9f * FarSmooth (0.4f, 0.8f, rock);
+	// a swamp's mud; under thick trees needles and leaves
+	wet = s[4] + FarSmooth (0.f, 0.15f, s[4]) * (0.5f * (patch_ - 0.5f) + 0.3f * (field - 0.5f));
+	give *= 1.f - 0.62f * FarSmooth (0.3f, 0.75f, wet);
+	wood = s[2] + FarSmooth (0.f, 0.15f, s[2]) * (0.6f * (field - 0.5f) + 0.4f * (patch_ - 0.5f));
+	o->litter = 0.9f * FarSmooth (0.45f, 0.85f, wood) * (1.f - o->sand) * (1.f - o->stony);
+	give *= 1.f - 0.95f * o->litter;
+	give *= FarSmooth (9800.f, 8200.f, z + 900.f * (field - 0.5f));
+	// the user's hand over it: less grass, down to none, or more
+	give += (1.f - give) * l[3];
+	give *= 1.f - l[2];
+	o->litter *= 1.f - l[3];
+	bare *= 1.f - l[3];
+	o->straw *= 1.f - 0.6f * l[3];
+	bare = q_max (bare, l[2] * 0.85f * (1.f - q_max (o->sand, q_max (o->stony, o->litter))));
+	// where it is thin it stands in tufts
+	q = 0.12f + 0.68f * (0.75f * clump + 0.25f * tuft);
+	o->grass = give > 0.98f ? 1.f : FarSmooth (q - 0.12f, q + 0.2f, give) * (0.35f + 0.65f * give);
+	// a road's verge
+	road = sqrtf (s[0] * s[0] + s[1] * s[1]) * 3200.f;
+	if (road < 1600.f)
+	{
+		o->road = FarSmooth (76.f, 52.f, road + 34.f * (patch_ - 0.5f) + 14.f * (tuft - 0.5f));
+		free_ = FarSmooth (58.f, 104.f, road + 34.f * (patch_ - 0.5f));
+	}
+	o->grass *= free_;
+	o->earth = q_max (o->earth, q_max (bare, s[4] * FarSmooth (0.55f, 0.3f, 0.5f * patch_ + 0.5f * field)));
+	o->lush = l[1];
+	return true;
+}
+
 // what the ground there is, that high, to be dug: as fpa_far_fragment_shader draws it from afar
+// (and in the fourth: 128, less where it is dry and cracks, more under needles and leaves)
 void FPA_FarMats (float x, float y, float z, byte *m)
 {
-	float		s[8], patch_, field, earth = 0.f, sand, stony, level = FarStill (x, y), road;
+	float		patch_, earth, sand, stony, level = FarStill (x, y);
 	farbank_t	b;
+	farlook_t	o;
+	float		s[8];
 
-	m[0] = m[1] = m[2] = m[3] = 0;
-	if (!FarSeen (x, y, s))
+	m[0] = m[1] = m[2] = 0;
+	m[3] = 128;
+	if (!FarLook (x, y, z, &o) || !FarSeen (x, y, s))
 		return;
-	patch_ = FarNoise (x, y, 34.f, 51);
-	field = FarNoise (x, y, 190.f, 52);
-	road = sqrtf (s[0] * s[0] + s[1] * s[1]);
-	if (road < 0.5f)
-		earth = FarSmooth (76.f, 52.f, road * 3200.f + 34.f * (patch_ - 0.5f));
-	earth = q_max (earth, s[4] * FarSmooth (0.55f, 0.3f, 0.5f * patch_ + 0.5f * field));	// a swamp's mud
-	sand = FarSmooth (0.3f, 0.6f, s[7] + 0.3f * (field - 0.5f) + 0.2f * (patch_ - 0.5f));
-	stony = s[5] * FarSmooth (5500.f, 9500.f, z);
+	o.litter *= 1.f - o.road;
+	m[3] = (byte) (128.f + 127.f * o.litter - 128.f * o.cracked * (1.f - o.litter));
+	patch_ = LookNoise (x / 34.f + 7.f, y / 34.f + 7.f);
+	earth = q_max (o.earth, FarSmooth (0.35f, 0.06f, o.grass) * (1.f - o.litter) * (1.f - o.sand) * (1.f - o.stony));		// (where nothing grows no turf shows)
+	sand = o.sand;
+	stony = o.stony;
 	if (FarRiver (x, y, FPA_FAR_CELL, &b) && b.off < 2.f * FPA_FAR_CELL)
 		level = q_max (level, b.level);
 	stony = q_max (stony, FarSmooth (15.f, 3.f, z - level + 12.f * (patch_ - 0.5f)) * (1.f - s[4]));	// the shore's gravel, and the bed
@@ -941,22 +1171,26 @@ void FPA_FarMats (float x, float y, float z, byte *m)
 	}
 	stony *= 1.f - earth;
 	sand *= 1.f - q_max (earth, stony);
+	// a road is the ground it goes over, trodden bare: earth, or both that and sand, which gl_shaders.h draws as sand trodden hard; among stones earth
+	earth = q_max (earth, 0.98f * o.road);
+	stony *= 1.f - 0.45f * o.road;
 	m[FPA_EARTH] = (byte) (earth * 255.f);
 	m[FPA_SAND] = (byte) (sand * 255.f);
 	m[FPA_STONY] = (byte) (stony * 255.f);
 }
 
-qboolean FPA_FarGrows (float x, float y)
+float FPA_FarGrows (float x, float y, float *straw, float *lush)
 {
-	float	s[8], z;
+	farlook_t	o;
 
+	*straw = *lush = 0.f;
 	if (!fpa_far || (x > far_box[0] && x < far_box[2] && y > far_box[1] && y < far_box[3]))
-		return true;
-	if (!FarSeen (x, y, s) || s[0] * s[0] + s[1] * s[1] < 0.019f * 0.019f)
-		return false;		// a road: 60 units each side of its middle (gl_shaders.h fpa_far_fragment_shader)
-	z = FPA_FarZ (x, y);
-	return z < 9000.f && FPA_FarWater (x, y) == FPA_NO_LAND && FPA_FarWater (x + 24.f, y) == FPA_NO_LAND && FPA_FarWater (x, y + 24.f) == FPA_NO_LAND
-		&& q_max (s[4], s[7]) < 0.3f + 0.7f * FarNoise (x, y, 60.f, 31);
+		return 1.f;
+	if (!FarLook (x, y, FPA_FarZ (x, y), &o) || o.grass <= 0.f || FPA_FarWater (x, y) != FPA_NO_LAND || FPA_FarWater (x + 24.f, y) != FPA_NO_LAND || FPA_FarWater (x, y + 24.f) != FPA_NO_LAND)
+		return 0.f;
+	*straw = o.straw;
+	*lush = o.lush;
+	return o.grass;
 }
 
 qboolean FPA_FarKinds (float x, float y, float *s)

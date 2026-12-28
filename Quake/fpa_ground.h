@@ -23,12 +23,13 @@ typedef struct
 {
 	int			w, h;
 	float		cell;			// units a square
-	const unsigned char *grass;	// where grass can grow
+	const unsigned char *grass;	// where grass can grow: how much of it at most, 255 all, 0 none
 	const unsigned char *over;	// FPA_G_*
 	const float	*top, *under;	// units above the ground: of what stands or hangs there, and its underside (a roof's)
 	const unsigned char *wood;	// how much leaf is overhead: 0-127 of trees that shed it, 128-255 of needles; or NULL
 	int			dry;			// the dry country's flowers, not Upper Michigan's
 	float		x, y;			// units: its first square, so that the ground's patches lie where they lay when another part of the land is worked out
+	const unsigned char *how;	// two a square: how dry a land it is (straw even in a wet year), how near open water; or NULL
 } fpaplace_t;
 
 enum { FPA_FESCUE, FPA_MEADOW, FPA_COCKSFOOT, FPA_FOG_GRASS, FPA_GRASSES };

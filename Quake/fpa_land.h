@@ -43,6 +43,7 @@ void		FPA_LandShift (void *a, int size, int w, int h, int dx, int dy);	// a tabl
 float		FPA_LandUnder (float x, float y, float r);	// the highest within r of it: what a body stands on (r FPA_FEET)
 float		FPA_LandZ (float x, float y);	// how high the land is there, FPA_NO_LAND where there is none
 void		FPA_LandSlope (float x, float y, float *out);	// its two slopes there
+qboolean	FPA_LandTurned (float x, float y);	// it was dug or laid there
 int			FPA_LandMat (float x, float y);	// what shows there most: -1 turf, else FPA_EARTH...
 void		FPA_LandChanged (int x0, int y0, int x1, int y1);	// corners whose height or ground was changed
 void		FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace);	// world.c: the land in the way of a move
@@ -76,7 +77,7 @@ typedef struct { float thick, spruce, wet, size; } fpawood_t;	// how likely a tr
 const void	*FPA_FarHeld (void);		// that, and for a thread that shares its work
 void		FPA_FarUse (const void *held);
 void		FPA_FarHold (const float *mins, const float *maxs);	// for a thread of its own: the land's heights between them kept by it; NULL lets them go
-qboolean	FPA_FarGrows (float x, float y);	// grass would grow there
+float		FPA_FarGrows (float x, float y, float *straw, float *lush);	// how much grass would grow there, how dry it is, how near open water, 0-1
 qboolean	FPA_FarWood (float x, float y, fpawood_t *w);	// false: no tree may stand there
 qboolean	FPA_FarKinds (float x, float y, float s[8]);	// the way to the nearest road (0-1, 2); how much forest, fields, swamp, stone, hills, desert, 0-1
 

@@ -1965,7 +1965,8 @@ static THREAD_LOCAL int		fpa_treaddirty[4], fpa_treadused[4];	// lowest and high
 static THREAD_LOCAL float	fpa_treadground, fpa_treaddepth;
 static THREAD_LOCAL qboolean	fpa_treadsnow;		// the first byte is snow's
 static void FPA_StrawLoad (const char *mapname);
-static THREAD_LOCAL byte		*fpa_grass;			// each column of the grid: grass underfoot
+static THREAD_LOCAL byte		*fpa_grass;			// each column of the grid: how much grass grows underfoot, 0 none
+static THREAD_LOCAL byte		*fpa_grasshow;		// two a column: how dry it is there, how near open water (fpa_far.c FarLook)
 static THREAD_LOCAL qboolean	fpa_grassgone;		// some of it was dug up
 static THREAD_LOCAL GLuint	fpa_grasstexture, fpa_grasslight, fpa_grasskept;	// that; the light on it, what it is known to see (FPA_DrawGrass)
 static THREAD_LOCAL float	(*fpa_grasspatch)[4];	// the squares with any: their corner, their lowest and highest ground
@@ -2228,7 +2229,7 @@ static void FPA_GroundNow (void)
 	if (fpa_groundstale || !fpa_ground.sq || q < fpa_ground.q || fpa_grounddone.wide != fpa_gridsize[0] || fpa_grounddone.high != fpa_gridsize[1])
 	{
 		fpaplace_t	at = {fpa_gridsize[0], fpa_gridsize[1], FPA_GRID_CELL, fpa_grass, fpa_groundover, fpa_groundtop, fpa_groundunder, NULL, 0,
-			fpa_gridorigin[0] - fpa_homebox[0][0], fpa_gridorigin[1] - fpa_homebox[0][1]};
+			fpa_gridorigin[0] - fpa_homebox[0][0], fpa_gridorigin[1] - fpa_homebox[0][1], fpa_grasshow};
 		unsigned	name = COM_HashString (cl.worldmodel->name);
 		double		t = Sys_DoubleTime ();
 		byte		*part = NULL;
@@ -2368,13 +2369,33 @@ static void FPA_GroundFrame (void)
 	glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
 }
 
-// where the land lets grass stand: turf, not too steep
-static qboolean FPA_LandGrows (float x, float y)
+// how much grass the land lets stand, 0-255: where nothing was dug, not too steep; how: its two bytes of fpa_grasshow, or NULL
+static byte FPA_LandGrows (float x, float y, byte *how)
 {
-	float	s[2];
+	float	s[2], much, straw, lush;
+	int		mat = FPA_LandMat (x, y);
+	byte	was[4] = {0, 0, 0, 0};
 
+	if (mat >= 0)
+	{	// tufts stand on bare earth too, but not on what was turned over
+		if (!fpa_land.follows)
+			return 0;
+		FPA_FarMats (x, y, FPA_FarZ (x, y), was);
+		if (was[mat] < 60 || FPA_LandTurned (x, y))
+			return 0;
+	}
 	FPA_LandSlope (x, y, s);
-	return FPA_LandMat (x, y) < 0 && FPA_FarGrows (x, y) && s[0] * s[0] + s[1] * s[1] < 0.8f;
+	much = FPA_FarGrows (x, y, &straw, &lush);
+	if (fpa_land.follows)
+		much *= CLAMP (0.f, (0.9f - s[0] * s[0] - s[1] * s[1]) / 0.35f, 1.f);
+	else if (s[0] * s[0] + s[1] * s[1] >= 0.8f)
+		return 0;
+	if (how)
+	{
+		how[0] = (byte) (straw * 255.f);
+		how[1] = (byte) (lush * 255.f);
+	}
+	return much > 0.02f ? (byte) q_max (much * 255.f, 1.f) : 0;
 }
 
 static void FPA_PatchHeight (float *p)
@@ -2413,6 +2434,8 @@ static void FPA_FindGrass (void)
 	fpa_groundstale = true;
 	free (fpa_grass);
 	fpa_grass = (byte *) calloc (fpa_gridsize[0], fpa_gridsize[1]);
+	free (fpa_grasshow);
+	fpa_grasshow = (byte *) calloc (fpa_gridsize[0], fpa_gridsize[1] * 2);
 	for (i = 0; i < m->nummodelsurfaces; i++)
 	{
 		msurface_t	*s = &m->surfaces[m->firstmodelsurface + i];
@@ -2458,7 +2481,8 @@ static void FPA_FindGrass (void)
 			for (x = 0; x < fpa_gridsize[0]; x++)
 			{
 				float	at[2] = {fpa_gridorigin[0] + (x + 0.5f) * FPA_GRID_CELL, fpa_gridorigin[1] + (y + 0.5f) * FPA_GRID_CELL}, z = FPA_LandZ (at[0], at[1]);
-				if (z == FPA_NO_LAND || !FPA_LandGrows (at[0], at[1]))
+				byte	much;
+				if (z == FPA_NO_LAND || !(much = FPA_LandGrows (at[0], at[1], &fpa_grasshow[(y * fpa_gridsize[0] + x) * 2])))
 					continue;
 				for (k = 0; k < 9; k++)
 				{	// none under what lies on it
@@ -2467,7 +2491,7 @@ static void FPA_FindGrass (void)
 						break;
 				}
 				if (k == 9)
-					fpa_grass[y * fpa_gridsize[0] + x] = 255;
+					fpa_grass[y * fpa_gridsize[0] + x] = much;
 			}
 	if (fpa_land.on)
 	{	// nor in a boat drawn up on it
@@ -2661,7 +2685,8 @@ static void FPA_TreadLevel (qboolean open, float ground)
 	else
 	{	// the last map's goes, or it would be drawn by this one's grid, past the end of it
 		free (fpa_grass);
-		fpa_grass = NULL;
+		free (fpa_grasshow);
+		fpa_grass = fpa_grasshow = NULL;
 		fpa_numgrasspatches = 0;
 	}
 	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
@@ -3151,7 +3176,7 @@ static void FPA_LandLies (int x0, int y0, int x1, int y1)
 			i = y * nx + x;
 			if (fpa_columns[i * 4 + 3] == 1.f)
 				fpa_columns[i * 4 + 2] = FPA_LandZ (at[0], at[1]);
-			if (fpa_grass && fpa_grass[i] && !FPA_LandGrows (at[0], at[1]))
+			if (fpa_grass && fpa_grass[i] && !FPA_LandGrows (at[0], at[1], NULL))
 			{
 				fpa_grass[i] = 0;
 				fpa_grassgone = true;
@@ -3842,7 +3867,7 @@ once that there is no light yet, and it took some six seconds to make anew.
 #define FPA_OWNED(X) \
 	X (fpa_mapcells) X (fpa_cells) X (fpa_words) X (fpa_sparewords) X (fpa_landcells) X (fpa_bare) X (fpa_filled) \
 	X (fpa_occ) X (fpa_rowwork) X (fpa_probelist) X (fpa_probeair) X (fpa_probelit) X (fpa_stirred) X (fpa_roofs) X (fpa_columns) \
-	X (fpa_tops) X (fpa_tread) X (fpa_grass) X (fpa_grasspatch) X (fpa_groundover) X (fpa_groundtop) \
+	X (fpa_tops) X (fpa_tread) X (fpa_grass) X (fpa_grasshow) X (fpa_grasspatch) X (fpa_groundover) X (fpa_groundtop) \
 	X (fpa_groundunder) X (fpa_groundlook) X (fpa_flowerlook) X (fpa_flowered) X (fpa_groundmix) X (fpa_groundwood)
 #define FPA_ON_CARD(X) \
 	X (fpa_gridtexture) X (fpa_finetexture) X (fpa_seentexture) X (fpa_occtexture) X (fpa_probetexture) X (fpa_snowtexture) \

@@ -2230,6 +2230,176 @@ FPA_SNOW_SHARE
 "	gl_Position = ViewProj * vec4(out_pos, 1.);\n"
 "}\n";
 
+#define FPA_SNOW_NOISE \
+"// fpa: a number 0-1 for a point of the ground, and smooth noise from it (the\n"\
+"// lying snow's patches)\n"\
+"float FPA_SnowHash(vec2 p)\n"\
+"{\n"\
+"	vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));\n"\
+"	q += dot(q, q.yzx + 33.33);\n"\
+"	return fract((q.x + q.y) * q.z);\n"\
+"}\n"\
+"\n"\
+"float FPA_SnowNoise(vec2 x)\n"\
+"{\n"\
+"	vec2 i = floor(x), f = fract(x);\n"\
+"	f = f * f * (3. - 2. * f);\n"\
+"	return mix(mix(FPA_SnowHash(i), FPA_SnowHash(i + vec2(1., 0.)), f.x),\n"\
+"		mix(FPA_SnowHash(i + vec2(0., 1.)), FPA_SnowHash(i + vec2(1., 1.)), f.x), f.y);\n"\
+"}\n"\
+"\n"\
+
+// what the bare grounds are drawn as, near and far
+#define FPA_GROUND_LOOKS \
+"// fpa: bare earth, with small stones trodden into it\n"\
+"vec3 FPA_Earth(vec2 g)\n"\
+"{\n"\
+"	vec3 earth = mix(vec3(0.14, 0.118, 0.088), vec3(0.315, 0.27, 0.205), FPA_SnowHash(floor(g) + 31.) * 0.4 + FPA_SnowNoise(g / 6. + 3.) * 0.3 + FPA_SnowNoise(g / 28. + 8.) * 0.3);\n"\
+"	float stone = FPA_SnowHash(floor(g / 2.) + 77.);\n"\
+"	return mix(earth, vec3(0.215, 0.20, 0.175) * (0.7 + 0.6 * FPA_SnowHash(floor(g) + 5.)), step(0.972, stone));\n"\
+"}\n"\
+"// dried out: plates a hand or two wide, curled a little at their rims, with dark cracks between them, finer ones across\n"\
+"vec3 FPA_Cracked(vec2 g)\n"\
+"{\n"\
+"	vec3 col = mix(vec3(0.235, 0.192, 0.132), vec3(0.345, 0.288, 0.205), FPA_SnowNoise(g / 21. + 5.) * 0.45 + FPA_SnowNoise(g / 5. + 9.) * 0.2 + FPA_SnowHash(floor(g) + 3.) * 0.35);\n"\
+"	vec2 bend = vec2(FPA_SnowNoise(g / 4.), FPA_SnowNoise(g / 4. + 31.)) * 1.6;\n"\
+"	for (int i = 0; i < 2; i++)\n"\
+"	{\n"\
+"		vec2 q = (g + bend) / (i == 0 ? 11. : 4.6) + float(i) * 23.7, c = floor(q);\n"\
+"		float a = 9., b = 9., who = 0.;\n"\
+"		for (int k = 0; k < 9; k++)\n"\
+"		{\n"\
+"			vec2 o = c + vec2(k % 3, k / 3) - 1.;\n"\
+"			float h = FPA_SnowHash(o + 7.), d = length(q - o - 0.15 - 0.7 * vec2(h, FPA_SnowHash(o + 43.)));\n"\
+"			if (d < a)\n"\
+"				b = a, a = d, who = h;\n"\
+"			else\n"\
+"				b = min(b, d);\n"\
+"		}\n"\
+"		float gap = (b - a) * (i == 0 ? 11. : 4.6), wide = i == 0 ? 0.9 : 0.45;\n"\
+"		if (i == 0)\n"\
+"			col *= (0.90 + 0.2 * who) * (1. + 0.12 * smoothstep(wide * 3.5, wide * 1.2, gap));\n"\
+"		else if (who < 0.55)\n"\
+"			continue;\n"\
+"		col *= mix(i == 0 ? 0.42 : 0.68, 1., smoothstep(wide * 0.5, wide * 1.3, gap));\n"\
+"	}\n"\
+"	return col;\n"\
+"}\n"\
+"// under thick trees: old leaves over one another, needles, twigs, black mold between\n"\
+"vec3 FPA_Litter(vec2 g)\n"\
+"{\n"\
+"	vec3 col = mix(vec3(0.078, 0.063, 0.045), vec3(0.146, 0.116, 0.080), FPA_SnowHash(floor(g) + 19.) * 0.55 + FPA_SnowNoise(g / 13. + 2.) * 0.45);\n"\
+"	for (int i = 0; i < 3; i++)\n"\
+"	{\n"\
+"		float a = 0.4 + float(i) * 1.1;\n"\
+"		vec2 q = vec2(g.x * cos(a) + g.y * sin(a), g.y * cos(a) - g.x * sin(a)) / 3.6 + float(i) * vec2(11.3, 7.9), c = floor(q);\n"\
+"		float h = FPA_SnowHash(c + 61.), t = h * 6.2832, k = fract(h * 17.);\n"\
+"		vec2 d = (q - c - 0.5 - 0.25 * (vec2(k, fract(h * 29.)) - 0.5)) * 3.6;\n"\
+"		d = vec2(d.x * cos(t) + d.y * sin(t), d.y * cos(t) - d.x * sin(t));\n"\
+"		if (fract(h * 53.) < 0.55 && abs(d.y) < (k < 0.4 ? 0.36 : 1.05 * (1. - d.x * d.x / 3.)) && abs(d.x) < 1.75)\n"\
+"			col = mix(vec3(0.135, 0.107, 0.075), vec3(0.235, 0.186, 0.126), fract(h * 91.)) * (abs(d.y) < 0.3 ? 0.8 : 1.) * (0.8 + 0.35 * FPA_SnowHash(floor(g) + 27.));\n"\
+"	}\n"\
+"	return col;\n"\
+"}\n"\
+"// sand: pale, its grains apart, in soft ripples\n"\
+"vec3 FPA_SandLook(vec2 g)\n"\
+"{\n"\
+"	float n = FPA_SnowHash(floor(g) + 11.) * 0.5 + FPA_SnowNoise(g / 5. + 2.) * 0.2 + FPA_SnowNoise(g / 34. + 6.) * 0.3;\n"\
+"	float ripple = sin(g.y * 0.75 + g.x * 0.2 + FPA_SnowNoise(g / 26.) * 9.) * 0.05 * FPA_SnowNoise(g / 60. + 4.);\n"\
+"	return mix(vec3(0.235, 0.195, 0.135), vec3(0.37, 0.315, 0.225), clamp(n + ripple, 0., 1.));\n"\
+"}\n"\
+"// stony ground: stones of every size close together, earth between them\n"\
+"vec3 FPA_StonyLook(vec2 g)\n"\
+"{\n"\
+"	vec3 col = FPA_Earth(g) * 0.75;\n"\
+"	for (int i = 0; i < 2; i++)\n"\
+"	{\n"\
+"		float s = i == 0 ? 3. : 7.;\n"\
+"		vec2 q = g / s + float(i) * 17.3, c = floor(q);\n"\
+"		float best = 9., who = 0.;\n"\
+"		for (int k = 0; k < 9; k++)\n"\
+"		{\n"\
+"			vec2 o = c + vec2(k % 3, k / 3) - 1.;\n"\
+"			float h = FPA_SnowHash(o + 3.);\n"\
+"			float d = length((q - o - 0.2 - 0.6 * vec2(h, FPA_SnowHash(o + 9.))) * vec2(1., 1. + 0.5 * h)) / (0.35 + 0.3 * fract(h * 7.));\n"\
+"			if (d < best)\n"\
+"				best = d, who = fract(h * 31.);\n"\
+"		}\n"\
+"		if (best < 1. && (i == 0 || who > 0.45))\n"\
+"			col = mix(vec3(0.20, 0.19, 0.17), vec3(0.40, 0.375, 0.33), who) * (1.1 - 0.5 * best * best) * (0.85 + 0.3 * FPA_SnowHash(floor(g) + 41.));\n"\
+"	}\n"\
+"	return col;\n"\
+"}\n"\
+"// and those as seen from somewhere: every dot of them, and from some 25 m on ever less, till they are what they are on the whole\n"\
+"float FPA_Dots(vec3 at)\n"\
+"{\n"\
+"	return 1. - smoothstep(700., 2600., distance(at, EyePos));\n"\
+"}\n"\
+"float FPA_Broad(vec2 g)\n"\
+"{\n"\
+"	return 0.86 + 0.14 * FPA_SnowNoise(g / 34. + 6.) + 0.14 * FPA_SnowNoise(g / 190. + 3.);\n"\
+"}\n"\
+"vec3 FPA_EarthSeen(vec2 g, float cracks, float dots)\n"\
+"{\n"\
+"	vec3 whole = mix(vec3(0.227, 0.194, 0.147), vec3(0.265, 0.219, 0.154), cracks) * (dots < 1. ? FPA_Broad(g) : 1.);\n"\
+"	return dots > 0. ? mix(whole, cracks > 0. ? mix(FPA_Earth(g), FPA_Cracked(g), cracks) : FPA_Earth(g), dots) : whole;\n"\
+"}\n"\
+"vec3 FPA_SandSeen(vec2 g, float dots)\n"\
+"{\n"\
+"	return dots < 1. ? mix(vec3(0.302, 0.255, 0.180) * FPA_Broad(g), FPA_SandLook(g), dots) : FPA_SandLook(g);\n"\
+"}\n"\
+"vec3 FPA_StonySeen(vec2 g, float dots)\n"\
+"{\n"\
+"	vec3 whole = vec3(0.248, 0.229, 0.198) * (dots < 1. ? FPA_Broad(g) : 1.);\n"\
+"	return dots > 0. ? mix(whole, FPA_StonyLook(g), dots) : whole;\n"\
+"}\n"\
+"vec3 FPA_LitterSeen(vec2 g, float dots)\n"\
+"{\n"\
+"	vec3 whole = vec3(0.133, 0.106, 0.073) * (dots < 1. ? FPA_Broad(g) : 1.);\n"\
+"	return dots > 0. ? mix(whole, FPA_Litter(g), dots) : whole;\n"\
+"}\n"\
+
+
+// how the wide land's grounds meet at a spot, and where grass grows: the same sums as fpa_far.c FarLook
+#define FPA_GROUNDS \
+"float Fall(float a, float b, float x)	// 0 at a, 1 at b, whichever is more\n"\
+"{\n"\
+"	x = clamp((x - a) / (b - a), 0., 1.);\n"\
+"	return x * x * (3. - 2. * x);\n"\
+"}\n"\
+"struct Look { float grass, straw, earth, sand, stony, cracked, litter; };\n"\
+"// there: road, forest, fields; more: swamp, stone, hills, desert; hand: how dry, how near water, less grass, more\n"\
+"Look FPA_LookOf(vec4 there, vec4 more, vec4 hand, float z, float patch_, float field, float clump, float tuft, float soft)\n"\
+"{\n"\
+"	Look o;\n"\
+"	float some = Fall(0., 0.1, hand.x) * Fall(1., 0.9, hand.x);\n"\
+"	float q = hand.x + some * (0.30 * (field - 0.5) + 0.22 * (patch_ - 0.5));\n"\
+"	o.straw = Fall(0.10, 0.42, q);\n"\
+"	float give = Fall(0.70, 0.30, q);\n"\
+"	o.sand = Fall(0.60, 0.78, q);\n"\
+"	float bare = Fall(0.40, 0.58, q) * (1. - o.sand);\n"\
+"	o.cracked = Fall(0.32, 0.5, q) * (1. - o.sand);\n"\
+"	float rock = more.y + Fall(0., 0.15, more.y) * (0.5 * (field - 0.5) + 0.4 * (patch_ - 0.5));\n"\
+"	o.stony = Fall(0.5, 0.85, rock);\n"\
+"	give *= 1. - 0.9 * Fall(0.4, 0.8, rock);\n"\
+"	float wet = more.x + Fall(0., 0.15, more.x) * (0.5 * (patch_ - 0.5) + 0.3 * (field - 0.5));\n"\
+"	give *= 1. - 0.62 * Fall(0.3, 0.75, wet);\n"\
+"	float wood = there.z + Fall(0., 0.15, there.z) * (0.6 * (field - 0.5) + 0.4 * (patch_ - 0.5));\n"\
+"	o.litter = 0.9 * Fall(0.45, 0.85, wood) * (1. - o.sand) * (1. - o.stony);\n"\
+"	give *= 1. - 0.95 * o.litter;\n"\
+"	give *= Fall(9800., 8200., z + 900. * (field - 0.5));\n"\
+"	give += (1. - give) * hand.w;\n"\
+"	give *= 1. - hand.z;\n"\
+"	o.litter *= 1. - hand.w;\n"\
+"	bare *= 1. - hand.w;\n"\
+"	o.straw *= 1. - 0.6 * hand.w;\n"\
+"	bare = max(bare, hand.z * 0.85 * (1. - max(o.sand, max(o.stony, o.litter))));\n"\
+"	q = 0.12 + 0.68 * (0.75 * clump + 0.25 * tuft);\n"\
+"	o.grass = give > 0.98 ? 1. : Fall(q - 0.12 - soft, q + 0.2 + soft, give) * (0.35 + 0.65 * give);\n"\
+"	o.earth = bare;\n"\
+"	return o;\n"\
+"}\n"\
+
 static const char fpa_far_fragment_shader[] =
 FRAMEDATA_BUFFER
 NOISE_FUNCTIONS
@@ -2237,7 +2407,7 @@ NOISE_FUNCTIONS
 "#define FAR_LEVELS 9\n"
 "#define FAR_CELL 16.\n"
 "layout(binding=0) uniform sampler2DArray Heights;\n"
-"layout(binding=1) uniform sampler2DArray Map;	// the way to the nearest road, forest, fields; swamp, stone, hills, desert\n"
+"layout(binding=1) uniform sampler2DArray Map;	// the way to the nearest road, forest, fields; swamp, stone, hills, desert; how dry, how near water, less grass, more\n"
 "layout(binding=2) uniform sampler2DArray Shades;\n"
 "layout(binding=3) uniform sampler2DArray Waters;	// how high the water stands at each corner, and how much of it is seen\n"
 "layout(binding=9) uniform sampler2D FPAGrassLight;	// the light on the ground round the player: the sun's share, all else\n"
@@ -2262,6 +2432,9 @@ NOISE_FUNCTIONS
 "	return mix(mix(Hash(i), Hash(i + vec2(1., 0.)), f.x), mix(Hash(i + vec2(0., 1.)), Hash(i + 1.), f.x), f.y);\n"
 "}\n"
 FPA_STANDS
+FPA_SNOW_NOISE
+FPA_GROUND_LOOKS
+FPA_GROUNDS
 "float At(sampler2DArray t, vec2 xy, float cell)\n"
 "{\n"
 "	return textureLod(t, vec3((xy / cell + 0.5) / float(FAR_N), in_ring), 0.).r;\n"
@@ -2295,16 +2468,19 @@ FPA_STANDS
 "	float grain = mix(0.5, Hash(floor(xy)), seen.x), tuft = mix(0.5, Noise(xy / 7.), seen.y), patch_ = mix(0.5, Noise(xy / 34. + 7.), seen.z);\n"
 "	float field = mix(0.5, Noise(xy / 190. + 3.), seen.w), wide = Noise(xy / 1400. + 11.), wider = Noise(xy / 6200. + 5.);\n"
 "	vec2 mapat = ((xy - Place.xy) / Place.z + 0.5) / vec2(textureSize(Map, 0).xy);\n"
-"	vec4 there = textureLod(Map, vec3(mapat, 0.), 0.), more = textureLod(Map, vec3(mapat, 1.), 0.);\n"
+"	vec4 there = textureLod(Map, vec3(mapat, 0.), 0.), more = textureLod(Map, vec3(mapat, 1.), 0.), hand = textureLod(Map, vec3(mapat, 2.), 0.);\n"
 "	float ground = At(Heights, xy, cell), level = Level(xy / cell);\n"
+"	vec2 told = 1. - smoothstep(vec2(20., 110.), vec2(60., 330.), vec2(sqrt(length(dFdx(in_pos)) * length(dFdy(in_pos)))));\n"
+"	Look look = FPA_LookOf(there, more, hand, in_pos.z, mix(0.5, Noise(xy / 34. + 7.), told.x), mix(0.5, Noise(xy / 190. + 3.), told.y), mix(0.5, Noise(xy / 26. + 17.), told.x), tuft, 0.25 * (1. - told.x));\n"
 "	// meadow: greener and rank where it lies low and damp, thin and straw-colored on the heights\n"
-"	float dry = clamp(0.24 + 0.5 * (wide - 0.5) + 0.5 * (field - 0.5) + 0.45 * (wider - 0.5) + 0.25 * (patch_ - 0.5) + 0.7 * rough + 0.2 * more.z, 0., 1.);\n"
+"	float dry = clamp(look.straw * 0.6 - 0.12 * hand.y + 0.24 + 0.5 * (wide - 0.5) + 0.5 * (field - 0.5) + 0.45 * (wider - 0.5) + 0.25 * (patch_ - 0.5) + 0.7 * rough + 0.2 * more.z, 0., 1.);\n"
 "	float near_ = FPAGridSize.w == 3 ? FPA_Stands(xy) : 0.;	// round the player its blades stand\n"
 "	vec3 col = mix(vec3(0.068, 0.078, 0.044), vec3(0.165, 0.138, 0.086), dry);\n"
 "	// elsewhere the same grass from afar: as green or as brown as the year has made it\n"
-"	vec3 blades = mix(vec3(0.185, 0.198, 0.115), vec3(0.285, 0.252, 0.170), clamp(Meadow.x + 0.9 * (dry - 0.45), 0., 1.));\n"
+"	vec3 blades = mix(vec3(0.185, 0.198, 0.115), vec3(0.285, 0.252, 0.170), clamp(max(Meadow.x - 0.2 * hand.y, look.straw) + 0.9 * (dry - 0.45), 0., 1.));\n"
 "	blades = mix(blades, vec3(0.29, 0.255, 0.185), clamp(Meadow.z * 1.35, 0., 1.));\n"
-"	col = mix(col, blades, Meadow.y * (1. - 0.75 * near_ * (1. - smoothstep(350., 1100., distance(EyePos, in_pos)))));\n"
+"	blades *= mix(1., 0.68, smoothstep(0.1, 0.6, dot(EyePos - in_pos, front) / away));	// (looked down on, the shade between them shows)\n"
+"	col = mix(col, blades, Meadow.y * look.grass * (1. - 0.75 * near_ * (1. - smoothstep(350., 1100., distance(EyePos, in_pos)))));\n"
 "	// round the towns, strips of field: stubble, turned earth, green rye\n"
 "	if (there.w > 0.01)\n"
 "	{\n"
@@ -2315,12 +2491,23 @@ FPA_STANDS
 "		col = mix(col, crop * (0.9 + 0.2 * Hash(big + strip)), step(0.5, there.w + 0.9 * (field - 0.5) + 0.7 * (wide - 0.5)) * 0.8 * (1. - smoothstep(60., 260., px)));\n"
 "	}\n"
 "	// swamp: sedge and black mud between the pools\n"
-"	col = mix(col, mix(vec3(0.050, 0.048, 0.036), vec3(0.125, 0.115, 0.062), smoothstep(0.35, 0.65, 0.5 * patch_ + 0.5 * field)), more.x);\n"
-"	// forest, till its trees stand there: the dark of the crowns\n"
-"	col = mix(col, mix(vec3(0.030, 0.036, 0.024), vec3(0.070, 0.078, 0.042), 0.5 * patch_ + 0.5 * tuft), there.z);\n"
-"	// desert: sand, in long low ripples of light and dark\n"
-"	col = mix(col, mix(vec3(0.200, 0.158, 0.100), vec3(0.330, 0.270, 0.180), 0.5 * patch_ + 0.5 * field), smoothstep(0.3, 0.6, more.w + 0.3 * (field - 0.5) + 0.2 * (patch_ - 0.5)));\n"
+"	col = mix(col, mix(vec3(0.088, 0.076, 0.056), vec3(0.150, 0.138, 0.084), smoothstep(0.35, 0.65, 0.5 * patch_ + 0.5 * field)), 0.5 * more.x);\n"
 "	col *= (0.62 + 0.36 * tuft + 0.40 * grain) * (1. + 1.5 * rough);\n"
+"	col = mix(col, mix(vec3(0.030, 0.036, 0.024), vec3(0.070, 0.078, 0.042), 0.5 * patch_ + 0.5 * tuft), there.z * smoothstep(1500., 6000., away));\n"
+"	// the bare grounds, as they are drawn underfoot (world_fragment_shader), each dot of them till the eye can't tell it, then what they are on the whole\n"
+"	float dots = FPA_Dots(in_pos), ragged = mix(0.5, FPA_SnowNoise(xy / 4.) * 0.4 + FPA_SnowNoise(xy / 13. + 3.) * 0.35 + FPA_SnowHash(floor(xy) + 91.) * 0.25, dots);\n"
+"	float bare = 1. - smoothstep(0.04, 0.6, look.grass), clods = mix(0.5, FPA_SnowNoise(xy / 9.) * 0.5 + FPA_SnowNoise(xy / 23.) * 0.35 + FPA_SnowHash(floor(xy)) * 0.15, dots);\n"
+"	float soft = 0.15 * (1. - dots);\n"
+"	vec4 shows = smoothstep(vec4(ragged * 0.75 - soft), vec4(ragged * 0.75 + 0.25 + soft), vec4(look.earth, look.sand, look.stony, look.litter));\n"
+"	shows.x = max(shows.x, 0.95 * smoothstep(clods * 0.7 - soft, clods * 0.7 + 0.3 + soft, bare));\n"
+"	if (shows.w > 0.)\n"
+"		col = mix(col, FPA_LitterSeen(xy, dots), shows.w * (1. - smoothstep(1500., 6000., away) * there.z));\n"
+"	if (shows.x > 0.)\n"
+"		col = mix(col, FPA_EarthSeen(xy, smoothstep(0.05, 0.5, look.cracked), dots), shows.x * (1. - shows.w));\n"
+"	if (shows.y > 0.)\n"
+"		col = mix(col, FPA_SandSeen(xy, dots), shows.y);\n"
+"	if (shows.z > 0.)\n"
+"		col = mix(col, FPA_StonySeen(xy, dots), shows.z);\n"
 "	// earth shows on steep sides, stone on the steepest and on the high mountains\n"
 "	float steep = length(slope) + 0.25 * (patch_ - 0.5) + 0.18 * (tuft - 0.5);\n"
 "	float height = in_pos.z + 2600. * (wide - 0.5) + 900. * (field - 0.5);\n"
@@ -2334,7 +2521,12 @@ FPA_STANDS
 "	col = mix(col, stone * 0.8, smoothstep(15., 3., ground - level + 12. * (patch_ - 0.5)) * (1. - more.x));\n"
 "	float road = length(there.xy) * 3200.;\n"
 "	if (length(there.xy) < 0.5)\n"
-"		col = mix(col, earth * 0.85, smoothstep(76. + px, 52., road + 34. * (patch_ - 0.5) + 14. * (tuft - 0.5)) * min(1., 90. / px));\n"
+"	{	// trodden bare, whatever ground it goes over (fpa_far.c FPA_FarMats)\n"
+"		vec3 way = FPA_EarthSeen(xy, smoothstep(0.05, 0.5, look.cracked), dots);\n"
+"		way = mix(way, FPA_SandSeen(xy, dots) * 0.84, shows.y);\n"
+"		way = mix(way, FPA_StonySeen(xy, dots), 0.55 * shows.z);\n"
+"		col = mix(col, way, smoothstep(76. + px, 52., road + 34. * (patch_ - 0.5) + 14. * (tuft - 0.5)) * min(1., 90. / px));\n"
+"	}\n"
 "	// snow that never goes, high up\n"
 "	float cap = smoothstep(13200., 15200., height + 2600. * front.y + 2600. * (scree - 0.5) + 2400. * (beds - 0.5) + 1500. * rough) * smoothstep(0.56, 0.72, front.z + 0.12 * (beds - 0.5) + 0.2 * rough);\n"
 "	col = mix(col, vec3(0.72, 0.74, 0.78) * (0.84 + 0.12 * scree + 0.12 * patch_ + 0.3 * rough), cap);\n"
@@ -2937,23 +3129,7 @@ FPA_LAND_FADES
 "	return texelFetch(FPAKeepAtlas, ivec2(tile % FPAKeep.y, tile / FPAKeep.y) * (128 / FPAKeep.x) + c, 0);\n"
 "}\n"
 "\n"
-"// fpa: a number 0-1 for a point of the ground, and smooth noise from it (the\n"
-"// lying snow's patches)\n"
-"float FPA_SnowHash(vec2 p)\n"
-"{\n"
-"	vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));\n"
-"	q += dot(q, q.yzx + 33.33);\n"
-"	return fract((q.x + q.y) * q.z);\n"
-"}\n"
-"\n"
-"float FPA_SnowNoise(vec2 x)\n"
-"{\n"
-"	vec2 i = floor(x), f = fract(x);\n"
-"	f = f * f * (3. - 2. * f);\n"
-"	return mix(mix(FPA_SnowHash(i), FPA_SnowHash(i + vec2(1., 0.)), f.x),\n"
-"		mix(FPA_SnowHash(i + vec2(0., 1.)), FPA_SnowHash(i + vec2(1., 1.)), f.x), f.y);\n"
-"}\n"
-"\n"
+FPA_SNOW_NOISE
 "layout(location=0) flat in uint in_flags;\n"
 "layout(location=1) flat in float in_alpha;\n"
 "layout(location=2) in vec3 in_pos;\n"
@@ -2995,43 +3171,8 @@ FPA_SPOTS_BUFFER
 "#endif\n"
 "\n"
 FPA_REMEMBER_FUNCS
-"// fpa: bare earth, with small stones trodden into it\n"
-"vec3 FPA_Earth(vec2 g)\n"
-"{\n"
-"	vec3 earth = mix(vec3(0.14, 0.118, 0.088), vec3(0.315, 0.27, 0.205), FPA_SnowHash(floor(g) + 31.) * 0.4 + FPA_SnowNoise(g / 6. + 3.) * 0.3 + FPA_SnowNoise(g / 28. + 8.) * 0.3);\n"
-"	float stone = FPA_SnowHash(floor(g / 2.) + 77.);\n"
-"	return mix(earth, vec3(0.215, 0.20, 0.175) * (0.7 + 0.6 * FPA_SnowHash(floor(g) + 5.)), step(0.972, stone));\n"
-"}\n"
+FPA_GROUND_LOOKS
 "#if FPA_LAND\n"
-"// sand: pale, its grains apart, in soft ripples\n"
-"vec3 FPA_SandLook(vec2 g)\n"
-"{\n"
-"	float n = FPA_SnowHash(floor(g) + 11.) * 0.5 + FPA_SnowNoise(g / 5. + 2.) * 0.2 + FPA_SnowNoise(g / 34. + 6.) * 0.3;\n"
-"	float ripple = sin(g.y * 0.75 + g.x * 0.2 + FPA_SnowNoise(g / 26.) * 9.) * 0.05 * FPA_SnowNoise(g / 60. + 4.);\n"
-"	return mix(vec3(0.235, 0.195, 0.135), vec3(0.37, 0.315, 0.225), clamp(n + ripple, 0., 1.));\n"
-"}\n"
-"// stony ground: stones of every size close together, earth between them\n"
-"vec3 FPA_StonyLook(vec2 g)\n"
-"{\n"
-"	vec3 col = FPA_Earth(g) * 0.75;\n"
-"	for (int i = 0; i < 2; i++)\n"
-"	{\n"
-"		float s = i == 0 ? 3. : 7.;\n"
-"		vec2 q = g / s + float(i) * 17.3, c = floor(q);\n"
-"		float best = 9., who = 0.;\n"
-"		for (int k = 0; k < 9; k++)\n"
-"		{\n"
-"			vec2 o = c + vec2(k % 3, k / 3) - 1.;\n"
-"			float h = FPA_SnowHash(o + 3.);\n"
-"			float d = length((q - o - 0.2 - 0.6 * vec2(h, FPA_SnowHash(o + 9.))) * vec2(1., 1. + 0.5 * h)) / (0.35 + 0.3 * fract(h * 7.));\n"
-"			if (d < best)\n"
-"				best = d, who = fract(h * 31.);\n"
-"		}\n"
-"		if (best < 1. && (i == 0 || who > 0.45))\n"
-"			col = mix(vec3(0.20, 0.19, 0.17), vec3(0.40, 0.375, 0.33), who) * (1.1 - 0.5 * best * best) * (0.85 + 0.3 * FPA_SnowHash(floor(g) + 41.));\n"
-"	}\n"
-"	return col;\n"
-"}\n"
 "vec4 FPA_LandGround(vec2 xy)\n"
 "{\n"
 "	return textureLod(FPALandMat, ((xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPALandMat, 0)), 0.);\n"
@@ -3216,7 +3357,11 @@ FPA_FIND_SPOT
 "		{\n"
 "			vec2 g = fpa_pos.xy;\n"
 "			float n = FPA_SnowNoise(g / 5.) * 0.45 + FPA_SnowHash(floor(g)) * 0.35 + FPA_SnowNoise(g / 17.) * 0.2;\n"
+"#if FPA_LAND\n"
+"			vec3 earth = FPA_EarthSeen(g, smoothstep(0.05, 0.5, 1. - 2. * FPA_LandGround(g).a), FPA_Dots(fpa_pos));\n"
+"#else\n"
 "			vec3 earth = FPA_Earth(g);\n"
+"#endif\n"
 "			float wear = smoothstep(n * 0.8, n * 0.8 + 0.12, fpa_trod.g);\n"
 "			// where nothing grows, in soft patches that run together\n"
 "			n = FPA_SnowNoise(g / 9.) * 0.5 + FPA_SnowNoise(g / 23.) * 0.35 + FPA_SnowHash(floor(g)) * 0.15;\n"
@@ -3232,6 +3377,7 @@ FPA_FIND_SPOT
 "	}\n"
 "#if FPA_LAND\n"
 "	bool fpa_drowned;\n"
+"	float fpa_soaked = 0.;\n"
 "	{\n"
 "		// what shows where there is no turf, the edges ragged; on a steep side the grain runs down it\n"
 "		vec2 g = fpa_front.z > 0.6 ? fpa_pos.xy : vec2(abs(fpa_front.x) > abs(fpa_front.y) ? fpa_pos.y : fpa_pos.x, fpa_pos.z);\n"
@@ -3239,12 +3385,15 @@ FPA_FIND_SPOT
 "		m.r = max(m.r, (1. - m.g - m.b) * (1. - smoothstep(0.55, 0.72, fpa_front.z)));	// too steep for turf to hold\n"
 "		float n = FPA_SnowNoise(g / 4.) * 0.4 + FPA_SnowNoise(g / 13. + 3.) * 0.35 + FPA_SnowHash(floor(g) + 91.) * 0.25;\n"
 "		vec3 k = smoothstep(vec3(n * 0.75), vec3(n * 0.75 + 0.25), m.rgb);\n"
+"		float dots = FPA_Dots(fpa_pos);\n"
+"		if (m.a > 0.52)\n"
+"			result.rgb = mix(result.rgb, FPA_LitterSeen(g, dots), smoothstep(n * 0.7, n * 0.7 + 0.25, 2. * m.a - 1.));\n"
 "		if (k.r > 0.)\n"
-"			result.rgb = mix(result.rgb, FPA_Earth(g), k.r);\n"
+"			result.rgb = mix(result.rgb, FPA_EarthSeen(g, smoothstep(0.05, 0.5, 1. - 2. * m.a), dots), k.r);\n"
 "		if (k.g > 0.)\n"
-"			result.rgb = mix(result.rgb, FPA_SandLook(g), k.g);\n"
+"			result.rgb = mix(result.rgb, FPA_SandSeen(g, dots) * mix(1., 0.84, smoothstep(0.55, 0.9, min(m.r, m.g))), k.g);\n"
 "		if (k.b > 0.)\n"
-"			result.rgb = mix(result.rgb, FPA_StonyLook(g), k.b);\n"
+"			result.rgb = mix(result.rgb, FPA_StonySeen(g, dots), k.b);\n"
 "		float dug = FPA_Dug(fpa_l) * max(k.r, max(k.g, k.b));\n"
 "		if (dug > 0.)\n"
 "		{	// damp and darker the deeper; dark in the cracks; where the turf is cut, its black rim of roots\n"
@@ -3259,7 +3408,15 @@ FPA_FIND_SPOT
 "		// dark with wet under water and a hand above it\n"
 "		vec2 fpa_wat = ((fpa_pos.xy - FPALand.xy) / FPALand.z + 0.5) / vec2(textureSize(FPAWaterTex, 0));\n"
 "		vec4 w = textureLod(FPAWaterTex, fpa_wat, 0.);\n"
-"		fpa_drowned = textureLod(FPACalmTex, fpa_wat, 0.).x > fpa_pos.z;\n"
+"		vec4 calm = textureLod(FPACalmTex, fpa_wat, 0.);\n"
+"		fpa_drowned = calm.x > fpa_pos.z;\n"
+"		// what was dug near the ground water is wet: a hand above it in sand and gravel, farther in earth (fpa_water.c FPA_WaterSlow)\n"
+"		if (dug > 0. && calm.w > -50.)\n"
+"		{\n"
+"			float rise = mix(20., 5., clamp(m.g + m.b, 0., 1.)) * (0.8 + 0.4 * n), over = -calm.w;\n"
+"			fpa_soaked = dug * smoothstep(rise, rise * 0.35, over);\n"
+"			result.rgb *= mix(vec3(1.), vec3(0.60, 0.56, 0.52), fpa_soaked);\n"
+"		}\n"
 "		if (w.x > fpa_pos.z - 2.9)\n"
 "			result.rgb *= mix(1., 0.62, smoothstep(-2.8, 0.2, w.x - fpa_pos.z + (n - 0.5) * 2.) * max(max(k.r, k.g), max(k.b, 0.4)));\n"
 "	}\n"
