@@ -2643,6 +2643,12 @@ static void FPA_TreadLevel (qboolean open, float ground)
 		FPA_FindGrass ();
 		FPA_TreadPaths ();
 	}
+	else
+	{	// the last map's goes, or it would be drawn by this one's grid, past the end of it
+		free (fpa_grass);
+		fpa_grass = NULL;
+		fpa_numgrasspatches = 0;
+	}
 	memset (fpa_treaddirty, 0, sizeof (fpa_treaddirty));
 }
 
@@ -2792,7 +2798,7 @@ static void FPA_TreadFrame (void)
 			if (under > 0.15f)	// walked before: the way itself packs, evenly
 				FPA_Tread (me->origin, c, s, 24.f, 10.f + 1.5f * sin (steps * 1.7f), 40.f * q_min (under, 0.5f), 200.f, 0.3f, false, 0);
 		}
-		else if (x >= 0 && y >= 0 && x < fpa_gridsize[0] && y < fpa_gridsize[1] && fpa_grass[y * fpa_gridsize[0] + x])
+		else if (fpa_grass && x >= 0 && y >= 0 && x < fpa_gridsize[0] && y < fpa_gridsize[1] && fpa_grass[y * fpa_gridsize[0] + x])
 		{
 			FPA_Tread (p, c, s, 6.f, 3.4f, 230.f, 255.f, 0.5f, true, 0);
 			FPA_Tread (p, c, s, 13.f, 8.f, 14.f, 255.f, 0.3f, false, 1);
