@@ -824,6 +824,7 @@ void V_CalcRefdef (void)
 	VectorCopy (ent->origin, view->origin);
 	view->origin[2] += cl.viewheight + FPA_SnowRise ();	// fpa
 	FPA_AxeAside (&aside[0], &aside[1]);
+	view->angles[ROLL] += FPA_AxeRoll ();
 
 	for (i=0 ; i<3 ; i++)
 		view->origin[i] += forward[i]*(bob*0.4 + FPA_DigLean ()) + right[i]*aside[0] + up[i]*aside[1];	// fpa: the shovel with him

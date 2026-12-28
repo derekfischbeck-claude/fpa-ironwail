@@ -3715,13 +3715,13 @@ void FPA_DrawRing (void)
 				continue;
 			at[0] = DotProduct (d, vright) * k / f;
 			at[1] = -DotProduct (d, vup) * k / f;
-			if (tail ? i > num : i > 0 && seen[i] && seen[i - 1])
+			if (tail ? i > num : i > 0 && seen[i] == 2 && seen[i - 1] == 2)		// (what lies inside, out of sight, isn't drawn: only the streak points there)
 			{
 				float	dx = at[0] - was[0], dy = at[1] - was[1];
 				n = (int) ceilf (q_max (fabsf (dx), fabsf (dy)) / px);
 				for (int j = 0; j < n; j++)
 				{
-					float	u = (float) j / n, along = tail ? 0.f : 1.f - fabsf ((i - 1 + u) * 2.f / (num - 1) - 1.f), a = tail ? 0.45f * (1.f - (i - num - 1 + u) / 4.f) : seen[i] + seen[i - 1] == 4 ? 0.9f : 0.35f;
+					float	u = (float) j / n, along = tail ? 0.f : 1.f - fabsf ((i - 1 + u) * 2.f / (num - 1) - 1.f), a = tail ? 0.45f * (1.f - (i - num - 1 + u) / 4.f) : 0.9f;
 					float	x = floorf ((was[0] + dx * u) / px) * px, y = floorf ((was[1] + dy * u) / px) * px;
 					qboolean	steep = fabsf (dy) > fabsf (dx);
 					l = tail ? px : px * (1.f + 1.8f * along);

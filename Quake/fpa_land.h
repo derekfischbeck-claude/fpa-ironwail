@@ -127,6 +127,8 @@ qboolean	FPA_ShovelAway (void);		// false: his hands are full
 void		FPA_AxeAway (void);			// fpa_fell.c
 float		FPA_AxeFrame (void);
 float		FPA_AxeLean (void);
+qboolean	FPA_AxeTurn (int way);		// the mouse wheel: the cut askew; false: no axe to turn
+float		FPA_AxeRoll (void);			// the axe with it, degrees
 void		FPA_AxeAside (float *right, float *up);
 qboolean	FPA_AxeLeft (void);			// from his left: the model mirrored
 float		FPA_AxeFade (float *was);

@@ -423,7 +423,7 @@ static void BodyFrame (void)
 	// his arms, when what he holds has none: hanging, swinging against the legs
 	for (i = 0; i < 2; i++)
 	{
-		float	side = i ? -1.f : 1.f, swing, elbow, run = BodySmooth (60.f, 180.f, speed);
+		float	side = i ? -1.f : 1.f, swing, elbow, run = BodySmooth (60.f, 180.f, speed), high, low = tanf (DEG2RAD (r_refdef.fov_y * 0.5f + 13.f));
 		vec3_t	d, thumb, was = {1.f, 0.f, 0.f}, E;
 		turn_t	now, bind;
 		int		a = B_ARM + i * B_SIDE;
@@ -439,6 +439,16 @@ static void BodyFrame (void)
 		f = walks ? (body.foot[1 - i].at[0] - body.foot[i].at[0]) * dir[0] + (body.foot[1 - i].at[1] - body.foot[i].at[1]) * dir[1] : 0.f;
 		swing = CLAMP (-24.f, f, 24.f) * (0.9f + 0.5f * run) + 3.f;
 		elbow = 12.f + 62.f * run + q_max (0.f, swing) * 0.5f;
+		for (high = 1.f; high > 0.f; high -= 0.05f)
+		{	// he sees his hands only when he looks down (user, 2026-12-28): no higher than under the picture's lower edge as he looks ahead
+			float	a = swing * high * M_PI / 180, b = (swing + elbow) * high * M_PI / 180, on = N[0] * c + N[1] * s - body.eye[0] * c - body.eye[1] * s, down = body.eye[2] - N[2];
+			on += 6.2f * sinf (a) + 8.5f * sinf (b);
+			down += 6.2f * cosf (a) + 8.5f * cosf (b);
+			if (on < 1.f || down > on * low)
+				break;
+		}
+		swing *= high;
+		elbow *= high;
 		for (j = 0; j < 2; j++)
 		{
 			float	g = (swing + j * elbow) * M_PI / 180, w = j ? -0.10f : 0.17f;

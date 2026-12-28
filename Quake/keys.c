@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "fpa.h"
+#include "fpa_land.h"
 #include "arch_def.h"
 #include "q_ctype.h"
 
@@ -1376,6 +1377,10 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 		M_ToggleMenu_f ();
 		return;
 	}
+
+// fpa: with an axe in the hands the wheel turns the cut
+	if (key_dest == key_game && (key == K_MWHEELUP || key == K_MWHEELDOWN) && FPA_AxeTurn (key == K_MWHEELUP ? 1 : -1))
+		return;
 
 // if not a consolekey, send to the interpreter no matter what mode is
 	if ((key_dest == key_menu && menubound[key] && !M_WaitingForKeyBinding ()) ||
