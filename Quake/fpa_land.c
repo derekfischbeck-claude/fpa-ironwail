@@ -71,6 +71,7 @@ void FPA_LandLoad (const char *mapname, qboolean fresh)
 	free (fpa_land.mat);
 	free (fpa_land.snow);
 	memset (&fpa_land, 0, sizeof (fpa_land));
+	FPA_WaterLoad (NULL, 0);	// the last map's water goes with its land
 	FPA_ClodsClear ();
 	q_strlcpy (fpa_land.name, mapname, sizeof (fpa_land.name));
 	COM_StripExtension (mapname, name, sizeof (name));
