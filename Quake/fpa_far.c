@@ -18,6 +18,7 @@ of the License, or (at your option) any later version.
 #define FAR_N		160			// corners a ring keeps each way (gl_shaders.h too)
 #define FAR_HALF	72			// squares drawn each way from its middle: whole patches of 8
 #define FAR_LEVELS	9			// the last ring's edge is 10.5 km off
+#define FAR_FAINT	0.1f		// a river that fills less than this of a square isn't seen
 #define FAR_JOIN	2600.f		// how far from the fine land its edge still tells
 
 typedef struct
@@ -25,22 +26,39 @@ typedef struct
 	int		at[2];				// its middle, in its own squares; even
 	qboolean	on;
 	float	z[FAR_N * FAR_N];	// by the corner's number modulo FAR_N
+	float	water[FAR_N * FAR_N][2];	// how high it stands there (FPA_NO_LAND: none), and how much of it is seen: a river narrower than the squares is drawn as wide as one
 } farring_t;
 
 static farring_t	far_rings[FAR_LEVELS];
 static float		*far_edge[2];		// the fine land's edge, counterclockwise from its first corner: its heights, and those smoothed
 static int			far_edges;
 static float		far_box[4];			// the fine land: x0, y0, x1, y1
+typedef struct
+{	// as in the file
+	float		z, water;		// how high the land is, and the water there (FPA_NO_LAND: none)
+	short		rise[2];		// how much the small hills and the rock rise and fall, quarters of a unit
+	short		road[2];		// the way to the nearest, 32767 being 3200 units
+	byte		share[8];		// forest, fields, swamp, stone, hills, desert, -, -
+} farcorner_t;
+typedef struct { float at[2], level, half; } farpoint_t;	// a river's middle there, its water's height, half its width
+typedef struct { const farpoint_t *p; float depth; } farreach_t;	// from one point to the next
+#define FAR_BUCKET	2048.f
 static struct
 {
-	int			n;				// corners each way
-	float		org, cell, sea, lake, lakebox[4];
-	float		(*v)[3];		// each corner's height, and how much the small hills and the rock rise and fall there
-	short		(*seen)[8];		// for the shader: the way to the nearest road, forest, fields; swamp, stone, hills
+	farreach_t	*all;
+	int			*first, *in;	// each bucket's reaches: in[first[i]] up to in[first[i + 1]]
+	int			w, h;
+} far_rivers;
+static struct
+{
+	int			w, h;			// corners each way
+	float		org[2], cell, low, high;
+	farcorner_t	*c;
+	byte		*file;
 	char		name[MAX_QPATH];
 	qboolean	sent;
 } far_map;
-static GLuint		far_mapped;
+static GLuint		far_mapped, far_waters;
 static GLuint		far_heights, far_shades;	// each ring's heights; how high the hills' shadow stands over each corner
 static int			far_shaded;
 qboolean			fpa_far;
@@ -74,13 +92,13 @@ static float FarSmooth (float a, float b, float x)
 // smoothly between its corners (a cubic B-spline)
 static void FarMap (float x, float y, float *out)
 {
-	float	u[2] = {(x - far_map.org) / far_map.cell, (y - far_map.org) / far_map.cell}, w[2][4];
+	float	u[2] = {(x - far_map.org[0]) / far_map.cell, (y - far_map.org[1]) / far_map.cell}, w[2][4];
 	int		i, j, k, at[2];
 
 	for (k = 0; k < 2; k++)
 	{
 		float	f;
-		u[k] = CLAMP (1.f, u[k], far_map.n - 2.01f);
+		u[k] = CLAMP (1.f, u[k], (k ? far_map.h : far_map.w) - 2.01f);
 		at[k] = (int) u[k];
 		f = u[k] - at[k];
 		w[k][0] = (1.f - f) * (1.f - f) * (1.f - f) / 6.f;
@@ -90,8 +108,16 @@ static void FarMap (float x, float y, float *out)
 	}
 	out[0] = out[1] = out[2] = 0.f;
 	for (j = 0; j < 4; j++)
-		for (i = 0; i < 4; i++)
-			VectorMA (out, w[0][i] * w[1][j], far_map.v[(at[1] + j - 1) * far_map.n + at[0] + i - 1], out);
+	{
+		const farcorner_t	*c = &far_map.c[(at[1] + j - 1) * far_map.w + at[0] - 1];
+		for (i = 0; i < 4; i++, c++)
+		{
+			float	t = w[0][i] * w[1][j];
+			out[0] += t * c->z;
+			out[1] += t * 0.25f * c->rise[0];
+			out[2] += t * 0.25f * c->rise[1];
+		}
+	}
 }
 
 // the land by itself: the map's, with the hills and crags too small for it
@@ -113,8 +139,65 @@ static float FarHills (float x, float y)
 	return z;
 }
 
-// how high the land is at a corner
-static float FarMake (float x, float y)
+// the lakes' and the sea's height there, dry or not. The nearest corner's: two waters never mix
+static float FarStill (float x, float y)
+{
+	int		ix = (int) (CLAMP (0.f, (x - far_map.org[0]) / far_map.cell, far_map.w - 1.f) + 0.5f), iy = (int) (CLAMP (0.f, (y - far_map.org[1]) / far_map.cell, far_map.h - 1.f) + 0.5f);
+	return far_map.c[iy * far_map.w + ix].water;
+}
+
+typedef struct { float off, half, share, level, depth; } farbank_t;
+
+// the nearest river there, and how far its bank is (less than 0 in it), as squares of that size can show it
+static qboolean FarRiver (float x, float y, float cell, farbank_t *b)
+{
+	int		ix = (int) floorf ((x - far_map.org[0]) / FAR_BUCKET), iy = (int) floorf ((y - far_map.org[1]) / FAR_BUCKET), i;
+	float	uneven = 0.f;
+
+	b->off = 1e6f;
+	if (!far_rivers.all || ix < 0 || iy < 0 || ix >= far_rivers.w || iy >= far_rivers.h)
+		return false;
+	for (i = far_rivers.first[iy * far_rivers.w + ix]; i < far_rivers.first[iy * far_rivers.w + ix + 1]; i++)
+	{
+		const farreach_t	*r = &far_rivers.all[far_rivers.in[i]];
+		const farpoint_t	*p = r->p, *q = p + 1;
+		float	dx = q->at[0] - p->at[0], dy = q->at[1] - p->at[1], t = ((x - p->at[0]) * dx + (y - p->at[1]) * dy) / q_max (dx * dx + dy * dy, 1e-3f), half, wide, off;
+
+		if (uneven == 0.f)
+			uneven = 0.84f + 0.32f * FarNoise (x, y, 230.f, 41);
+		t = CLAMP (0.f, t, 1.f);
+		dx = x - p->at[0] - dx * t; dy = y - p->at[1] - dy * t;
+		half = (p->half + (q->half - p->half) * t) * uneven;
+		wide = q_max (half, 0.75f * cell);
+		off = sqrtf (dx * dx + dy * dy) - wide;
+		if (off >= b->off || half < FAR_FAINT * wide)
+			continue;
+		b->off = off; b->half = wide; b->share = half / wide;
+		b->level = p->level + (q->level - p->level) * t;
+		b->depth = r->depth;
+	}
+	return b->off < 1e5f;
+}
+
+// a river's bed and its banks cut into the land, where the corners of the map are too far apart for it
+static float FarBed (const farbank_t *b, float z, float still)
+{
+	float	off = q_max (b->off, 0.f), up = b->level + 5.f + 0.55f * off;
+
+	if (b->off < 0.f)
+	{
+		float	t = (b->off + b->half) / b->half;
+		up = b->level - b->depth * (1.f - t * t);
+	}
+	if (z < still)
+		return q_min (z, up);		// (in a lake no banks are built)
+	if (b->off < 0.f || z > up)
+		return up;
+	return q_max (z, b->level + q_min (5.f + 0.55f * off, 18.f) - 0.3f * q_max (off - 170.f, 0.f));
+}
+
+// how high the land is at a corner of squares of that size; water: see farring_t
+static float FarMake (float x, float y, float cell, float *water)
 {
 	float	px = CLAMP (far_box[0], x, far_box[2]), py = CLAMP (far_box[1], y, far_box[3]), dx = x - px, dy = y - py, d = sqrtf (dx * dx + dy * dy), z, e, t;
 	int		w = fpa_land.w, h = fpa_land.h, i;
@@ -147,13 +230,35 @@ static float FarMake (float x, float y)
 	t -= i;
 	i %= far_edges;
 	e = far_edge[0][i] * (1.f - t) + far_edge[0][(i + 1) % far_edges] * t;
+	if (water)
+	{
+		water[0] = FPA_NO_LAND;
+		water[1] = 1.f;
+	}
 	if (inside > 0.f)
 		return e - q_min (inside * 0.6f, 60.f);
 	z = FarSmooth (0.f, 420.f, d);
 	e = e * (1.f - z) + (far_edge[1][i] * (1.f - t) + far_edge[1][(i + 1) % far_edges] * t) * z;
 	t = FarSmooth (0.f, FAR_JOIN, d);
 	z = e * (1.f - t) + t * FarHills (x, y);
-	return z + FarSmooth (0.f, 260.f, d) * (26.f * (FarNoise (x, y, 420.f, 9) - 0.5f) + 9.f * (FarNoise (x, y, 130.f, 10) - 0.5f) + 2.4f * (FarNoise (x, y, 45.f, 11) - 0.5f));
+	z += FarSmooth (0.f, 260.f, d) * (26.f * (FarNoise (x, y, 420.f, 9) - 0.5f) + 9.f * (FarNoise (x, y, 130.f, 10) - 0.5f) + 2.4f * (FarNoise (x, y, 45.f, 11) - 0.5f));
+	{
+		farbank_t	b;
+		float		still = FarStill (x, y);
+		qboolean	by = FarRiver (x, y, cell, &b);
+		if (water)
+			water[0] = still;
+		if (by)
+		{
+			if (water && b.off < cell && (z >= still || still < b.level - 1.f))
+			{	// (one corner past its bank too, where the ground is higher)
+				water[0] = b.level;
+				water[1] = b.share;
+			}
+			z = FarBed (&b, z, still);
+		}
+	}
+	return z;
 }
 
 #define FAR_MOD(i)	(((i) % FAR_N + FAR_N) % FAR_N)
@@ -176,7 +281,7 @@ void FPA_FarHold (const float *mins, const float *maxs)
 	z = (float *) malloc (far_held.w * far_held.h * sizeof (float));
 	for (y = 0; y < far_held.h; y++)
 		for (x = 0; x < far_held.w; x++)
-			z[y * far_held.w + x] = FarMake ((far_held.at[0] + x) * (float) FPA_FAR_CELL, (far_held.at[1] + y) * (float) FPA_FAR_CELL);
+			z[y * far_held.w + x] = FarMake ((far_held.at[0] + x) * (float) FPA_FAR_CELL, (far_held.at[1] + y) * (float) FPA_FAR_CELL, FPA_FAR_CELL, NULL);
 	far_held.z = z;
 }
 
@@ -202,7 +307,7 @@ static float FarCorner (int x, int y)	// of the finest ring's squares
 	}
 	else if (r->on && abs (x - r->at[0]) < FAR_N / 2 && abs (y - r->at[1]) < FAR_N / 2)
 		return r->z[FAR_MOD (y) * FAR_N + FAR_MOD (x)];
-	return FarMake (x * (float) FPA_FAR_CELL, y * (float) FPA_FAR_CELL);
+	return FarMake (x * (float) FPA_FAR_CELL, y * (float) FPA_FAR_CELL, FPA_FAR_CELL, NULL);
 }
 
 float FPA_FarZ (float x, float y)
@@ -224,12 +329,87 @@ float FPA_FarZ (float x, float y)
 	return a + y * (s - a) + x * (b - s);
 }
 
-// the lake's or the sea's surface, FPA_NO_LAND where it is dry
+// the water's surface, FPA_NO_LAND where it is dry
 float FPA_FarWater (float x, float y)
 {
-	const float	*b = far_map.lakebox;
-	float		z = x > b[0] && y > b[1] && x < b[2] && y < b[3] ? far_map.lake : far_map.sea;
-	return FPA_FarZ (x, y) < z ? z : FPA_NO_LAND;
+	farbank_t	b;
+	float		z = FPA_FarZ (x, y), still = FarStill (x, y);
+
+	if (z < still)
+		return still;
+	return FarRiver (x, y, FPA_FAR_CELL, &b) && b.off < FPA_FAR_CELL && z < b.level ? b.level : FPA_NO_LAND;
+}
+
+float FPA_FarHigh (void)	// nothing of the land or its water is higher
+{
+	return far_map.high;
+}
+
+// the map's rivers, and which of them tell in each bucket
+static void FarRivers (const byte *f, const byte *end)
+{
+	int			lines, i, k, n = 0, x, y, pass;
+	const byte	*start = f;
+	float		cell;
+
+	for (pass = 0; pass < 2; pass++)
+	{
+		f = start;
+		memcpy (&lines, f, 4);
+		f += 4;
+		for (n = i = 0; i < lines && f + 8 <= end; i++)
+		{
+			int		many;
+			memcpy (&many, f, 4);
+			if (many < 2 || many > (end - f - 8) / (int) sizeof (farpoint_t))
+				break;
+			for (k = 0; k + 1 < many; k++, n++)
+				if (pass)
+				{
+					far_rivers.all[n].p = (const farpoint_t *) (f + 8) + k;
+					memcpy (&far_rivers.all[n].depth, f + 4, 4);
+					far_map.low = q_min (far_map.low, far_rivers.all[n].p->level - far_rivers.all[n].depth);
+				}
+			f += 8 + many * sizeof (farpoint_t);
+		}
+		if (!n)
+			return;
+		if (!pass)
+			far_rivers.all = (farreach_t *) malloc (n * sizeof (farreach_t));
+	}
+	far_rivers.w = (int) ceilf (far_map.w * far_map.cell / FAR_BUCKET);
+	far_rivers.h = (int) ceilf (far_map.h * far_map.cell / FAR_BUCKET);
+	far_rivers.first = (int *) calloc (far_rivers.w * far_rivers.h + 2, sizeof (int));
+	for (pass = 0; pass < 2; pass++)
+	{	// counted, then filled in from each bucket's end
+		for (i = 0; i < n; i++)
+		{
+			const farpoint_t	*p = far_rivers.all[i].p;
+			float	half = q_max (p[0].half, p[1].half) * 1.2f, reach;
+			int		box[4];
+			for (cell = FPA_FAR_CELL; half >= FAR_FAINT * 0.75f * cell * 2.f && cell < FPA_FAR_CELL << (FAR_LEVELS - 1); )
+				cell *= 2.f;		// the widest squares it is seen in
+			reach = q_max (half, 0.75f * cell) + q_max (cell, 260.f);
+			for (k = 0; k < 2; k++)
+			{
+				int		most = (k ? far_rivers.h : far_rivers.w) - 1;
+				box[k] = CLAMP (0, (int) floorf ((q_min (p[0].at[k], p[1].at[k]) - reach - far_map.org[k]) / FAR_BUCKET), most);
+				box[k + 2] = CLAMP (0, (int) floorf ((q_max (p[0].at[k], p[1].at[k]) + reach - far_map.org[k]) / FAR_BUCKET), most);
+			}
+			for (y = box[1]; y <= box[3]; y++)
+				for (x = box[0]; x <= box[2]; x++)
+					if (pass)
+						far_rivers.in[--far_rivers.first[y * far_rivers.w + x]] = i;
+					else
+						far_rivers.first[y * far_rivers.w + x]++;
+		}
+		if (!pass)
+		{
+			for (i = 1; i <= far_rivers.w * far_rivers.h; i++)
+				far_rivers.first[i] += far_rivers.first[i - 1];
+			far_rivers.in = (int *) malloc (q_max (1, far_rivers.first[far_rivers.w * far_rivers.h]) * sizeof (int));
+		}
+	}
 }
 
 /*
@@ -244,11 +424,15 @@ void FPA_FarStart (const qmodel_t *world)
 	int		i, k, w = fpa_land.w, h = fpa_land.h;
 
 	if (world && strcmp (far_map.name, world->name))
-	{	// "FPF1", corners each way, units between them, the sea's height, the lake's, the lake's box; worldmap.py
+	{	// "FPF2", corners along x and y, units between them, where the first lies, then all of them (farcorner_t);
+		// and the rivers: how many, then each one's points, its depth, and the points (farpoint_t); game/tools/worldedit and worldmap.py
 		char	name[MAX_QPATH];
 		byte	*file;
-		free (far_map.v);
-		free (far_map.seen);
+		free (far_map.file);
+		free (far_rivers.all);
+		free (far_rivers.first);
+		free (far_rivers.in);
+		memset (&far_rivers, 0, sizeof (far_rivers));
 		memset (&far_map, 0, sizeof (far_map));
 		q_strlcpy (far_map.name, world->name, sizeof (far_map.name));
 		COM_StripExtension (world->name, name, sizeof (name));
@@ -256,23 +440,34 @@ void FPA_FarStart (const qmodel_t *world)
 		file = COM_LoadMallocFile (name, NULL);
 		if (file)
 		{
-			memcpy (&i, file + 4, 4);
-			if (!memcmp (file, "FPF1", 4) && i > 3 && i <= 4096 && com_filesize >= 36 + i * i * 28)
+			int		n[2], size = (int) com_filesize;
+			memcpy (n, file + 4, 8);
+			if (!memcmp (file, "FPF2", 4) && n[0] > 3 && n[1] > 3 && n[0] <= 4096 && n[1] <= 4096 && size >= 28 + (long long) n[0] * n[1] * (int) sizeof (farcorner_t))
 			{
-				far_map.n = i;
-				memcpy (&far_map.cell, file + 8, 28);
-				far_map.org = -0.5f * (i - 1) * far_map.cell;
-				far_map.v = (float (*)[3]) malloc (i * i * 12);
-				far_map.seen = (short (*)[8]) malloc (i * i * 16);
-				memcpy (far_map.v, file + 36, i * i * 12);
-				memcpy (far_map.seen, file + 36 + i * i * 12, i * i * 16);
+				far_map.w = n[0];
+				far_map.h = n[1];
+				memcpy (&far_map.cell, file + 12, 4);
+				memcpy (far_map.org, file + 16, 8);
+				far_map.file = file;
+				far_map.c = (farcorner_t *) (file + 24);
+				far_map.low = 1e6f; far_map.high = -1e6f;
+				for (i = 0; i < n[0] * n[1]; i++)
+				{	// (FarHills: the most the hills and the rock can add, and the small ups and downs of FarMake)
+					const farcorner_t	*c = &far_map.c[i];
+					float	up = 0.25f * (abs (c->rise[0]) + 1.2f * abs (c->rise[1])) + 20.f;
+					far_map.low = q_min (far_map.low, c->z - up);
+					far_map.high = q_max (far_map.high, q_max (c->z + up, c->water));
+				}
+				FarRivers (file + 24 + n[0] * n[1] * sizeof (farcorner_t), file + size);
 			}
 			else
+			{
 				Con_Warning ("%s is no wide land\n", name);
-			free (file);
+				free (file);
+			}
 		}
 	}
-	fpa_far = fpa_land.on && far_map.n;
+	fpa_far = fpa_land.on && far_map.w;
 	for (i = 0; i < FAR_LEVELS; i++)
 		far_rings[i].on = false;
 	if (!fpa_far)
@@ -314,31 +509,36 @@ void FPA_FarFrame (void)
 	if (!fpa_far || !glprogs.fpa_farshade)
 		return;
 	if (!far_heights)
-		for (i = 0; i < 2; i++)
+		for (i = 0; i < 3; i++)
 		{
-			GLuint	*tex = i ? &far_shades : &far_heights;
+			GLuint	*tex = i == 2 ? &far_waters : i ? &far_shades : &far_heights;
 			glGenTextures (1, tex);
 			GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, *tex);
-			GL_ObjectLabelFunc (GL_TEXTURE, *tex, -1, i ? "fpa far shadows" : "fpa far land");
-			GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_R32F, FAR_N, FAR_N, FAR_LEVELS, 0, GL_RED, GL_FLOAT, NULL);
+			GL_ObjectLabelFunc (GL_TEXTURE, *tex, -1, i == 2 ? "fpa far waters" : i ? "fpa far shadows" : "fpa far land");
+			GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, i == 2 ? GL_RG32F : GL_R32F, FAR_N, FAR_N, FAR_LEVELS, 0, i == 2 ? GL_RG : GL_RED, GL_FLOAT, NULL);
 			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
-			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, i == 2 ? GL_NEAREST : GL_LINEAR);
+			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, i == 2 ? GL_NEAREST : GL_LINEAR);
 			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
 			glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
 		}
 	if (!far_map.sent)
 	{
-		short	*b = (short *) malloc (far_map.n * far_map.n * 8);
+		int		all = far_map.w * far_map.h;
+		short	*b = (short *) malloc (all * 8);
 		if (!far_mapped)
 			glGenTextures (1, &far_mapped);
 		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, far_mapped);
-		GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16_SNORM, far_map.n, far_map.n, 2, 0, GL_RGBA, GL_SHORT, NULL);
+		GL_TexImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, GL_RGBA16_SNORM, far_map.w, far_map.h, 2, 0, GL_RGBA, GL_SHORT, NULL);
 		for (k = 0; k < 2; k++)
 		{
-			for (i = 0; i < far_map.n * far_map.n; i++)
-				memcpy (b + i * 4, &far_map.seen[i][k * 4], 8);
-			GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, 0, k, far_map.n, far_map.n, 1, GL_RGBA, GL_SHORT, b);
+			for (i = 0; i < all; i++)
+			{	// the way to the nearest road, forest, fields; swamp, stone, hills, desert
+				const farcorner_t	*c = &far_map.c[i];
+				for (x = 0; x < 4; x++)
+					b[i * 4 + x] = !k && x < 2 ? c->road[x] : (short) (c->share[k * 4 + x - 2] * 32767 / 255);
+			}
+			GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, 0, k, far_map.w, far_map.h, 1, GL_RGBA, GL_SHORT, b);
 		}
 		glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
 		glTexParameteri (GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -372,27 +572,34 @@ void FPA_FarFrame (void)
 					x = q_min (from[0] + FAR_N / 2, to[0] + FAR_N / 2) - 1;
 					continue;
 				}
-				r->z[FAR_MOD (y) * FAR_N + FAR_MOD (x)] = FarMake (x * cell, y * cell);
+				n = FAR_MOD (y) * FAR_N + FAR_MOD (x);
+				r->z[n] = FarMake (x * cell, y * cell, cell, r->water[n]);
 			}
 		// what changed, in whole columns and rows
-		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, far_heights);
-		if (!r->on || abs (to[0] - r->at[0]) + abs (to[1] - r->at[1]) > 16)
-			GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, FAR_N, FAR_N, 1, GL_RED, GL_FLOAT, r->z);
-		else
+		for (n = 0; n < 2; n++)
 		{
-			n = to[0] - r->at[0];
-			glPixelStorei (GL_UNPACK_ROW_LENGTH, FAR_N);
-			for (k = 0; k < abs (n); k++)
+			const float	*from_ = n ? r->water[0] : r->z;
+			GLenum		kind = n ? GL_RG : GL_RED;
+			int			step = n + 1, by;
+			GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, n ? far_waters : far_heights);
+			if (!r->on || abs (to[0] - r->at[0]) + abs (to[1] - r->at[1]) > 16)
 			{
-				x = FAR_MOD (n > 0 ? to[0] + FAR_N / 2 - 1 - k : to[0] - FAR_N / 2 + k);
-				GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, x, 0, i, 1, FAR_N, 1, GL_RED, GL_FLOAT, r->z + x);
+				GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, FAR_N, FAR_N, 1, kind, GL_FLOAT, from_);
+				continue;
+			}
+			by = to[0] - r->at[0];
+			glPixelStorei (GL_UNPACK_ROW_LENGTH, FAR_N);
+			for (k = 0; k < abs (by); k++)
+			{
+				x = FAR_MOD (by > 0 ? to[0] + FAR_N / 2 - 1 - k : to[0] - FAR_N / 2 + k);
+				GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, x, 0, i, 1, FAR_N, 1, kind, GL_FLOAT, from_ + x * step);
 			}
 			glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
-			n = to[1] - r->at[1];
-			for (k = 0; k < abs (n); k++)
+			by = to[1] - r->at[1];
+			for (k = 0; k < abs (by); k++)
 			{
-				y = FAR_MOD (n > 0 ? to[1] + FAR_N / 2 - 1 - k : to[1] - FAR_N / 2 + k);
-				GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, y, i, FAR_N, 1, 1, GL_RED, GL_FLOAT, r->z + y * FAR_N);
+				y = FAR_MOD (by > 0 ? to[1] + FAR_N / 2 - 1 - k : to[1] - FAR_N / 2 + k);
+				GL_TexSubImage3DFunc (GL_TEXTURE_2D_ARRAY, 0, 0, y, i, FAR_N, 1, 1, kind, GL_FLOAT, from_ + y * FAR_N * step);
 			}
 		}
 		r->at[0] = to[0];
@@ -414,7 +621,7 @@ void FPA_FarFrame (void)
 		GL_UseProgram (glprogs.fpa_farshade);
 		GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, far_heights);
 		GL_BindImageTextureFunc (0, far_shades, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32F);
-		GL_Uniform4fFunc (1, sun[0], sun[1], sun[2], 0.f);
+		GL_Uniform4fFunc (1, sun[0], sun[1], sun[2], far_map.high - far_map.low);
 		for (i = 0; i < FAR_LEVELS; i++)
 			GL_Uniform4fFunc (2 + i, (float) at[i][0], (float) at[i][1], (float) (FPA_FAR_CELL << i), 0.f);
 		for (i = 0; i < (all ? FAR_LEVELS : 1); i++)
@@ -442,16 +649,21 @@ void FPA_FarShadeUse (void)
 // what the map says of a place
 static qboolean FarSeen (float x, float y, float *s)
 {
-	float		u = (x - far_map.org) / far_map.cell, v = (y - far_map.org) / far_map.cell, share[4];
-	int			k, ix = (int) u, iy = (int) v;
+	float		u = (x - far_map.org[0]) / far_map.cell, v = (y - far_map.org[1]) / far_map.cell, share[4];
+	int			i, k, ix = (int) u, iy = (int) v;
 
-	if (ix < 1 || iy < 1 || ix > far_map.n - 3 || iy > far_map.n - 3)
+	if (ix < 1 || iy < 1 || ix > far_map.w - 3 || iy > far_map.h - 3)
 		return false;
 	u -= ix; v -= iy;
 	share[0] = (1.f - u) * (1.f - v); share[1] = u * (1.f - v); share[2] = (1.f - u) * v; share[3] = u * v;
 	for (k = 0; k < 8; k++)
-		s[k] = (share[0] * far_map.seen[iy * far_map.n + ix][k] + share[1] * far_map.seen[iy * far_map.n + ix + 1][k]
-			+ share[2] * far_map.seen[(iy + 1) * far_map.n + ix][k] + share[3] * far_map.seen[(iy + 1) * far_map.n + ix + 1][k]) / 32767.f;
+		s[k] = 0.f;
+	for (i = 0; i < 4; i++)
+	{	// the way to the nearest road, forest, fields; swamp, stone, hills, desert
+		const farcorner_t	*c = &far_map.c[(iy + (i >> 1)) * far_map.w + ix + (i & 1)];
+		for (k = 0; k < 8; k++)
+			s[k] += share[i] * (k < 2 ? c->road[k] / 32767.f : c->share[k - 2] / 255.f);
+	}
 	return true;
 }
 
@@ -465,7 +677,7 @@ qboolean FPA_FarGrows (float x, float y)
 		return false;		// a road: 60 units each side of its middle (gl_shaders.h fpa_far_fragment_shader)
 	z = FPA_FarZ (x, y);
 	return z < 9000.f && FPA_FarWater (x, y) == FPA_NO_LAND && FPA_FarWater (x + 24.f, y) == FPA_NO_LAND && FPA_FarWater (x, y + 24.f) == FPA_NO_LAND
-		&& s[4] < 0.3f + 0.7f * FarNoise (x, y, 60.f, 31);
+		&& q_max (s[4], s[7]) < 0.3f + 0.7f * FarNoise (x, y, 60.f, 31);
 }
 
 qboolean FPA_FarWood (float x, float y, fpawood_t *w)
@@ -485,8 +697,9 @@ qboolean FPA_FarWood (float x, float y, fpawood_t *w)
 	w->thick = 0.006f + 0.30f * copse * (1.f - s[3]) + 0.92f * s[2] * (0.55f + 0.45f * FarSmooth (0.25f, 0.45f, FarNoise (x, y, 900.f, 23)));
 	w->thick += 0.55f * FarSmooth (0.12f, 0.3f, s[5]) * FarSmooth (0.35f, 0.55f, FarNoise (x, y, 1900.f, 24)) * (1.f - s[3]);		// the mountains' feet, up to where trees stop
 	w->thick = w->thick * (1.f - s[3] * 0.9f) * (1.f - s[4]) + 0.035f * s[4];
+	w->thick *= 1.f - 0.97f * s[7];
 	w->thick *= FarSmooth (9500.f, 6500.f, z) * FarSmooth (0.95f, 0.7f, sqrtf (slope[0] * slope[0] + slope[1] * slope[1]));
-	w->spruce = CLAMP (0.04f, 0.12f + FarSmooth (20000.f, 75000.f, y) * 0.65f + z / 9000.f + 0.5f * (FarNoise (x, y, 3000.f, 25) - 0.5f), 0.97f);
+	w->spruce = CLAMP (0.04f, 0.12f + z / 9000.f + 0.5f * (FarNoise (x, y, 3000.f, 25) - 0.5f), 0.97f);
 	w->wet = s[4];
 	w->size = 1.f - 0.45f * FarSmooth (4500.f, 9000.f, z);
 	return w->thick > 0.f;
@@ -514,7 +727,7 @@ void FPA_DrawFar (void)
 		for (y = -FAR_HALF; y < FAR_HALF; y += FPA_LAND_PATCH)
 			for (x = -FAR_HALF; x < FAR_HALF; x += FPA_LAND_PATCH)
 			{
-				vec3_t	lo = {(r->at[0] + x) * cell, (r->at[1] + y) * cell, -3000.f}, hi = {lo[0] + wide, lo[1] + wide, 40000.f};
+				vec3_t	lo = {(r->at[0] + x) * cell, (r->at[1] + y) * cell, far_map.low}, hi = {lo[0] + wide, lo[1] + wide, far_map.high + 20.f};	// (and snow)
 				if ((lo[0] >= in[0] && lo[1] >= in[1] && hi[0] <= in[2] && hi[1] <= in[3])
 					|| (lo[0] >= far_box[0] + 64.f && lo[1] >= far_box[1] + 64.f && hi[0] <= far_box[2] - 64.f && hi[1] <= far_box[3] - 64.f)
 					|| R_CullBox (lo, hi))
@@ -538,8 +751,8 @@ void FPA_DrawFar (void)
 	GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, far_heights);
 	GL_BindNative (GL_TEXTURE2, GL_TEXTURE_2D_ARRAY, far_shades);
 	GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D_ARRAY, far_mapped);
-	GL_Uniform4fvFunc (1, 1, far_map.lakebox);
-	GL_Uniform4fFunc (2, far_map.sea, far_map.lake, far_map.org, far_map.cell * far_map.n);
+	GL_BindNative (GL_TEXTURE3, GL_TEXTURE_2D_ARRAY, far_waters);
+	GL_Uniform4fFunc (1, far_map.org[0], far_map.org[1], far_map.cell, 0.f);
 	FPA_GrassLightUse (9);
 	FPA_DrawPatches (sent, n, 2);
 	GL_EndGroup ();

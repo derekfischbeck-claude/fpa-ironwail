@@ -56,7 +56,8 @@ extern qboolean	fpa_far;		// this map has it
 struct qmodel_s;
 void		FPA_FarStart (const struct qmodel_s *world);
 float		FPA_FarZ (float x, float y);	// how high it is there
-float		FPA_FarWater (float x, float y);	// the lake or the sea over it, FPA_NO_LAND where it is dry
+float		FPA_FarWater (float x, float y);	// the water over it, FPA_NO_LAND where it is dry
+float		FPA_FarHigh (void);
 void		FPA_FarFrame (void);
 void		FPA_DrawFar (void);
 void		FPA_FarShadeUse (void);		// the hills' shadows for the trees' program

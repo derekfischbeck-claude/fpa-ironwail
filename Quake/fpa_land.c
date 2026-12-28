@@ -224,7 +224,7 @@ void FPA_LandClip (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *
 
 	if (fpa_far)
 		FPA_TrunkClip (start, mins, maxs, end, trace);
-	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? 40000.f : fpa_land.highest + 200.f))	// (a stone may lie on the highest land)
+	if (!fpa_land.on || q_min (start[2], end[2]) + foot > (fpa_far ? q_max (FPA_FarHigh (), fpa_land.highest) : fpa_land.highest) + 200.f)	// (a stone may lie on the highest land)
 		return;
 	FPA_StonesNear (q_min (start[0], end[0]) - r - 5.f, q_min (start[1], end[1]) - r - 5.f, q_max (start[0], end[0]) + r + 5.f, q_max (start[1], end[1]) + r + 5.f);
 	VectorSubtract (end, start, d);
