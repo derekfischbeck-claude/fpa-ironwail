@@ -797,7 +797,7 @@ NOISE_FUNCTIONS
 "	if (FPA_Beyond(p))\n"\
 "		return 1.;\n"\
 "	vec3 m;\n"\
-"	int which = FPA_SunMapAt(p, 20., m), looks = FPASunMapHow.z;\n"\
+"	int which = FPA_SunMapAt(p, 20., m), looks = abs(FPASunMapHow.z);\n"\
 "	if (which < 0 || FPA_SunPane(which, m, 12.))\n"\
 "		return -1.;\n"\
 "	float dot_ = FPASunMapAt[which], unit = 1. / (float(textureSize(FPASunMapTex, 0).y) * dot_), least = dot_ * 1.5 + 0.5;\n"\
@@ -821,6 +821,8 @@ NOISE_FUNCTIONS
 "		float d = (textureLod(FPASunMapTex, vec2((float(which) + at.x) / 3., at.y), 0.).r - m.z) * FPASunMapAt.w;\n"\
 "		gone += step(max(least, min(r, soft) * 28.), d);\n"\
 "	}\n"\
+"	if (FPASunMapHow.z < 0 && gone > 0. && gone < float(looks))\n"\
+"		return -1.;		// (fpa_sunmap_edges: rays find a shadow's edge)\n"\
 "	return 1. - gone / float(looks);\n"\
 "}\n"\
 "\n"\

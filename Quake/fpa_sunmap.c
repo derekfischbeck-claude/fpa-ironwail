@@ -21,6 +21,8 @@ static cvar_t	fpa_sunmap_looks = {"fpa_sunmap_looks", "0", CVAR_NONE};	// at an 
 static cvar_t	fpa_sunmap_every = {"fpa_sunmap_every", "0", CVAR_NONE};	// degrees the sun goes on before it is drawn again
 static cvar_t	fpa_sunmap_least = {"fpa_sunmap_least", "0", CVAR_NONE};	// units: lower plants throw no shadow (-1: all do)
 
+static cvar_t	fpa_sunmap_edges = {"fpa_sunmap_edges", "0", CVAR_NONE};	// 1: rays find the soft edges the maps show
+
 static const struct { int size, looks; float reach, every, least; } sunmap_levels[4] =
 {
 	{1024, 8, 500.f, 0.25f, 40.f},
@@ -49,6 +51,7 @@ void FPA_SunMapInit (void)
 	Cvar_RegisterVariable (&fpa_sunmap_looks);
 	Cvar_RegisterVariable (&fpa_sunmap_every);
 	Cvar_RegisterVariable (&fpa_sunmap_least);
+	Cvar_RegisterVariable (&fpa_sunmap_edges);
 }
 
 // the map's windows, once
@@ -288,6 +291,8 @@ void FPA_SunMapFrame (void)
 		r_framedata.fpasunmaphow[0] = SUNMAPS;
 		r_framedata.fpasunmaphow[1] = moon ? 8 : 0;
 		r_framedata.fpasunmaphow[2] = (int) CLAMP (4.f, SunMapOwn (&fpa_sunmap_looks, (float) sunmap_levels[level].looks), 48.f);
+		if (fpa_sunmap_edges.value)
+			r_framedata.fpasunmaphow[2] *= -1;
 		r_framedata.fpasunmaphow[3] = sunmap_numpanes;
 		r_framedata.fpasunmapat[3] = SUNMAP_DEEP;
 		GL_BindNative (GL_TEXTURE0 + 32, GL_TEXTURE_2D, sunmap_tex[0]);

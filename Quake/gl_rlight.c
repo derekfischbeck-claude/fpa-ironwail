@@ -1235,9 +1235,9 @@ static void FPA_RememberLight (void)
 	static vec3_t	sun;
 	static int		epoch, maps;
 
-	if (maps != (r_framedata.fpasunmaphow[0] != 0))		// what rays said, and what shadow maps say
+	if (maps != (r_framedata.fpasunmaphow[0] ? (r_framedata.fpasunmaphow[2] < 0 ? 2 : 1) : 0))		// what rays said, and what shadow maps say
 	{
-		maps = r_framedata.fpasunmaphow[0] != 0;
+		maps = r_framedata.fpasunmaphow[0] ? (r_framedata.fpasunmaphow[2] < 0 ? 2 : 1) : 0;
 		epoch++;
 	}
 	if (fpa_seenold || (DotProduct (r_framedata.fpasun, r_framedata.fpasun) > 0.5f && DotProduct (sun, r_framedata.fpasun) < 0.99996f))		// half a degree
