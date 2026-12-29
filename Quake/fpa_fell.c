@@ -764,8 +764,16 @@ static fellzone_t *FellZone (fell_t *p, float lo, float hi)
 	const fellstem_t	*s = &p->tree->stem[p->stem];
 	fellzone_t	z, had[FELL_ZONES];
 	int			i, j, k, l, num = 0, n = 0;
-	float		mid[2], r, box[4] = {1e6f, 1e6f, -1e6f, -1e6f}, x[3];
+	float		mid[2], r, box[4] = {1e6f, 1e6f, -1e6f, -1e6f}, x[3], low = -1e6f, top = 1e6f;
 
+	if (p->numzones)
+	{	// past where it was parted there is no wood
+		const fellzone_t	*a = &p->zone[0], *b = &p->zone[p->numzones - 1];
+		if (p->cutlow)
+			low = (a->o[2] + 0.5f) * a->h;
+		if (p->cuttop)
+			top = (b->o[2] + b->n[2] - 1.5f) * b->h;
+	}
 	r = FellMid (s, 0.5f * (lo + hi), mid);
 	memset (&z, 0, sizeof (z));
 	z.h = 1.4f;
@@ -848,6 +856,7 @@ static fellzone_t *FellZone (fell_t *p, float lo, float hi)
 					z.scar[l] = q_min (z.scar[l], b);
 					z.torn[l] |= q->torn[ZAT (q, CLAMP (0, z.o[0] + i - q->o[0], q->n[0] - 1), CLAMP (0, z.o[1] + j - q->o[1], q->n[1] - 1), CLAMP (0, z.o[2] + k - q->o[2], q->n[2] - 1))];
 				}
+				z.carve[l] = q_min (z.carve[l], q_min (top - x[2], x[2] - low));
 			}
 	for (n = 0; n < num; n++)
 		FellZoneFree (&had[n]);
