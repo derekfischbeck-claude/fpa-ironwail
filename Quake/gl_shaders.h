@@ -2072,7 +2072,7 @@ WORLD_VERTEX_BUFFER
 "#else\n"\
 "		uint way = f.x | f.y << 7 | f.z << 14 | level << 21 | uint(FPA_PROP) << 28;\n"\
 "#endif\n"\
-"		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | uint(FPABoxCount.z) << 16) * 0x85EBCA77u ^ way * 0xC2B2AE3Du;\n"\
+"		uint n = k.x * 0x9E3779B1u ^ k.y * 0x5BD1E995u ^ (k.z & 0xffffu | uint(FPABoxCount.z) << 16) * 0x85EBCA77u ^ way * 0xC2B2AE3Du;	// (each by itself: joined, a cell far off lost its y, and a whole line of spots shared 16 places)\n"\
 "		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"\
 "		n ^= n >> 13;\n"\
 "		uint name = max((k.x * 0x27D4EB2Fu ^ k.y * 0x165667B1u ^ k.z * 0x9E3779B1u) + way * 0x2C1B3C6Du + uint(FPABoxCount.z), 1u);\n"\
@@ -3434,7 +3434,7 @@ FPA_FIND_SPOT
 "		vec3 a = abs(fpa_front);\n"
 "		uint side = a.x > a.y && a.x > a.z ? (fpa_front.x > 0. ? 0u : 1u) : a.y > a.z ? (fpa_front.y > 0. ? 2u : 3u) : (fpa_front.z > 0. ? 4u : 5u);\n"
 "		uvec3 k = uvec3(ivec3(floor((fpa_pos + fpa_front * 0.3) / float(1u << level))) + 16384);\n"
-"		uint n = (k.x | k.y << 16) * 0x9E3779B1u ^ (k.z | side << 16 | level << 20 | uint(FPABoxCount.z) << 24) * 0x85EBCA77u;\n"
+"		uint n = k.x * 0x9E3779B1u ^ k.y * 0x5BD1E995u ^ (k.z & 0xffffu | side << 16 | level << 20 | uint(FPABoxCount.z) << 24) * 0x85EBCA77u;\n"
 "		n = (n ^ n >> 15) * 0xC2B2AE3Du;\n"
 "		n ^= n >> 13;\n"
 "		fpa_slot = ivec2(n & 2047u, n >> 11 & 2047u);\n"
