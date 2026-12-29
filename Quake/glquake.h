@@ -494,6 +494,9 @@ typedef struct gpuframedata_s {
 	int		fpabodyhow[4];			// fpa: how many rounded shapes it is; 1 when the sun's picture of it is there
 	float	fpabodysun[16];			// fpa: from the world to that picture
 	float	fpabodyshape[48][4];	// fpa: each shape its two ends, how thick at each
+	float	fpasunmap[3][16];		// fpa: from the world to each shadow map (fpa_sunmap.c)
+	float	fpasunmapat[4];			// fpa: a dot of each, units; how deep they are
+	int		fpasunmaphow[4];		// fpa: how many there are (0: rays); 0 the sun's, 8 the moon's; looks at an edge; how many panes
 } gpuframedata_t;
 
 extern cvar_t fpa_light_trace;		// fpa: gl_rlight.c
@@ -514,6 +517,14 @@ void FPA_ApartStop (void);
 void FPA_SetFrameLightGrid (void);
 void FPA_SkyInit (void);			// fpa: gl_fpasky.c
 void FPA_SetupSky (void);
+void FPA_SunMapInit (void);			// fpa: fpa_sunmap.c
+void FPA_SunMapFrame (void);
+void FPA_SunWorld (void);			// fpa: r_world.c
+void FPA_SunPanes (entity_t *panes, int count);
+void R_MarkAgain (void);
+void FPA_SunStill (float least);	// fpa: r_alias.c
+unsigned FPA_SunStood (void);
+void ExtractFrustumPlane (float mvp[16], int axis, float ndcval, qboolean flip, mplane_t *out);
 void FPA_CloudsNew (float seed);
 void FPA_StormsLine (const char *s);
 void FPA_SkyMapLine (const char *s);

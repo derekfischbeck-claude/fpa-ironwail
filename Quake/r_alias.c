@@ -791,6 +791,46 @@ void FPA_ShadowModels (entity_t **ents, int count)
 	fpa_proppass = -1;
 }
 
+// fpa: what stands still as the sun sees it (fpa_sunmap.c); least: what is lower throws no shadow
+void FPA_SunStill (float least)
+{
+	int			i, count;
+	entity_t	**ents = R_GetVisEntities (mod_alias, false, &count);
+
+	fpa_proppass = 0;
+	for (i = 0; i < count; i++)
+		if (FPA_IsProp (ents[i]))
+		{
+			vec3_t	lo, hi;
+			R_GetEntityBounds (ents[i], lo, hi);
+			if (hi[2] - lo[2] >= least && !R_CullBox (lo, hi))
+				R_DrawAliasModel_Real (ents[i], ALIAS_STANDARD);
+		}
+	R_FlushAliasInstances (false);
+	fpa_proppass = -1;
+}
+
+// a number that is another as soon as one of them is, or stands otherwise
+unsigned FPA_SunStood (void)
+{
+	int			i, j, count;
+	unsigned	n = 2166136261u;
+	entity_t	**ents = R_GetVisEntities (mod_alias, false, &count);
+
+	for (i = 0; i < count; i++)
+		if (FPA_IsProp (ents[i]))
+		{
+			unsigned	v[8];
+			memcpy (v, ents[i]->origin, 12);
+			memcpy (v + 3, ents[i]->angles, 12);
+			v[6] = (unsigned) (size_t) ents[i]->model;
+			v[7] = ents[i]->scale + ents[i]->skinnum * 256;
+			for (j = 0; j < 8; j++)
+				n = (n ^ v[j]) * 16777619u;
+		}
+	return n;
+}
+
 /*
 =================
 FPA_DrawStill

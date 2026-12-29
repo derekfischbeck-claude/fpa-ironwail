@@ -1930,7 +1930,8 @@ void R_RenderScene (void)
 
 	S_ExtraUpdate (); // don't let sound get messed up if going slow
 
-	FPA_BodySun (); // fpa: before anything is lit
+	FPA_SunMapFrame (); // fpa: before anything is lit
+	FPA_BodySun ();
 
 	R_DrawEntitiesOnList (false); //johnfitz -- false means this is the pass for nonalpha entities
 

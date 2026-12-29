@@ -334,6 +334,9 @@ NOISE_FUNCTIONS
 "	ivec4	FPABodyHow;\n"\
 "	mat4	FPABodySun;\n"\
 "	vec4	FPABodyShape[48];\n"\
+"	mat4	FPASunMap[3];\n"\
+"	vec4	FPASunMapAt;\n"\
+"	ivec4	FPASunMapHow;\n"\
 "};\n"\
 "\n"\
 "// how much of a storm's rain falls at o, meters from the middle of it: all inside,\n"\
@@ -757,10 +760,88 @@ NOISE_FUNCTIONS
 "	return much;\n"\
 "}\n"\
 "\n"\
+"// fpa: the shadow maps (fpa_sunmap.c): the finest that holds p with so many units to spare (-1\n"\
+"// none), and where in it p is: across it 0-1, how near the sun\n"\
+"layout(binding=32) uniform sampler2D FPASunMapTex;\n"\
+"layout(binding=33) uniform sampler2D FPASunPaneTex;\n"\
+"vec3 FPA_MapFacing = vec3(0.);	// which way the surface faces, where that is known\n"\
+"int FPA_SunMapAt(vec3 p, float spare, out vec3 m)\n"\
+"{\n"\
+"	float side = float(textureSize(FPASunMapTex, 0).y);\n"\
+"	m = vec3(0.);\n"\
+"	for (int i = 0; i < FPASunMapHow.x; i++)\n"\
+"	{\n"\
+"		float unit = 1. / (side * FPASunMapAt[i]);\n"\
+"		m = (FPASunMap[i] * vec4(p + FPA_MapFacing * FPASunMapAt[i] * 0.7, 1.)).xyz;\n"\
+"		m.xy = m.xy * 0.5 + 0.5;\n"\
+"		if (all(lessThan(abs(m.xy - 0.5), vec2(0.5 - spare * unit - 2. / side))))\n"\
+"			return i;\n"\
+"	}\n"\
+"	return -1;\n"\
+"}\n"\
+"// is a window's pane between p and the sun, or so near that way that its frame may be?\n"\
+"bool FPA_SunPane(int i, vec3 m, float wide)\n"\
+"{\n"\
+"	if (FPASunMapHow.w == 0)\n"\
+"		return false;\n"\
+"	float unit = wide / (float(textureSize(FPASunMapTex, 0).y) * FPASunMapAt[i]);\n"\
+"	for (int k = 0; k < 9; k++)\n"\
+"		if (textureLod(FPASunPaneTex, vec2((float(i) + m.x + float(k % 3 - 1) * unit) / 3., m.y + float(k / 3 - 1) * unit), 0.).r > m.z + 1. / FPASunMapAt.w)\n"\
+"			return true;\n"\
+"	return false;\n"\
+"}\n"\
+"// how much of the sun's disc (or the moon's) p sees, 0-1; -1: rays must say. A thing hides some of\n"\
+"// it only if it stands within the cone from p to the disc, so slopes don't shade themselves\n"\
+"float FPA_SunMapSeen(vec3 p)\n"\
+"{\n"\
+"	if (FPA_Beyond(p))\n"\
+"		return 1.;\n"\
+"	vec3 m;\n"\
+"	int which = FPA_SunMapAt(p, 20., m), looks = FPASunMapHow.z;\n"\
+"	if (which < 0 || FPA_SunPane(which, m, 12.))\n"\
+"		return -1.;\n"\
+"	float dot_ = FPASunMapAt[which], unit = 1. / (float(textureSize(FPASunMapTex, 0).y) * dot_), least = dot_ * 1.5 + 0.5;\n"\
+"	float deep = 0., n = 0., gone = 0.;\n"\
+"	for (int i = 0; i < looks; i++)\n"\
+"	{	// what stands there, and how far off\n"\
+"		float a = float(i) * 2.39996, r = float(i) / float(looks - 1);\n"\
+"		r *= r * 18.;\n"\
+"		vec2 at = m.xy + vec2(cos(a), sin(a)) * r * unit;\n"\
+"		float d = (textureLod(FPASunMapTex, vec2((float(which) + at.x) / 3., at.y), 0.).r - m.z) * FPASunMapAt.w;\n"\
+"		if (d > max(least, r * 50.))\n"\
+"			deep += d, n += 1.;\n"\
+"	}\n"\
+"	if (n == 0.)\n"\
+"		return 1.;\n"\
+"	float soft = clamp(deep / n * 0.0175, dot_ * 0.6, 18.);\n"\
+"	for (int i = 0; i < looks; i++)\n"\
+"	{\n"\
+"		float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / float(looks)) * soft;\n"\
+"		vec2 at = m.xy + vec2(cos(a), sin(a)) * r * unit;\n"\
+"		float d = (textureLod(FPASunMapTex, vec2((float(which) + at.x) / 3., at.y), 0.).r - m.z) * FPASunMapAt.w;\n"\
+"		gone += step(max(least, min(r, soft) * 28.), d);\n"\
+"	}\n"\
+"	return 1. - gone / float(looks);\n"\
+"}\n"\
+"\n"\
 "// fpa: true if the sun shines on a; near you and with the sun low, the strips say\n"\
 "// (gl_rlight.c FPA_BuildSunStrips)\n"\
 "bool FPA_SunVisible(vec3 a)\n"\
 "{\n"\
+"	if (FPASunMapHow.x > 0 && FPASunMapHow.y == 0)\n"\
+"	{\n"\
+"		vec3 m;\n"\
+"		int which = FPA_Beyond(a) ? -1 : FPA_SunMapAt(a, 1., m);\n"\
+"		if (which >= 0 && !FPA_SunPane(which, m, 3.))\n"\
+"		{\n"\
+"			int door;\n"\
+"			vec3 n;\n"\
+"			FPA_Tint = vec3(1.);\n"\
+"			if (FPA_THIN != 0 && FPABoxCount.x > 0 && FPA_Boxes(a, FPASun.xyz, 1e6, door, n) < 1e6)\n"\
+"				return false;\n"\
+"			return (textureLod(FPASunMapTex, vec2((float(which) + m.x) / 3., m.y), 0.).r - m.z) * FPASunMapAt.w <= FPASunMapAt[which] * 1.5 + 0.5;\n"\
+"		}\n"\
+"	}\n"\
 "	vec4 s = FPASunStrips[0];\n"\
 "	if (s.w != 0. && a.z >= 0.1 && a.z < FPASkyView.z)\n"\
 "	{\n"\
@@ -1925,6 +2006,29 @@ WORLD_VERTEX_BUFFER
 "{\n"\
 "	return v < 128u ? vec3(float(v) / 127.) : float(v - 128u) / 126. * vec3(0.952, 1., 0.833);\n"\
 "}\n"\
+"// how much of the disc the doors and shutters leave: nothing else moves so near\n"\
+"float FPA_SunDoors(vec3 p, vec3 dir)\n"\
+"{\n"\
+"	bool near_ = false;\n"\
+"	for (int i = 0; FPA_THIN != 0 && i < FPABoxCount.x; i++)\n"\
+"	{\n"\
+"		vec3 o = FPABox[i * 3].xyz - p;\n"\
+"		float t = max(dot(o, dir), 0.), r = length(FPABox[i * 3 + 1].xyz) + t * 0.0175;\n"\
+"		o -= dir * t;\n"\
+"		near_ = near_ || dot(o, o) < r * r;\n"\
+"	}\n"\
+"	if (!near_)\n"\
+"		return 1.;\n"\
+"	vec3 r = normalize(cross(dir, abs(dir.z) < 0.9 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))) * 0.0175, u = cross(r, dir), n;\n"\
+"	float seen = 0.;\n"\
+"	int which;\n"\
+"	for (int i = 0; i < 6; i++)\n"\
+"	{\n"\
+"		float a = float(i) * 2.39996;\n"\
+"		seen += FPA_Boxes(p, normalize(dir + (r * cos(a) + u * sin(a)) * sqrt((float(i) + 0.5) / 6.)), 1e6, which, n) < 1e6 ? 0. : 1.;\n"\
+"	}\n"\
+"	return seen / 6.;\n"\
+"}\n"\
 "// the sun (which 0) or the moon (8) on p, facing the side it comes from\n"\
 "vec3 FPA_Sky(uint which, vec3 p, vec3 dir)\n"\
 "{\n"\
@@ -1932,6 +2036,20 @@ WORLD_VERTEX_BUFFER
 "	return (which == 0u ? FPA_SunVisible(p) : FPA_SkyVisible(p, dir)) ? FPA_Tint : vec3(0.);\n"\
 "#else\n"\
 "	uint v = fpa_sunmoon >> which & 255u;\n"\
+"	if (FPASunMapHow.x > 0 && uint(FPASunMapHow.y) == which)\n"\
+"	{	// a shadow map, but for what comes through a window\n"\
+"		float seen = FPA_SunMapSeen(p);\n"\
+"		if (seen >= 0.)\n"\
+"		{\n"\
+"			uint now = uint((seen > 0. ? seen * FPA_SunDoors(p, dir) : 0.) * 127. + 0.5);\n"\
+"			if (now != v)\n"\
+"			{\n"\
+"				fpa_sunmoon = fpa_sunmoon & ~(255u << which) | now << which;\n"\
+"				fpa_learned = true;\n"\
+"			}\n"\
+"			return FPA_Unpack(now);\n"\
+"		}\n"\
+"	}\n"\
 "	if (v == 255u || FPA_DoorMoved(p, dir * 1500.))\n"\
 "	{\n"\
 "		if (v != 255u)\n"\
@@ -5964,6 +6082,7 @@ FPA_OFF_WALL
 "		n.xy = (1. - abs(n.yx)) * mix(vec2(-1.), vec2(1.), greaterThanEqual(n.xy, vec2(0.)));\n"
 "	n = normalize(n);\n"
 "\n"
+"	FPA_MapFacing = n;\n"
 "	// what it is known to see, for a second or two (the sun moves on)\n"
 "	uint frame = uint(FPABoxCount.y);\n"
 "	fpa_mem = uvec4(0u, 0u, s.fixedA, s.fixedB);\n"

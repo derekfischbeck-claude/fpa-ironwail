@@ -65,6 +65,7 @@ static void R_MarkVisSurfaces (byte* vis)
 	size_t		vissize = (cl.worldmodel->numleafs + 7) >> 3;
 	size_t		nummark = gl_bmodel_marksurf_buffer_size / sizeof (bmodel_gpu_marksurf_t);
 	gpumark_frame_t frame;
+	static GLuint	marks;
 
 	GL_BeginGroup ("Mark surfaces");
 
@@ -79,7 +80,7 @@ static void R_MarkVisSurfaces (byte* vis)
 	frame.vieworg[1] = r_refdef.vieworg[1];
 	frame.vieworg[2] = r_refdef.vieworg[2];
 	frame.oldskyleaf = r_oldskyleaf.value != 0.f;
-	frame.framecount = r_framecount;
+	frame.framecount = ++marks;		// fpa: (marked more than once a frame when shadow maps are drawn)
 
 	COMPILE_TIME_ASSERT (vis_alignment_must_be_power_of_2, (VIS_ALIGN & (VIS_ALIGN - 1)) == 0);
 	COMPILE_TIME_ASSERT (vis_alignment_must_be_multiple_of_uint, (VIS_ALIGN & 3) == 0);
@@ -107,12 +108,11 @@ static void R_MarkVisSurfaces (byte* vis)
 
 /*
 ===============
-R_MarkSurfaces
+R_ChooseVis
 ===============
 */
-void R_MarkSurfaces (void)
+static byte *R_ChooseVis (void)
 {
-	byte		*vis;
 	int			i;
 	qboolean	nearwaterportal;
 
@@ -125,11 +125,26 @@ void R_MarkSurfaces (void)
 
 	// choose vis data
 	if (r_novis.value || r_viewleaf->contents == CONTENTS_SOLID || r_viewleaf->contents == CONTENTS_SKY)
-		vis = Mod_NoVisPVS (cl.worldmodel);
-	else if (nearwaterportal)
-		vis = SV_FatPVS (r_origin, cl.worldmodel);
-	else
-		vis = Mod_LeafPVS (r_viewleaf, cl.worldmodel);
+		return Mod_NoVisPVS (cl.worldmodel);
+	if (nearwaterportal)
+		return SV_FatPVS (r_origin, cl.worldmodel);
+	return Mod_LeafPVS (r_viewleaf, cl.worldmodel);
+}
+
+// fpa: after FPA_SunWorld
+void R_MarkAgain (void)
+{
+	R_MarkVisSurfaces (R_ChooseVis ());
+}
+
+/*
+===============
+R_MarkSurfaces
+===============
+*/
+void R_MarkSurfaces (void)
+{
+	byte		*vis = R_ChooseVis ();
 
 	r_visframecount++;
 
@@ -515,6 +530,29 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
 	}
 
 	R_FlushBModelCalls ();
+}
+
+// fpa: the world as the sun sees it, for a shadow map (fpa_sunmap.c); and a window's panes
+void FPA_SunWorld (void)
+{
+	entity_t	*world = &cl_entities[0];
+
+	R_MarkVisSurfaces (Mod_NoVisPVS (cl.worldmodel));
+	R_DrawBrushModels_Real (&world, 1, BP_DEPTH, false);
+}
+
+void FPA_SunPanes (entity_t *panes, int count)
+{
+	int		i;
+
+	for (i = 0; i < count; i++)
+	{
+		entity_t	*e = &panes[i];
+		vec3_t		lo, hi;
+		R_GetEntityBounds (e, lo, hi);
+		if (!R_CullBox (lo, hi))
+			R_DrawBrushModels_Real (&e, 1, BP_DEPTH, false);
+	}
 }
 
 /*
