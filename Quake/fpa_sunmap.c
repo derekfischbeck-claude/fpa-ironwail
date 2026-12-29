@@ -269,7 +269,7 @@ void FPA_SunMapFrame (void)
 				continue;
 			if (!numdrawn)
 			{
-				GL_BeginGroup ("fpa shadow maps");
+				GL_BeginGroup ("fpa light shadow maps");
 				glEnable (GL_DEPTH_CLAMP);
 				glEnable (GL_SCISSOR_TEST);
 			}
