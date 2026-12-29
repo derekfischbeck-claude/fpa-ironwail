@@ -6499,7 +6499,7 @@ void FPA_SetupSky (void)
 	static const float moonsky[3] = {0.55f, 0.65f, 1.f};
 	static const vec3_t overhead = {0.f, 0.f, 1.f};
 	double dt, turns, clock;
-	float phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight, steady;
+	float moonlit, rays, phase, cover = 0.f, diffuse = 0.f, wind = 0.f, rain, snow, storm, fog, day, dusk, full, lum, t, st, sight, steady;
 	float zen[3], hor[3], c[3], sunc[3], skyc[3], let;
 	vec3_t sun, moon;
 	int i, kind;
@@ -6694,10 +6694,13 @@ void FPA_SetupSky (void)
 	sunc[0] = 1.f; sunc[1] = 0.6f + 0.33f * t; sunc[2] = 0.35f + 0.5f * t;
 	VectorScale (sunc, 0.9f * FPA_Smoothstep (-0.01f, 0.1f, sun[2]) * let, r_framedata.fpasuncolor);
 	// the moon's: a full moon overhead a tenth of a clear noon (the server's
-	// moon-light); none while the sun is up, when it would not show (and cost a trace)
+	// moon-light); none while the sun is up, when it would not show (and cost a trace).
+	// Only a full moon throws rays and shadows, one night of the seven (user, 2026-12-28); on the
+	// others its light comes from all the sky, with none
+	moonlit = 0.08f * full * FPA_Smoothstep (-0.01f, 0.1f, moon[2]) * (1.f - cover) * (1.f - FPA_Smoothstep (-0.05f, 0.f, sun[2]));
+	rays = 1.f - FPA_Smoothstep (0.35f, 0.5f, fabsf (phase - 0.5f) * fpa_moondays);
 	for (i = 0; i < 3; i++)
-		r_framedata.fpamooncolor[i] = moonsky[i] * 0.08f * full * FPA_Smoothstep (-0.01f, 0.1f, moon[2]) * (1.f - cover)
-			* (1.f - FPA_Smoothstep (-0.05f, 0.f, sun[2]));
+		r_framedata.fpamooncolor[i] = moonsky[i] * moonlit * rays;
 
 	// the sky's light on the ground: day by the sun's height with twilight (the
 	// server's curve), and moonlight and starlight at night
@@ -6707,7 +6710,7 @@ void FPA_SetupSky (void)
 	FPA_Mix (skyc, duskhor, dusk * 0.5f * (1.f - cover), skyc);
 	for (i = 0; i < 3; i++)
 		r_framedata.fpaskylight[i] = skyc[i] * diffuse * day
-			+ moonsky[i] * (0.02f * full * q_max (moon[2], 0.f) * (1.f - 0.8f * cover) + 0.004f);
+			+ moonsky[i] * (0.02f * full * q_max (moon[2], 0.f) * (1.f - 0.8f * cover) + 0.004f + moonlit * (1.f - rays) * 0.5f * q_max (moon[2], 0.f));
 	if (fpa_bounce.value > 0.f)	// the probes' light is scaled by fpa_bounce: the sky's isn't
 		VectorScale (r_framedata.fpaskylight, 1.f / fpa_bounce.value, r_framedata.fpaskylight);
 	r_framedata.fpaskylight[3] = cover;

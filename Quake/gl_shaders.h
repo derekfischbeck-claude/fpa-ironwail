@@ -1857,13 +1857,15 @@ WORLD_VERTEX_BUFFER
 "}\n"\
 "// Whether p, remembered since fpa_since, is to be looked at again. The card lights 64 spots together\n"\
 "// and waits for the slowest, so what lies together looks again together, each 16 units at its own\n"\
-"// time, or a few that look would hold up every lot of them. Kept for 128 and over: only a rough\n"\
-"// look yet, or long out of view\n"\
-"bool FPA_LookAgain(vec3 p)\n"\
+"// time, or a few that look would hold up every lot of them. What was out of view meanwhile keeps\n"\
+"// what it knew till its time comes round (user, 2026-12-28): looked at as it came back, all the ground\n"\
+"// one turned to was traced at once, though the sun had hardly moved. rough: only a\n"\
+"// rough look yet\n"\
+"bool FPA_LookAgain(vec3 p, bool rough)\n"\
 "{\n"\
 "	uvec3 lot = uvec3(ivec3(floor(p / 16.)) + 4096);\n"\
 "	uint now = uint(FPABoxCount.y), age = now - fpa_since & 0xffffu, at = now + (lot.x * 73u + lot.y * 151u + lot.z * 37u);\n"\
-"	return age < 128u ? (at & 127u) < age : (at & 31u) < 2u;\n"\
+"	return rough ? (at & 31u) < 2u : (at & 127u) < min(age, 4u);\n"\
 "}\n"\
 "void FPA_Forget()\n"\
 "{\n"\
@@ -3442,7 +3444,7 @@ FPA_FIND_SPOT
 "		uvec4 was = imageLoad(FPACache, fpa_slot);\n"
 "		fpa_know = true;\n"
 "		fpa_since = was.y >> 16;\n"
-"		if (was.x == name && !FPA_LookAgain(fpa_pos))\n"
+"		if (was.x == name && !FPA_LookAgain(fpa_pos, (uint(FPABoxCount.y) - fpa_since & 0xffffu) - 128u < 64u))\n"
 "		{\n"
 "			fpa_mem = was;\n"
 "			fpa_sunmoon = was.y & 0xffffu;\n"
@@ -5970,7 +5972,9 @@ FPA_OFF_WALL
 "	fpa_sunmoon = s.sunmoon & 0xffffu;\n"
 "	fpa_since = s.sunmoon >> 16;\n"
 "	fpa_rough = (s.fixedA & s.fixedB) == ~0u && fpa_sunmoon == 0xffffu;	// new to the eye: many of them come at once\n"
-"	if (FPA_LookAgain(p))\n"
+"	uint wasopen = s.open;	// 16: its light is only a rough look yet\n"
+"	s.open &= ~16u;\n"
+"	if (FPA_LookAgain(p, (wasopen & 16u) != 0u))\n"
 "	{\n"
 "		FPA_Forget();	// (what it knew was a real look: fpa_rough stays)\n"
 "		s.open &= 255u;\n"
@@ -5984,10 +5988,11 @@ FPA_OFF_WALL
 "			FPA_Sky(0u, p + n * 2., FPASun.xyz);\n"
 "		if (max(FPAMoonColor.r, FPAMoonColor.b) > 0.002)\n"
 "			FPA_Sky(8u, p + n * 2., FPAMoon.xyz);\n"
-"		if (fpa_roughly)\n"
-"			fpa_since = frame - 128u & 0xffffu;	// looked at well in a moment\n"
 "		if (fpa_learned)\n"
+"		{\n"
 "			FPASpots[slot].sunmoon = fpa_since << 16 | fpa_sunmoon;\n"
+"			FPASpots[slot].open = s.open | (fpa_roughly ? 16u : 0u);\n"
+"		}\n"
 "		vec3 bounce = FPAProbeSize.w != 0 ? FPA_Bounce(p + FPA_OffWall(p.xy), normalize(n + vec3(0., 0., 1.))) * FPABounce.x : vec3(0.);	// more of the sky than of what stands beside: that is snow too\n"
 "		uvec3 b = uvec3(sqrt(clamp(bounce, 0., 1.)) * 1023. + 0.5);\n"
 "		FPASpotLight[slot] = b.r | b.g << 10 | b.b << 20;\n"
@@ -6046,8 +6051,6 @@ FPA_OFF_WALL
 "			if (s.open >> 8 == 0u)\n"
 "			{\n"
 "				s.open |= 1u + uint(FPA_SkyOpen(p + n + vec3(0., 0., own)) * 254. + 0.5) << 8;\n"
-"				if (!FPA_Beyond(p))\n"
-"					FPASpots[slot].open = s.open;\n"
 "			}\n"
 "			open = float((s.open >> 8) - 1u) / 254.;\n"
 "		}\n"
@@ -6062,15 +6065,16 @@ FPA_OFF_WALL
 "		light += bounce * FPABounce.x;\n"
 "	}\n"
 "	if (s.open == 2u && FPAClouds.w > 0.5 && n.z > 0.35 && !FPA_Beyond(p))\n"
-"		FPASpots[slot].open = s.open = FPA_SkyVisible(p + n, vec3(0., 0., 1.)) ? 1u : 0u;	// for lying snow\n"
-"	if (fpa_roughly)\n"
-"		fpa_since = frame - 128u & 0xffffu;	// looked at well in a moment\n"
+"		s.open = FPA_SkyVisible(p + n, vec3(0., 0., 1.)) ? 1u : 0u;	// for lying snow\n"
 "	if (fpa_learned)\n"
 "	{\n"
 "		FPASpots[slot].sunmoon = fpa_since << 16 | fpa_sunmoon;\n"
 "		FPASpots[slot].fixedA = fpa_mem.z;\n"
 "		FPASpots[slot].fixedB = fpa_mem.w;\n"
 "	}\n"
+"	uint nowopen = (FPA_Beyond(p) ? wasopen & ~16u : s.open) | (fpa_learned ? (fpa_roughly ? 16u : 0u) : wasopen & 16u);\n"
+"	if (nowopen != wasopen)\n"
+"		FPASpots[slot].open = nowopen;\n"
 "	uvec3 c = uvec3(sqrt(min(light, vec3(1.))) * 1023. + 0.5);\n"
 "	FPASpotLight[slot] = c.r | c.g << 10 | c.b << 20 | (s.open == 1u ? 1u << 30 : 0u);\n"
 "}\n";
