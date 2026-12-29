@@ -361,6 +361,7 @@ void GL_CreateShaders (void)
 	glprogs.fpa_far = GL_CreateProgram (fpa_far_vertex_shader, fpa_far_fragment_shader, "fpa far land"); // fpa
 	glprogs.fpa_treepic = GL_CreateProgram (fpa_treepic_vertex_shader, fpa_treepic_fragment_shader, "fpa trees' pictures"); // fpa
 	glprogs.fpa_trees = GL_CreateProgram (fpa_trees_vertex_shader, fpa_trees_fragment_shader, "fpa far trees"); // fpa
+	glprogs.fpa_treemodel = GL_CreateProgram (fpa_treemodel_vertex_shader, fpa_treemodel_fragment_shader, "fpa trees farther off"); // fpa
 	glprogs.fpa_farshade = GL_CreateComputeProgram (fpa_farshade_compute_shader, "fpa far shadows"); // fpa
 	glprogs.fpa_spots = GL_CreateComputeProgram (fpa_spots_compute_shader, "fpa light by the spot"); // fpa
 
@@ -420,6 +421,7 @@ void GL_CreateShaders (void)
 	glprogs.fpa_flowers = GL_CreateProgram (fpa_flower_vertex_shader, fpa_flower_fragment_shader, "fpa flowers"); // fpa
 	glprogs.fpa_box = GL_CreateProgram (fpa_box_vertex_shader, fpa_box_fragment_shader, "fpa box"); // fpa
 	glprogs.fpa_straw = GL_CreateProgram (fpa_straw_vertex_shader, fpa_grass_fragment_shader, "fpa straw"); // fpa
+	glprogs.fpa_treelight = GL_CreateComputeProgram (fpa_treelight_compute_shader, "fpa trees' light"); // fpa
 	glprogs.fpa_waterlight = GL_CreateComputeProgram (fpa_waterlight_compute_shader, "fpa water light"); // fpa
 	glprogs.fpa_strawlight = GL_CreateComputeProgram (fpa_strawlight_compute_shader, "fpa straw light"); // fpa
 	glprogs.fpa_grasslight = GL_CreateComputeProgram (fpa_grasslight_compute_shader, "fpa grass light"); // fpa

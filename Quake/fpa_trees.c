@@ -2,8 +2,9 @@
 fpa_trees.c: First-Person Angband: far trees as flat pictures (DESIGN.md "A wider world")
 
 Each tree and bush has its picture taken from eight sides, once for every skin it wears, with how
-its leaves face. Past where a picture has as many dots as the screen shows of it, the tree is that
-picture, turned to the eye and lit by its place. The wide land's own trees stand where a rule of
+its leaves face. Past where that is as good, the tree is that picture, turned to the
+eye and lit by its place; from where it is no longer lit dot by dot up to there its model is lit as the
+picture is (FPA_TreeAdd). The wide land's own trees stand where a rule of
 the place says, a stretch of land at a time.
 
 This program is free software; you can redistribute it and/or
@@ -18,17 +19,23 @@ of the License, or (at your option) any later version.
 
 #define TREE_SIDE	160			// dots a picture is wide and high (gl_shaders.h too)
 #define TREE_KINDS	96			// models by their skins that have pictures at once
-#define TREE_SEEN	190.f		// drawn as a picture when no higher on a 1440 high screen than this
+#define TREE_SEEN	190.f		// no longer lit dot by dot when no higher on a 1440 high screen than this
+#define TREE_MODELS	4096		// drawn as models lit as their pictures are, a frame
 #define TREE_MAX	16384		// of the farm's own and those placed, a frame
 
 typedef struct { float at[3], yaw, layer, wide, high, size; } fartree_t;	// its middle on the ground, facing, picture; its box
 
 static struct { qmodel_t *model; int skin; float used; qboolean taken; } tree_kinds[TREE_KINDS];
 extern cvar_t		fpa_snowdepth;
+cvar_t				fpa_treefull = {"fpa_treefull", "40", CVAR_NONE};	// a tree is its picture when no higher on a 1440 high screen than this
 cvar_t				fpa_treepics = {"fpa_treepics", "1", CVAR_NONE};	// testing: 0 draws the farm's far trees as their models
 static GLuint		tree_colors, tree_faces, tree_fbo;
 static fartree_t	tree_near[TREE_MAX];
 static int			tree_num;
+typedef struct { float at[3], yaw, wide, low, high, size, lies[2], shades, none; int kind; } treemodel_t;	// (none: as the card has it, less the kind)
+static treemodel_t	tree_models[TREE_MODELS];
+static int			tree_nummodels;
+static GLuint		tree_lights;		// what light comes to each of them
 
 // the wide land's: stretches of WOOD_WIDE units, kept by their number modulo WOOD_ACROSS
 #define WOOD_WIDE	4480		// 160 m
@@ -40,12 +47,109 @@ static const char	*const wood_names[] = {"spruce_6a", "spruce_6b", "spruce_5a", 
 typedef struct { int at[2], num; qboolean made; float low, high; } wood_t;
 static wood_t		woods[WOOD_ACROSS * WOOD_ACROSS];
 static GLuint		wood_buffer;
+static fartree_t	wood_trees[WOOD_ACROSS * WOOD_ACROSS][WOOD_ROW * WOOD_ROW];		// as the buffer has them
 static qmodel_t		*wood_models[WOOD_KINDS];
 static qboolean		wood_fresh;		// a map was just opened: none of its stretches is made
 
 static float TreeBox (const qmodel_t *m)
 {
 	return q_max (q_max (fabsf (m->mins[0]), fabsf (m->maxs[0])), q_max (fabsf (m->mins[1]), fabsf (m->maxs[1])));
+}
+
+static float TreeFull (void)		// how many times its size a tree is a model (gl_shaders.h FPA_TREE_GOES)
+{
+	return fpa_treefull.value > 0.f ? 960.f / q_max (fpa_treefull.value, 20.f) : 0.f;
+}
+
+// one that isn't lit dot by dot: its model, or its picture, or for a stretch of the way both. at: where its
+// middle on the ground is by its model; lies: how the ground it lies along rises, by its own length and width
+static void TreeAdd (int kind, const float *at, float yaw, float size, const float *lies, qboolean hard)
+{
+	const qmodel_t	*m = tree_kinds[kind].model;
+	float			wide = TreeBox (m) * size, high = (m->maxs[2] - m->mins[2]) * size, till = q_min (q_max (wide, high) * TreeFull (), 8000.f);
+	float			dist = hypotf (at[0] - r_refdef.vieworg[0], at[1] - r_refdef.vieworg[1]);
+
+	if (dist < till && tree_nummodels < TREE_MODELS)
+	{
+		treemodel_t	*t = &tree_models[tree_nummodels];
+		vec3_t		lo, hi;
+		VectorSet (lo, at[0] - wide, at[1] - wide, at[2] + m->mins[2] * size);
+		VectorSet (hi, at[0] + wide, at[1] + wide, lo[2] + high);
+		if (R_CullBox (lo, hi))
+			return;
+		VectorCopy (at, t->at);
+		t->yaw = yaw;
+		t->wide = wide;
+		t->low = m->mins[2] * size;
+		t->high = high;
+		t->size = size;
+		t->lies[0] = lies ? lies[0] : 0.f;
+		t->lies[1] = lies ? lies[1] : 0.f;
+		t->shades = hard ? 0.f : CLAMP (0.f, (high - 30.f) / 200.f, 1.f);
+		t->shades *= t->shades * (3.f - 2.f * t->shades);
+		t->kind = kind;
+		tree_nummodels++;
+	}
+	if (dist > 0.86f * till && tree_num < TREE_MAX)
+	{
+		fartree_t	*t = &tree_near[tree_num++];
+		VectorCopy (at, t->at);
+		t->at[2] += m->mins[2] * size;
+		t->yaw = yaw;
+		t->layer = kind + (hard ? 0.5f : 0.f);
+		t->wide = TreeBox (m);
+		t->high = m->maxs[2] - m->mins[2];
+		t->size = size;
+	}
+}
+
+static int TreeOrder (const void *a, const void *b)
+{
+	return ((const treemodel_t *) a)->kind - ((const treemodel_t *) b)->kind;
+}
+
+static void TreeModels (void)
+{
+	static float	put[TREE_MODELS][12];
+	GLuint			buf;
+	GLbyte			*ofs;
+	int				i, n;
+
+	if (!tree_nummodels)
+		return;
+	qsort (tree_models, tree_nummodels, sizeof (tree_models[0]), TreeOrder);
+	for (i = 0; i < tree_nummodels; i++)
+		memcpy (put[i], &tree_models[i], sizeof (put[i]));
+	if (!tree_lights)
+		tree_lights = GL_CreateBuffer (GL_SHADER_STORAGE_BUFFER, GL_DYNAMIC_DRAW, "fpa trees' light", TREE_MODELS * 16 * 4 * sizeof (float), NULL);
+	GL_Upload (GL_SHADER_STORAGE_BUFFER, put, tree_nummodels * sizeof (put[0]), &buf, &ofs);
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 3, buf, (GLintptr) ofs, tree_nummodels * sizeof (put[0]));
+	GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 4, tree_lights, 0, tree_nummodels * 16 * 4 * sizeof (float));
+	GL_UseProgram (glprogs.fpa_treelight);
+	FPA_FarShadeUse ();
+	GL_DispatchComputeFunc (tree_nummodels, 1, 1);
+	GL_MemoryBarrierFunc (GL_SHADER_STORAGE_BARRIER_BIT);
+	GL_UseProgram (glprogs.fpa_treemodel);
+	GL_SetState (GLS_CULL_BACK | GLS_ATTRIBS (1) | GLS_BLEND_OPAQUE);
+	GL_Uniform1iFunc (19, fpa_far);		// (Hills)
+	GL_Uniform1fFunc (31, TreeFull ());
+	for (i = 0; i < tree_nummodels; i += n)
+	{
+		int			kind = tree_models[i].kind, skin = tree_kinds[kind].skin;
+		qmodel_t	*m = tree_kinds[kind].model;
+		aliashdr_t	*hdr = (aliashdr_t *) Mod_Extradata (m);
+		for (n = 1; i + n < tree_nummodels && tree_models[i + n].kind == kind; n++)
+			;
+		GL_Bind (GL_TEXTURE0, hdr->gltextures[skin < hdr->numskins ? skin : 0][0]);
+		GL_BindBuffer (GL_ARRAY_BUFFER, m->meshvbo);
+		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, m->meshindexesvbo);
+		GL_BindBufferRange (GL_SHADER_STORAGE_BUFFER, 2, m->meshvbo, hdr->vbovertofs, sizeof (meshxyz_t) * hdr->numverts_vbo * hdr->numposes);
+		GL_VertexAttribPointerFunc (0, 2, GL_FLOAT, GL_FALSE, sizeof (meshst_t), (void *) (intptr_t) hdr->vbostofs);
+		GL_Uniform4fFunc (0, hdr->scale[0], hdr->scale[1], hdr->scale[2], 0.f);
+		GL_Uniform4fFunc (1, hdr->scale_origin[0], hdr->scale_origin[1], hdr->scale_origin[2], 0.f);
+		GL_Uniform1iFunc (2, i);
+		GL_DrawElementsInstancedFunc (GL_TRIANGLES, hdr->numindexes, GL_UNSIGNED_SHORT, (void *) hdr->eboofs, n);
+	}
 }
 
 // the picture of a model in a skin, -1 while it has none; it is taken before the next frame
@@ -117,7 +221,7 @@ we have no models of yet is passed over. What it is made of are pieces, models t
 where they are: near by they are props as the woods' trees are (FPA_ThingsIn), farther off pictures.
 =============
 */
-typedef struct { float at[3], yaw, size, room; short model; qboolean gone; } thing_t;	// yaw in degrees; how near the woods' own trees may come
+typedef struct { float at[3], yaw, size, room, lies[2]; short model; qboolean gone; } thing_t;	// yaw in degrees; how near the woods' own trees may come
 typedef struct { int at[2], first, num; float lo[3], hi[3]; } thingspot_t;		// those of one stretch of land, WOOD_WIDE each way
 
 static thing_t		*things;
@@ -165,6 +269,12 @@ static void ThingPiece (int model, float x, float y, float z, float yaw, float s
 	q->room = room;
 	q->model = model;
 	q->gone = false;
+	{	// how the land it lies along rises, by its own length and width
+		float	lean[2] = {0.f, 0.f}, c = cosf (DEG2RAD (q->yaw)), s = sinf (DEG2RAD (q->yaw));
+		FPA_ThingLean (thing_models[model].name, x, y, q->yaw, q->size, lean);
+		q->lies[0] = tanf (DEG2RAD (-(lean[0] * c + lean[1] * s)));
+		q->lies[1] = tanf (DEG2RAD (-(lean[1] * c - lean[0] * s)));
+	}
 }
 
 // a tree whose crown is so wide: a young one for a small place, not a full-grown one shrunk
@@ -457,7 +567,7 @@ static qboolean ThingNear (float x, float y)	// too near for a tree of the woods
 	return false;
 }
 
-// those that are no models now, as pictures
+// those that aren't lit dot by dot now
 static void ThingsFar (int season)
 {
 	int		i, j, layers[countof (thing_models)];
@@ -475,7 +585,6 @@ static void ThingsFar (int season)
 		{
 			const thing_t	*q = &things[s->first + j];
 			const qmodel_t	*m = thing_models[q->model].model;
-			fartree_t		*t = &tree_near[tree_num];
 			if (q->gone || (q->at[0] > lo[0] && q->at[1] > lo[1] && q->at[0] < hi[0] && q->at[1] < hi[1]))
 				continue;
 			if (m->maxs[2] * q->size * 960.f < 2.f * hypotf (q->at[0] - r_refdef.vieworg[0], q->at[1] - r_refdef.vieworg[1]))
@@ -484,15 +593,7 @@ static void ThingsFar (int season)
 				layers[q->model] = TreeKind (thing_models[q->model].model, strncmp (thing_models[q->model].name, "stone_", 6) ? season : fpa_snowdepth.value >= 3.f ? 2 : r_framedata.fpaskyhorizon[3] > 0.f);
 			if (layers[q->model] < 0)
 				continue;
-			t->at[0] = q->at[0];
-			t->at[1] = q->at[1];
-			t->at[2] = q->at[2] + m->mins[2] * q->size;
-			t->yaw = DEG2RAD (q->yaw);
-			t->layer = layers[q->model] + (thing_models[q->model].hard ? 0.5f : 0.f);
-			t->wide = TreeBox (m);
-			t->high = m->maxs[2] - m->mins[2];
-			t->size = q->size;
-			tree_num++;
+			TreeAdd (layers[q->model], q->at, DEG2RAD (q->yaw), q->size, q->lies, thing_models[q->model].hard);
 		}
 	}
 }
@@ -579,18 +680,18 @@ static qboolean WoodPlace (int x, int y, fartree_t *t)
 		return false;
 	t->at[0] = at[0];
 	t->at[1] = at[1];
-	t->at[2] = z;
+	t->at[2] = z + wood_models[k]->mins[2] * size;		// (its picture's foot, less what it stands in the ground)
 	t->yaw = WoodDice (&seed) * 2.f * M_PI;
 	t->layer = (float) k;		// its kind; the picture of the season is found as it is drawn
 	t->size = size;
 	t->wide = TreeBox (wood_models[k]);
-	t->high = wood_models[k]->maxs[2];
+	t->high = wood_models[k]->maxs[2] - wood_models[k]->mins[2];
 	return true;
 }
 
 static void WoodMake (wood_t *w, int cx, int cy)
 {
-	static fartree_t	made[WOOD_ROW * WOOD_ROW];
+	fartree_t			*made = wood_trees[w - woods];
 	int					x, y, n = 0;
 
 	w->at[0] = cx;
@@ -620,7 +721,7 @@ static void WoodMake (wood_t *w, int cx, int cy)
 	if (n)
 	{
 		GL_BindBuffer (GL_SHADER_STORAGE_BUFFER, wood_buffer);
-		GL_BufferSubDataFunc (GL_SHADER_STORAGE_BUFFER, (GLintptr) (w - woods) * sizeof (made), n * sizeof (made[0]), made);
+		GL_BufferSubDataFunc (GL_SHADER_STORAGE_BUFFER, (GLintptr) (w - woods) * sizeof (wood_trees[0]), n * sizeof (made[0]), made);
 	}
 }
 
@@ -676,7 +777,7 @@ void FPA_WoodIn (const vec3_t mins, const vec3_t maxs, void (*thing) (const char
 	for (y = (int) floorf (mins[1] / step); y <= (int) floorf (maxs[1] / step); y++)
 		for (x = (int) floorf (mins[0] / step); x <= (int) floorf (maxs[0] / step); x++)
 			if (WoodPlace (x, y, &t) && t.at[0] > mins[0] && t.at[1] > mins[1] && t.at[0] < maxs[0] && t.at[1] < maxs[1])
-				thing (wood_names[(int) t.layer], t.at[0], t.at[1], t.at[2] - 6.f * t.size, RAD2DEG (t.yaw), t.size, true);
+				thing (wood_names[(int) t.layer], t.at[0], t.at[1], t.at[2] - (6.f + wood_models[(int) t.layer]->mins[2]) * t.size, RAD2DEG (t.yaw), t.size, true);
 }
 
 /*
@@ -692,7 +793,7 @@ void FPA_TreesFrame (void)
 	int		i, x, y, c[2], left = 8;
 	GLint	was, view[4];
 
-	tree_num = 0;
+	tree_num = tree_nummodels = 0;
 	if (!glprogs.fpa_treepic || !glprogs.fpa_trees)
 		return;
 	if (!tree_colors)
@@ -774,13 +875,12 @@ void FPA_TreesFrame (void)
 =============
 FPA_TreeFar
 
-Whether a plant of the farm's is drawn as its picture now (r_alias.c FPA_DrawStill)
+Whether a plant isn't lit dot by dot now (r_alias.c FPA_DrawStill)
 =============
 */
 qboolean FPA_TreeFar (const entity_t *e, float dist)
 {
 	const qmodel_t	*m = e->model;
-	fartree_t		*t;
 	int				kind;
 	float			size = ENTSCALE_DECODE (e->scale);
 
@@ -790,15 +890,7 @@ qboolean FPA_TreeFar (const entity_t *e, float dist)
 	kind = TreeKind (e->model, e->skinnum);
 	if (kind < 0)
 		return false;
-	t = &tree_near[tree_num++];
-	t->at[0] = e->origin[0];
-	t->at[1] = e->origin[1];
-	t->at[2] = e->origin[2] + m->mins[2] * size;
-	t->yaw = DEG2RAD (e->angles[1]);
-	t->layer = (float) kind;
-	t->wide = TreeBox (m);
-	t->high = m->maxs[2] - m->mins[2];
-	t->size = size;
+	TreeAdd (kind, e->origin, DEG2RAD (e->angles[1]), size, NULL, false);
 	return true;
 }
 
@@ -816,6 +908,38 @@ static int WoodNearer (const void *a, const void *b)
 	return p[0] * p[0] + p[1] * p[1] - q[0] * q[0] - q[1] * q[1];
 }
 
+// the woods' own that stand near enough to be models, but for those in the light's grid
+static void WoodsNear (float (*layers)[4])
+{
+	int		i, x, y, c[2];
+	vec3_t	lo, hi;
+
+	FPA_LightBox (lo, hi);
+	for (i = 0; i < 2; i++)
+		c[i] = (int) floorf (r_refdef.vieworg[i] / WOOD_WIDE);
+	for (y = c[1] - 2; y <= c[1] + 2; y++)
+		for (x = c[0] - 2; x <= c[0] + 2; x++)
+		{
+			int		n = WoodAt (y) * WOOD_ACROSS + WoodAt (x);
+			wood_t	*w = &woods[n];
+			vec3_t	from, to;
+			VectorSet (from, x * (float) WOOD_WIDE - 200.f, y * (float) WOOD_WIDE - 200.f, w->low - 20.f);
+			VectorSet (to, from[0] + WOOD_WIDE + 400.f, from[1] + WOOD_WIDE + 400.f, w->high);
+			if (!w->made || !w->num || w->at[0] != x || w->at[1] != y || R_CullBox (from, to))
+				continue;
+			for (i = 0; i < w->num; i++)
+			{
+				const fartree_t	*t = &wood_trees[n][i];
+				int				kind = (int) layers[(int) t->layer][0], was = tree_num;
+				float			at[3] = {t->at[0], t->at[1], t->at[2] - (6.f + wood_models[(int) t->layer]->mins[2]) * t->size};
+				if (kind < 0 || (at[0] > lo[0] && at[1] > lo[1] && at[0] < hi[0] && at[1] < hi[1]))
+					continue;
+				TreeAdd (kind, at, t->yaw, t->size, NULL, false);
+				tree_num = was;		// (its picture is drawn with all the others)
+			}
+		}
+}
+
 void FPA_DrawTrees (void)
 {
 	int			i, x, y, c[2], skin = fpa_snowdepth.value >= 3.f ? 2 : FPA_PlantSeason ();
@@ -829,17 +953,26 @@ void FPA_DrawTrees (void)
 	int			plain, nums[2] = {0, 0};
 	vec3_t		lo, hi;
 
-	if (!tree_colors || (!tree_num && !fpa_far))
+	if (!tree_colors || (!tree_num && !tree_nummodels && !fpa_far))
 		return;
+	memset (layers, 0, sizeof (layers));
 	if (fpa_far)
+	{
 		ThingsFar (skin);
+		for (i = 0; i < WOOD_KINDS; i++)
+			layers[i][0] = wood_models[i] ? (float) TreeKind (wood_models[i], skin) : -1.f;
+		WoodsNear (layers);
+	}
+	GL_BeginGroup ("fpa trees farther off");
+	TreeModels ();
+	GL_EndGroup ();
 	GL_BeginGroup ("fpa far trees");
 	GL_UseProgram (glprogs.fpa_trees);
 	GL_SetState (GLS_CULL_NONE | GLS_ATTRIBS (0) | GLS_BLEND_OPAQUE);
 	GL_BindNative (GL_TEXTURE0, GL_TEXTURE_2D_ARRAY, tree_colors);
 	GL_BindNative (GL_TEXTURE1, GL_TEXTURE_2D_ARRAY, tree_faces);
 	FPA_FarShadeUse ();
-	memset (layers, 0, sizeof (layers));
+	GL_Uniform1fFunc (31, TreeFull ());
 	if (tree_num)
 	{
 		GL_Uniform1iFunc (0, 0);
@@ -849,8 +982,6 @@ void FPA_DrawTrees (void)
 	}
 	if (fpa_far)
 	{
-		for (i = 0; i < WOOD_KINDS; i++)
-			layers[i][0] = wood_models[i] ? (float) TreeKind (wood_models[i], skin) : -1.f;
 		GL_Uniform1iFunc (0, 1);
 		GL_Uniform4fvFunc (1, WOOD_KINDS, layers[0]);
 		FPA_LightBox (lo, hi);

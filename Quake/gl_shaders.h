@@ -2656,22 +2656,91 @@ static const char fpa_treepic_fragment_shader[] =
 "	out_face = vec4(n * 0.5 + 0.5, in_near);\n"
 "}\n";
 
+// how much of the sun, the moon and the sky comes to a place of a far tree, half as wide as that, seen that way
+#define FPA_TREE_LIGHT \
+"layout(binding=2) uniform sampler2DArray Shades;\n"\
+"layout(location=19) uniform int Hills;\n"\
+"layout(location=20) uniform vec4 Mid[9];\n"\
+"vec3 FPA_TreeLight(vec3 at, vec3 way, float wide, float shades)\n"\
+"{\n"\
+"	vec3 light = vec3(1.), in_grid = (at - FPAGrid.xyz) / FPAGrid.w;\n"\
+"	if (FPASun.w != 0. && FPAGridSize.w != 0 && all(greaterThan(in_grid, vec3(1.))) && all(lessThan(in_grid, vec3(FPAGridSize.xyz) - 1.)))\n"\
+"	{\n"\
+"		vec3 out_ = at + way * wide * 0.35;\n"\
+"		light.x = FPASun.z > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(out_ + FPASun.xyz * (9. + 0.35 * wide)) ? 1. : 0.;\n"\
+"		light.y = FPAMoon.z > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(out_ + FPAMoon.xyz * (9. + 0.35 * wide), FPAMoon.xyz) ? 1. : 0.;\n"\
+"		light.z = mix(1., 0.35 + 0.65 * FPA_SkyOpen(at + vec3(0., 0., 9.)), 0.4 + 0.6 * shades);\n"\
+"	}\n"\
+"	if (Hills != 0)\n"\
+"		for (int i = 0; i < 9; i++)\n"\
+"			if (all(lessThan(abs(at.xy / Mid[i].z - Mid[i].xy), vec2(70.))))\n"\
+"			{\n"\
+"				float shade = textureLod(Shades, vec3((at.xy / Mid[i].z + 0.5) / 160., float(i)), 0.).r;\n"\
+"				light.x *= smoothstep(-6. - 0.4 * Mid[i].z, 6. + 0.4 * Mid[i].z, at.z - shade);\n"\
+"				break;\n"\
+"			}\n"\
+"	return light;\n"\
+"}\n"
+// how far off it is a picture and no model, 0-1, by how large it is: it goes over bit by bit
+#define FPA_TREE_GOES \
+"layout(location=31) uniform float Full;	// times that size (fpa_trees.c TreeFull)\n"\
+"float FPA_TreeGoes(float size, float far)\n"\
+"{\n"\
+"	float till = min(size * Full, 8000.);\n"\
+"	return till > 0. ? smoothstep(0.86 * till, till, far) : 1.;\n"\
+"}\n"
+// where in the crown a dot is: the side to the sun and the top are lit, what lies deep or behind is dark.
+// side: how far from the middle, up: 0 its foot, 1 its top
+#define FPA_TREE_SHADE \
+"layout(location=19) uniform int Hills;\n"\
+"vec4 FPA_TreeShade(vec3 color, vec3 n, vec3 in_crown, float side, float up, vec2 clumps, float dice, bool clumped, vec3 falls, float shades, vec3 pos)\n"\
+"{\n"\
+"	float clump = 0.3 * (dice - 0.5);\n"\
+"	if (clumped)\n"\
+"	{	// clumps of leaves before one another\n"\
+"		vec2 bi = floor(clumps), bf = smoothstep(0., 1., clumps - bi);\n"\
+"		vec4 h4 = fract(sin(vec4(dot(bi, vec2(12.99, 78.23)), dot(bi + vec2(1., 0.), vec2(12.99, 78.23)), dot(bi + vec2(0., 1.), vec2(12.99, 78.23)), dot(bi + 1., vec2(12.99, 78.23)))) * 437.585);\n"\
+"		clump += 1.3 * (mix(mix(h4.x, h4.y, bf.x), mix(h4.z, h4.w, bf.x), bf.y) - 0.5);\n"\
+"	}\n"\
+"	float own = smoothstep(-0.1, 0.95, dot(in_crown, FPASun.xyz) + clump), open = 0.13 + 0.8 * smoothstep(-0.7, 1.15, in_crown.z + 0.35 * length(in_crown.xy) + clump);\n"\
+"	float ownm = smoothstep(-0.25, 0.95, dot(in_crown, FPAMoon.xyz) + clump);\n"\
+"	// the trunk below the crown stands in the open, all but for a high sun\n"\
+"	float trunk = (1. - smoothstep(0.1, 0.3, up)) * (1. - smoothstep(0.25, 0.5, side));\n"\
+"	open = max(open, 0.6 * trunk);\n"\
+"	own = max(own, trunk * (0.75 - 0.5 * max(FPASun.z, 0.)));\n"\
+"	open = mix(0.9, open, shades);\n"\
+"	own = mix(1., own, shades);\n"\
+"	vec3 light = FPASunColor.rgb * max(dot(FPASun.xyz, n), 0.) * falls.x * own\n"\
+"		+ FPAMoonColor.rgb * max(dot(FPAMoon.xyz, n), 0.) * falls.y * ownm\n"\
+"		+ vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * n.z) * falls.z * open\n"\
+"		+ (FPASkyLight.rgb * (0.6 + 0.4 * n.z) + FPASunColor.rgb * max(FPASun.z, 0.) * vec3(0.05, 0.05, 0.03)) * FPABounce.x * open;\n"\
+"	color = clamp(color * min(light, 1.) * 2., 0., 1.);\n"\
+"	float away = length(pos), air = Hills != 0 ? 1. - exp(-pow(away / 28. / 9000., 1.15)) : 0.;\n"\
+"	color = mix(color, mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.25), air);\n"\
+"	color = ApplyFog(color, pos);\n"\
+"	return vec4(color + vec3(SUPPRESS_BANDING() * ScreenDither), 1.);\n"\
+"}\n"\
+"float FPA_ScreenDice()\n"\
+"{\n"\
+"	return fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));\n"\
+"}\n"
+
 static const char fpa_trees_vertex_shader[] =
 FRAMEDATA_BUFFER
 FPA_GRID_FUNCS
+FPA_TREE_LIGHT
+FPA_TREE_GOES
 "struct Tree { vec4 at; vec4 box; };	// its foot, facing; picture, half width, height, how big\n"
 "layout(std430, binding=2) restrict readonly buffer FPATreeBuffer { Tree Trees[]; };\n"
-"layout(binding=2) uniform sampler2DArray Shades;\n"
 "layout(location=0) uniform int Wide;	// the wide land's own: their pictures are found by kind\n"
 "layout(location=1) uniform vec4 Kinds[16];\n"
-"layout(location=19) uniform int Hills;\n"
-"layout(location=20) uniform vec4 Mid[9];\n"
 "layout(location=30) uniform vec4 Models;	// in this box the wide land's trees are models\n"
 "layout(location=0) out vec3 out_uv;	// and how far between the two sides it is seen from\n"
 "layout(location=1) flat out ivec3 out_side;	// those, the picture\n"
 "layout(location=2) out vec3 out_pos;\n"
 "layout(location=3) out vec4 out_light;	// how much of the sun, the moon and the sky comes here; how far up it is\n"
 "layout(location=4) flat out vec3 out_turn;	// and how much shade it throws on itself: a tree all of it, a low bush little\n"
+"layout(location=5) flat out float out_goes;\n"
 "void main()\n"
 "{\n"
 "	int each = Wide == 2 ? 6 : 24, k = gl_VertexID % 6;	// two triangles, or eight, a tree\n"
@@ -2688,44 +2757,32 @@ FPA_GRID_FUNCS
 "	out_side = ivec3(int(low) & 7, (int(low) + 1) & 7, int(layer));\n"
 "	out_turn = vec3(cos(t.at.w), sin(t.at.w), hard ? 0. : smoothstep(30., 230., high));\n"
 "	out_pos = p - EyePos;\n"
-"	gl_Position = layer < 0. || (Wide != 0 && (far > 86000. || (all(greaterThan(t.at.xy, Models.xy)) && all(lessThan(t.at.xy, Models.zw))))) ? vec4(2., 2., 2., 0.) : ViewProj * vec4(p, 1.);\n"
+"	out_goes = Wide == 2 ? 1. : FPA_TreeGoes(max(wide, high), far);\n"
+"	gl_Position = layer < 0. || out_goes <= 0. || (Wide != 0 && (far > 86000. || (all(greaterThan(t.at.xy, Models.xy)) && all(lessThan(t.at.xy, Models.zw))))) ? vec4(2., 2., 2., 0.) : ViewProj * vec4(p, 1.);\n"
 "	if (gl_Position.w == 0.)\n"
 "		return;\n"
 "	// its light, at a few places of it\n"
 "	vec3 at = foot + right * side * wide * 0.55 + vec3(0., 0., (0.12 + 0.8 * up) * high);\n"
-"	out_light = vec4(1., 1., 1., up);\n"
-"	vec3 in_grid = (at - FPAGrid.xyz) / FPAGrid.w;\n"
-"	if (FPASun.w != 0. && FPAGridSize.w != 0 && all(greaterThan(in_grid, vec3(1.))) && all(lessThan(in_grid, vec3(FPAGridSize.xyz) - 1.)))\n"
-"	{\n"
-"		vec3 out_ = at + way * wide * 0.35;\n"
-"		out_light.x = FPASun.z > 0. && max(FPASunColor.r, FPASunColor.g) > 0.002 && FPA_SunVisible(out_ + FPASun.xyz * (9. + 0.35 * wide)) ? 1. : 0.;\n"
-"		out_light.y = FPAMoon.z > 0. && max(FPAMoonColor.r, FPAMoonColor.b) > 0.002 && FPA_SkyVisible(out_ + FPAMoon.xyz * (9. + 0.35 * wide), FPAMoon.xyz) ? 1. : 0.;\n"
-"		out_light.z = mix(1., 0.35 + 0.65 * FPA_SkyOpen(at + vec3(0., 0., 9.)), 0.4 + 0.6 * out_turn.z);\n"
-"	}\n"
-"	if (Hills != 0)\n"
-"		for (int i = 0; i < 9; i++)\n"
-"			if (all(lessThan(abs(at.xy / Mid[i].z - Mid[i].xy), vec2(70.))))\n"
-"			{\n"
-"				float shade = textureLod(Shades, vec3((at.xy / Mid[i].z + 0.5) / 160., float(i)), 0.).r;\n"
-"				out_light.x *= smoothstep(-6. - 0.4 * Mid[i].z, 6. + 0.4 * Mid[i].z, at.z - shade);\n"
-"				break;\n"
-"			}\n"
+"	out_light = vec4(FPA_TreeLight(at, way, wide, out_turn.z), up);\n"
 "}\n";
 
 static const char fpa_trees_fragment_shader[] =
 FRAMEDATA_BUFFER
 NOISE_FUNCTIONS
+FPA_TREE_SHADE
 "layout(binding=0) uniform sampler2DArray Colors;\n"
 "layout(binding=1) uniform sampler2DArray Faces;\n"
-"layout(location=19) uniform int Hills;\n"
 "layout(location=0) in vec3 in_uv;\n"
 "layout(location=1) flat in ivec3 in_side;\n"
 "layout(location=2) in vec3 in_pos;\n"
 "layout(location=3) in vec4 in_light;\n"
 "layout(location=4) flat in vec3 in_turn;\n"
+"layout(location=5) flat in float in_goes;\n"
 "layout(location=0) out vec4 out_fragcolor;\n"
 "void main()\n"
 "{\n"
+"	if (in_goes < 1. && FPA_ScreenDice() >= in_goes)\n"
+"		discard;\n"
 "	// each dot is of the one side or the other, so it turns without a jump\n"
 "	vec2 dot_ = floor(in_uv.xy * 160.);\n"
 "	uvec2 die = uvec2(dot_) * uvec2(1597334677u, 3812015801u);\n"
@@ -2743,33 +2800,96 @@ NOISE_FUNCTIONS
 "	vec4 f = textureLod(Faces, uv, level) / vec4(vec3(c.a), 1.);\n"
 "	vec3 n = normalize(f.xyz * 2. - 1. + 1e-3);\n"
 "	n = normalize(vec3(n.x * in_turn.x - n.y * in_turn.y, n.x * in_turn.y + n.y * in_turn.x, n.z));\n"
-"	// where it is in the crown: the side to the sun and the top are lit, what lies deep or behind is dark\n"
 "	vec3 way = normalize(vec3(-in_pos.xy, 0.) + 1e-3), right = vec3(-way.y, way.x, 0.);\n"
 "	vec3 in_crown = right * (in_uv.x * 2. - 1.) + way * (f.w * 3. - 1.5) + vec3(0., 0., in_uv.y * 2. - 1.1);\n"
-"	float clump = 0.3 * (dice - 0.5);\n"
-"	if (level < 2.)\n"
-"	{	// clumps of leaves before one another\n"
-"		vec2 b = dot_ / 6., bi = floor(b), bf = smoothstep(0., 1., b - bi);\n"
-"		vec4 h4 = fract(sin(vec4(dot(bi, vec2(12.99, 78.23)), dot(bi + vec2(1., 0.), vec2(12.99, 78.23)), dot(bi + vec2(0., 1.), vec2(12.99, 78.23)), dot(bi + 1., vec2(12.99, 78.23)))) * 437.585);\n"
-"		clump += 1.3 * (mix(mix(h4.x, h4.y, bf.x), mix(h4.z, h4.w, bf.x), bf.y) - 0.5);\n"
-"	}\n"
-"	float own = smoothstep(-0.1, 0.95, dot(in_crown, FPASun.xyz) + clump), open = 0.13 + 0.8 * smoothstep(-0.7, 1.15, in_crown.z + 0.35 * length(in_crown.xy) + clump);\n"
-"	float ownm = smoothstep(-0.25, 0.95, dot(in_crown, FPAMoon.xyz) + clump);\n"
-"	// the trunk below the crown stands in the open, all but for a high sun\n"
-"	float trunk = (1. - smoothstep(0.1, 0.3, in_uv.y)) * (1. - smoothstep(0.25, 0.5, abs(in_uv.x * 2. - 1.)));\n"
-"	open = max(open, 0.6 * trunk);\n"
-"	own = max(own, trunk * (0.75 - 0.5 * max(FPASun.z, 0.)));\n"
-"	open = mix(0.9, open, in_turn.z);\n"
-"	own = mix(1., own, in_turn.z);\n"
-"	vec3 light = FPASunColor.rgb * max(dot(FPASun.xyz, n), 0.) * in_light.x * own\n"
-"		+ FPAMoonColor.rgb * max(dot(FPAMoon.xyz, n), 0.) * in_light.y * ownm\n"
-"		+ vec3(0.8, 0.85, 1.) * FPASunColor.w * (0.55 + 0.45 * n.z) * in_light.z * open\n"
-"		+ (FPASkyLight.rgb * (0.6 + 0.4 * n.z) + FPASunColor.rgb * max(FPASun.z, 0.) * vec3(0.05, 0.05, 0.03)) * FPABounce.x * open;\n"
-"	color = clamp(color * min(light, 1.) * 2., 0., 1.);\n"
-"	float away = length(in_pos), air = Hills != 0 ? 1. - exp(-pow(away / 28. / 9000., 1.15)) : 0.;\n"
-"	color = mix(color, mix(FPASkyHorizon.rgb, FPASkyZenith.rgb, 0.25), air);\n"
-"	out_fragcolor = vec4(ApplyFog(color, in_pos), 1.);\n"
-"	out_fragcolor.rgb += SUPPRESS_BANDING() * ScreenDither;\n"
+"	out_fragcolor = FPA_TreeShade(color, n, in_crown, abs(in_uv.x * 2. - 1.), in_uv.y, dot_ / 6., dice, level < 2., in_light.xyz, in_turn.z, in_pos);\n"
+"}\n";
+
+// fpa: a tree farther off than the models lit dot by dot, and nearer than the pictures: its model, lit as its picture is
+#define FPA_TREE_MODEL \
+"struct Tree { vec4 at; vec4 box; vec4 lies; };	// where it stands, facing; half width, lowest, height, how big; how the ground it lies along rises\n"\
+"layout(std430, binding=3) restrict readonly buffer FPATreeBuffer { Tree Trees[]; };\n"
+
+// what light comes to it, at four places round it and four heights: for all its corners it would be a hundred times the work
+static const char fpa_treelight_compute_shader[] =
+FRAMEDATA_BUFFER
+FPA_GRID_FUNCS
+FPA_TREE_LIGHT
+FPA_TREE_MODEL
+"layout(local_size_x=16) in;\n"
+"layout(std430, binding=4) restrict writeonly buffer FPATreeLightBuffer { vec4 Lights[]; };\n"
+"void main()\n"
+"{\n"
+"	Tree t = Trees[gl_WorkGroupID.x];\n"
+"	uint k = gl_LocalInvocationIndex;\n"
+"	vec2 to = EyePos.xy - t.at.xy, corner = vec2(k & 1u, k >> 1 & 1u) * 2. - 1.;\n"
+"	vec3 at = t.at.xyz + vec3(corner * 0.55 * t.box.x, t.box.y + (0.12 + 0.8 * float(k >> 2) / 3.) * t.box.z);\n"
+"	Lights[gl_WorkGroupID.x * 16u + k] = vec4(FPA_TreeLight(at, vec3(to / max(length(to), 1.), 0.), t.box.x, t.lies.z), 0.);\n"
+"}\n";
+
+static const char fpa_treemodel_vertex_shader[] =
+FRAMEDATA_BUFFER
+FPA_TREE_GOES
+FPA_TREE_MODEL
+"layout(std430, binding=2) restrict readonly buffer BlendShapeBuffer { uvec2 PackedPosNor[]; };\n"
+"layout(std430, binding=4) restrict readonly buffer FPATreeLightBuffer { vec4 Lights[]; };\n"
+"layout(location=0) in vec2 in_uv;\n"
+"layout(location=0) uniform vec4 Scale;	// the model's\n"
+"layout(location=1) uniform vec4 Origin;\n"
+"layout(location=2) uniform int First;\n"
+"layout(location=0) out vec2 out_uv;\n"
+"layout(location=1) out vec3 out_nrm;\n"
+"layout(location=2) out vec3 out_pos;\n"
+"layout(location=3) out vec4 out_light;	// and how far up it is\n"
+"layout(location=4) out vec4 out_crown;	// where in it, and its clumps' second number\n"
+"layout(location=5) flat out vec2 out_goes;	// and how much shade it throws on itself\n"
+"void main()\n"
+"{\n"
+"	Tree t = Trees[First + gl_InstanceID];\n"
+"	uvec2 data = PackedPosNor[gl_VertexID];\n"
+"	vec3 p = (vec3((data.xxx >> uvec3(0, 8, 16)) & 255u) * Scale.xyz + Origin.xyz) * t.box.w, n = unpackSnorm4x8(data.y).xyz;\n"
+"	mat2 turn = mat2(cos(t.at.w), sin(t.at.w), -sin(t.at.w), cos(t.at.w));\n"
+"	float up = (p.z - t.box.y) / t.box.z;\n"
+"	p.z += dot(p.xy, t.lies.xy);\n"
+"	p.xy = turn * p.xy;\n"
+"	n.xy = turn * n.xy;\n"
+"	vec2 to = EyePos.xy - t.at.xy;\n"
+"	float far = length(to);\n"
+"	out_uv = in_uv;\n"
+"	out_nrm = n;\n"
+"	out_pos = p + t.at.xyz - EyePos;\n"
+"	out_goes = vec2(FPA_TreeGoes(max(t.box.x, t.box.z), far), t.lies.z);\n"
+"	out_crown = vec4(p.xy / t.box.x, up * 2. - 1.1, t.box.z / t.box.x);\n"
+"	vec3 at = clamp(vec3(p.xy / t.box.x * 0.5 + 0.5, up * 3.), vec3(0.), vec3(1., 1., 3.));\n"
+"	int row = min(int(at.z), 2), k = (First + gl_InstanceID) * 16 + row * 4;\n"
+"	vec3 low = mix(mix(Lights[k].xyz, Lights[k + 1].xyz, at.x), mix(Lights[k + 2].xyz, Lights[k + 3].xyz, at.x), at.y);\n"
+"	vec3 high = mix(mix(Lights[k + 4].xyz, Lights[k + 5].xyz, at.x), mix(Lights[k + 6].xyz, Lights[k + 7].xyz, at.x), at.y);\n"
+"	out_light = vec4(mix(low, high, at.z - float(row)), up);\n"
+"	gl_Position = ViewProj * vec4(p + t.at.xyz, 1.);\n"
+"}\n";
+
+static const char fpa_treemodel_fragment_shader[] =
+FRAMEDATA_BUFFER
+NOISE_FUNCTIONS
+FPA_TREE_SHADE
+"layout(binding=0) uniform sampler2D Tex;\n"
+"layout(location=0) in vec2 in_uv;\n"
+"layout(location=1) in vec3 in_nrm;\n"
+"layout(location=2) in vec3 in_pos;\n"
+"layout(location=3) in vec4 in_light;\n"
+"layout(location=4) in vec4 in_crown;\n"
+"layout(location=5) flat in vec2 in_goes;\n"
+"layout(location=0) out vec4 out_fragcolor;\n"
+"void main()\n"
+"{\n"
+"	vec4 c = texture(Tex, in_uv);\n"
+"	if (c.a < 0.666 || (in_goes.x > 0. && FPA_ScreenDice() < in_goes.x))\n"
+"		discard;\n"
+"	uvec2 die = uvec2(ivec2(floor(in_uv * vec2(textureSize(Tex, 0))))) * uvec2(1597334677u, 3812015801u);\n"
+"	uint thrown = (die.x ^ die.y) * 2246822519u;\n"
+"	float dice = float((thrown ^ thrown >> 15) & 0xffffu) / 65535.;\n"
+"	vec2 clumps = vec2(dot(in_crown.xy, vec2(0.8, 0.6)) + 3., in_light.w * 0.5 * in_crown.w + dot(in_crown.xy, vec2(-0.3, 0.4))) * 13.;\n"
+"	out_fragcolor = FPA_TreeShade(c.rgb, normalize(in_nrm), in_crown.xyz, length(in_crown.xy), in_light.w, clumps, dice, true, in_light.xyz, in_goes.y, in_pos);\n"
 "}\n";
 
 // fpa: water on the land (fpa_water.c FPA_DrawWater)
