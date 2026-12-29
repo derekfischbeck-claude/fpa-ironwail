@@ -334,12 +334,14 @@ static void ThingFence (const char *name, float x, float y, float turn, float wi
 static void ThingBoat (const char *name, float x, float y, float turn, float wide)		// afloat, or drawn up on the land
 {
 	int		m = ThingModel (name);
-	float	size, water = FPA_FarWater (x, y);
+	float	size, deep, water = FPA_FarWater (x, y);
 
 	if (m < 0)
 		return;
 	size = wide / (thing_models[m].model->maxs[0] - thing_models[m].model->mins[0]);
-	ThingPiece (m, x, y, water != FPA_NO_LAND ? water - 1.5f * size : FPA_FarZ (x, y), turn, size, 70.f);		// (no deeper: its floor is 2 up, and no water stands in it)
+	// (no deeper than its floor, so that no water stands in it: 2 up in the small ones; the cutter has a deck, the raft none)
+	deep = !strncmp (name, "boat_cutter", 11) ? 12.6f : !strcmp (name, "boat_raft") || !strcmp (name, "boat_barge") ? 3.5f : 1.5f;
+	ThingPiece (m, x, y, water != FPA_NO_LAND ? water - deep * size : FPA_FarZ (x, y), turn, size, 70.f);
 }
 
 // the boats, one after the other: the first from the i-th thing on, its middle, half its length and

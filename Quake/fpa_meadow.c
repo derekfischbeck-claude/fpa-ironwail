@@ -59,7 +59,7 @@ static void MeadowGrow (fpaground_t *g, const float *org, int w, int h, int q, b
 	vec3_t		mins = {org[0], org[1], 0.f}, maxs = {org[0] + w * CELL, org[1] + h * CELL, 0.f};
 	fpaplace_t	at;
 	byte		*grass = made, *how = made + n, *over = (byte *) malloc (n);		// made: how much grass may grow, how dry and how near water it is
-	float		*none = (float *) calloc (n, sizeof (float));
+	float		*none = (float *) calloc (n, sizeof (float)), mid[2], along[2], across[2];
 
 	FPA_FarHold (mins, maxs);
 	for (y = i = 0; y < h; y++)
@@ -78,6 +78,17 @@ static void MeadowGrow (fpaground_t *g, const float *org, int w, int h, int q, b
 			}
 		}
 	FPA_FarHold (NULL, NULL);
+	for (i = 0; (i = FPA_BoatNext (i, mid, along, across)) != 0; )		// nor in a boat drawn up on it, as gl_rlight.c FPA_FindGrass
+		for (k = 0; k < 51 * 21; k++)
+		{
+			float	u = k % 51 * 0.04f - 1.f, v = k / 51 * 0.1f - 1.f;
+			if (fabsf (v) > 1.05f - u * u * u * u)
+				continue;
+			x = (int) floorf ((mid[0] + along[0] * u + across[0] * v - org[0]) / CELL);
+			y = (int) floorf ((mid[1] + along[1] * u + across[1] * v - org[1]) / CELL);
+			if (x >= 0 && y >= 0 && x < w && y < h)
+				grass[y * w + x] = 0;
+		}
 	memset (&at, 0, sizeof (at));
 	at.w = w;
 	at.h = h;

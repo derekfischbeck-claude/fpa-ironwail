@@ -1476,7 +1476,7 @@ static const fpastone_t *FPA_StoneShape (const char *name)
 			for (k = 0; k < 3; k++)
 				q[j][k] = v[tri[i].vertindex[j]].v[k] * m->scale[k] + m->scale_origin[k] - (k < 2 ? f->org[k] : 0.f);
 		area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
-		if (fabsf (area) < 1e-6f)
+		if (fabsf (area) < 1e-6f || (!strncmp (name, "boat_", 5) && q_min (q_min (q[0][2], q[1][2]), q[2][2]) > 70.f))		// (one walks under a yard and its sail)
 			continue;
 		for (k = 0; k < 2; k++)
 		{
