@@ -959,6 +959,58 @@ void SV_WalkMove (edict_t *ent)
 
 /*
 ================
+SV_SlipPast
+
+fpa: a body is a box 32 wide, and a doorway hardly wider: whoever comes a hand's breadth off its middle
+stood still against the post (user, 2026-12-28: "keep getting stuck in doorframe"). Where a walk is all
+but stopped and the way is clear a little to one side, he moves over as he walks
+================
+*/
+#define	SLIPREACH	10
+#define	SLIPBACK	4.f
+#define	SLIPSPEED	120.f
+static void SV_SlipPast (edict_t *ent, vec3_t oldorg, vec3_t oldvel)
+{
+	float	speed = sqrtf (oldvel[0] * oldvel[0] + oldvel[1] * oldvel[1]), off, step;
+	vec3_t	dir, back, over, on;
+	trace_t	trace;
+	int		side, up;
+
+	if (!((int)ent->v.flags & FL_ONGROUND) || speed < 1.f)
+		return;
+	VectorSet (dir, oldvel[0] / speed, oldvel[1] / speed, 0.f);
+	if ((ent->v.origin[0] - oldorg[0]) * dir[0] + (ent->v.origin[1] - oldorg[1]) * dir[1] > 0.3f * speed * host_frametime)
+		return;
+	VectorMA (ent->v.origin, -SLIPBACK, dir, back);	// clear of the wall, which is seldom quite square to him
+	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, back, false, ent);
+	if (trace.fraction < 1.f)
+		return;
+	for (off = 1.f; off <= SLIPREACH; off += 1.f)
+		for (side = -1; side <= 1; side += 2)
+		{
+			VectorSet (over, back[0] - dir[1] * off * side, back[1] + dir[0] * off * side, back[2]);
+			trace = SV_Move (back, ent->v.mins, ent->v.maxs, over, false, ent);
+			if (trace.fraction < 1.f)
+				continue;
+			for (up = 0; up < 3; up++)	// level, or over a sill; no higher than it must be, for the lintel's sake
+			{
+				VectorMA (over, 20.f + SLIPBACK, dir, on);
+				trace = SV_Move (over, ent->v.mins, ent->v.maxs, on, false, ent);
+				if (!trace.startsolid && trace.fraction == 1.f)
+					break;
+				over[2] += STEPSIZE / 2;
+			}
+			if (up == 3)
+				continue;
+			step = q_min (off, SLIPSPEED * (float) host_frametime);
+			VectorSet (on, (-dir[1] * side - dir[0] * 0.5f) * step, (dir[0] * side - dir[1] * 0.5f) * step, 0.f);
+			SV_PushEntity (ent, on);
+			return;
+		}
+}
+
+/*
+================
 SV_StandsStill
 
 fpa: at rest on ground one can walk on, a body stays put. Gravity would push it along the
@@ -1030,9 +1082,11 @@ void SV_Physics_Client (edict_t	*ent, int num)
 		SV_CheckStuck (ent);
 		{
 			qboolean onground = (int)ent->v.flags & FL_ONGROUND; // fpa
-			vec3_t from;
+			vec3_t from, vel;
 			VectorCopy (ent->v.origin, from);
+			VectorCopy (ent->v.velocity, vel);
 			SV_WalkMove (ent);
+			SV_SlipPast (ent, from, vel);
 			FPA_LandWalk (ent, onground, from);
 		}
 		break;
