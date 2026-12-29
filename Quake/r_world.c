@@ -532,27 +532,13 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
 	R_FlushBModelCalls ();
 }
 
-// fpa: the world as the sun sees it, for a shadow map (fpa_sunmap.c); and a window's panes
+// fpa: the world as the sun sees it, for a shadow map (fpa_sunmap.c)
 void FPA_SunWorld (void)
 {
 	entity_t	*world = &cl_entities[0];
 
 	R_MarkVisSurfaces (Mod_NoVisPVS (cl.worldmodel));
 	R_DrawBrushModels_Real (&world, 1, BP_DEPTH, false);
-}
-
-void FPA_SunPanes (entity_t *panes, int count)
-{
-	int		i;
-
-	for (i = 0; i < count; i++)
-	{
-		entity_t	*e = &panes[i];
-		vec3_t		lo, hi;
-		R_GetEntityBounds (e, lo, hi);
-		if (!R_CullBox (lo, hi))
-			R_DrawBrushModels_Real (&e, 1, BP_DEPTH, false);
-	}
 }
 
 /*

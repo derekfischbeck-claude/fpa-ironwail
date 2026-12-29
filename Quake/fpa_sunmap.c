@@ -6,8 +6,9 @@ What stands in the light's window (the map's walls, the land, plants, trees and 
 the sun sees it, or the moon, into three pictures: a fine one round the eye, a coarser and wider one,
 and one of the whole window. A spot asks them, not a ray, whether the sun shines on it (gl_shaders.h
 FPA_SunMapSeen). They are kept, and drawn again when the sun or the eye has moved on or something
-stands otherwise, one a frame. Where a window's old glass is in the way (a small picture of the
-panes tells) rays go on, for its color and its lead; doors and shutters are boxes, asked as before.
+stands otherwise, one a frame. A window's glass is in pictures of its own, its color and its lead, so
+any glass colors what comes through it, and other glass, or none, tells as soon as it is there
+(fpa_glass). Doors and shutters are boxes, asked as before.
 Fires, lamps and bounced light are rays as ever.
 */
 #define SUNMAPS		3
@@ -31,11 +32,12 @@ static const struct { int size, looks; float reach, every, least; } sunmap_level
 	{4096, 24, 600.f, 0.05f, 0.f},
 };
 
-static GLuint	sunmap_tex[2], sunmap_fbo[2];	// what stands there; the panes
+static GLuint	sunmap_tex[3], sunmap_fbo[2];	// what stands there; the panes; their glass
 static int		sunmap_size;
 static struct { qboolean there; vec3_t sun, at; float half; unsigned stood; } sunmaps[SUNMAPS];
 static int		sunmap_drawn;		// so far, for fpa_sunmap_times
-static entity_t	sunmap_panes[64];
+static struct { vec4_t corner[4], lead[2], glass; vec3_t mid; } sunmap_panes[64];
+static unsigned	sunmap_reglazed;	// panes changed so far
 static int		sunmap_numpanes;
 
 static float SunMapOwn (const cvar_t *v, float level)
@@ -52,6 +54,48 @@ void FPA_SunMapInit (void)
 	Cvar_RegisterVariable (&fpa_sunmap_every);
 	Cvar_RegisterVariable (&fpa_sunmap_least);
 	Cvar_RegisterVariable (&fpa_sunmap_edges);
+	Cmd_AddCommand ("fpa_glass", FPA_Glass_f);
+}
+
+static const vec4_t	sunmap_glass[] = {{0.952f, 1.f, 0.833f, 0.84f}, {1.f, 0.10f, 0.06f, 0.8f}, {0.10f, 0.25f, 1.f, 0.8f}, {1.f, 0.62f, 0.08f, 0.8f}, {1.f, 1.f, 1.f, -1.f}};
+
+/*
+=============
+FPA_Glass_f
+
+Tests: fpa_glass <red green blue lets-by> glazes the pane nearest to where you look, 0-1 each; fpa_glass
+none breaks it; fpa_glass alone goes on to the next of a few
+=============
+*/
+static void FPA_Glass_f (void)
+{
+	int		i, k, best = -1;
+	float	most = 0.5f, *g;
+
+	for (i = 0; i < sunmap_numpanes; i++)
+	{
+		vec3_t	to;
+		float	far_, c;
+		VectorSubtract (sunmap_panes[i].mid, r_refdef.vieworg, to);
+		far_ = VectorNormalize (to);
+		c = DotProduct (to, vpn) - far_ / 4000.f;
+		if (c > most)
+			most = c, best = i;
+	}
+	if (best < 0)
+		return;
+	g = sunmap_panes[best].glass;
+	if (Cmd_Argc () == 5)
+		for (i = 0; i < 4; i++)
+			g[i] = CLAMP (0.f, atof (Cmd_Argv (i + 1)), 1.f);
+	else
+	{
+		for (k = 0; k < (int) countof (sunmap_glass) && memcmp (g, sunmap_glass[k], sizeof (vec4_t)); k++)
+			;
+		k = Cmd_Argc () == 2 ? (int) countof (sunmap_glass) - 1 : (k + 1) % (int) countof (sunmap_glass);
+		memcpy (g, sunmap_glass[k], sizeof (vec4_t));
+	}
+	sunmap_reglazed++;
 }
 
 // the map's windows, once
@@ -77,12 +121,33 @@ static void SunMapPanes (void)
 		}
 		if (!strcmp (cls, "fpa_window") && model[0] == '*' && sunmap_numpanes < (int) countof (sunmap_panes))
 		{
-			entity_t	*e = &sunmap_panes[sunmap_numpanes];
-			memset (e, 0, sizeof (*e));
-			e->model = Mod_ForName (model, false);
-			e->scale = ENTSCALE_DEFAULT;
-			if (e->model && e->model->type == mod_brush)
-				sunmap_numpanes++;
+			int			i, k = atoi (model + 1);
+			dmodel_t	*m;
+			mtexinfo_t	*ti;
+			vec3_t		n, along;
+			float		half;
+			if (k <= 0 || k >= cl.worldmodel->numsubmodels || !(m = &cl.worldmodel->submodels[k])->numfaces)
+				continue;
+			ti = FPA_BroadFace (m, n);
+			VectorSet (along, -n[1], n[0], 0.f);		// (it stands upright)
+			VectorNormalize (along);
+			half = 0.5f * ((m->maxs[0] - m->mins[0]) * fabsf (along[0]) + (m->maxs[1] - m->mins[1]) * fabsf (along[1]));
+			for (i = 0; i < 3; i++)
+				sunmap_panes[sunmap_numpanes].mid[i] = 0.5f * (m->mins[i] + m->maxs[i]);
+			for (i = 0; i < 4; i++)
+			{
+				float	*c = sunmap_panes[sunmap_numpanes].corner[i];
+				VectorMA (sunmap_panes[sunmap_numpanes].mid, i & 1 ? half : -half, along, c);
+				c[2] = i & 2 ? m->maxs[2] : m->mins[2];
+				c[3] = 1.f;
+			}
+			for (i = 0; i < 4; i++)
+			{
+				sunmap_panes[sunmap_numpanes].lead[0][i] = ti->vecs[0][i] / cl.worldmodel->textures[ti->texnum]->width;
+				sunmap_panes[sunmap_numpanes].lead[1][i] = ti->vecs[1][i] / cl.worldmodel->textures[ti->texnum]->height;
+				sunmap_panes[sunmap_numpanes].glass[i] = sunmap_glass[0][i];
+			}
+			sunmap_numpanes++;
 		}
 	}
 }
@@ -109,7 +174,22 @@ static void SunMapTextures (int size)
 			GL_GenFramebuffersFunc (1, &sunmap_fbo[i]);
 		GL_BindFramebufferFunc (GL_FRAMEBUFFER, sunmap_fbo[i]);
 		GL_FramebufferTexture2DFunc (GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sunmap_tex[i], 0);
-		glDrawBuffer (GL_NONE);
+		if (i)
+		{
+			if (sunmap_tex[2])
+				GL_DeleteNativeTexture (sunmap_tex[2]);
+			glGenTextures (1, &sunmap_tex[2]);
+			GL_BindNative (GL_TEXTURE0 + 34, GL_TEXTURE_2D, sunmap_tex[2]);
+			GL_ObjectLabelFunc (GL_TEXTURE, sunmap_tex[2], -1, "fpa glass from the sun");
+			glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, side * SUNMAPS, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			GL_FramebufferTexture2DFunc (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sunmap_tex[2], 0);
+		}
+		glDrawBuffer (i ? GL_COLOR_ATTACHMENT0 : GL_NONE);
 		glClear (GL_DEPTH_BUFFER_BIT);
 	}
 	sunmap_size = size;
@@ -183,7 +263,22 @@ static void SunMapDraw (int which, const vec3_t sun, const vec3_t at, float half
 		GL_SetState (GLS_DEFAULT_STATE);
 		glClear (GL_DEPTH_BUFFER_BIT);
 		if (i)
-			FPA_SunPanes (sunmap_panes, sunmap_numpanes);
+		{
+			static const float	none[4] = {0.f, 0.f, 0.f, 0.f};
+			int		k;
+			GL_ClearBufferfvFunc (GL_COLOR, 0, none);
+			GL_UseProgram (glprogs.fpa_sunglass);
+			GL_SetState (GLS_BLEND_OPAQUE | GLS_CULL_NONE | GLS_ATTRIBS (0));
+			if (fpa_leadtexture)
+				GL_BindNative (GL_TEXTURE14, GL_TEXTURE_2D, fpa_leadtexture);
+			for (k = 0; k < sunmap_numpanes; k++)
+			{
+				GL_Uniform4fvFunc (0, 4, sunmap_panes[k].corner[0]);
+				GL_Uniform4fvFunc (4, 2, sunmap_panes[k].lead[0]);
+				GL_Uniform4fvFunc (6, 1, sunmap_panes[k].glass);
+				glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+			}
+		}
 		else
 		{
 			VectorMA (at, 200000.f, sun, r_refdef.vieworg);		// (which faces look its way)
@@ -244,7 +339,7 @@ void FPA_SunMapFrame (void)
 			was = level;
 			SunMapTextures (size);
 		}
-		stood = FPA_SunStood ();
+		stood = FPA_SunStood () + sunmap_reglazed * 7919u;
 		for (i = 0; i < SUNMAPS; i++)
 		{
 			int			w = (next + i) % SUNMAPS;
@@ -297,6 +392,7 @@ void FPA_SunMapFrame (void)
 		r_framedata.fpasunmapat[3] = SUNMAP_DEEP;
 		GL_BindNative (GL_TEXTURE0 + 32, GL_TEXTURE_2D, sunmap_tex[0]);
 		GL_BindNative (GL_TEXTURE0 + 33, GL_TEXTURE_2D, sunmap_tex[1]);
+		GL_BindNative (GL_TEXTURE0 + 34, GL_TEXTURE_2D, sunmap_tex[2]);
 	}
 	if (numdrawn || memcmp (how, r_framedata.fpasunmaphow, sizeof (how)))
 		SunMapSend ();

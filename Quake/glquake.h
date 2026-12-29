@@ -520,7 +520,6 @@ void FPA_SetupSky (void);
 void FPA_SunMapInit (void);			// fpa: fpa_sunmap.c
 void FPA_SunMapFrame (void);
 void FPA_SunWorld (void);			// fpa: r_world.c
-void FPA_SunPanes (entity_t *panes, int count);
 void R_MarkAgain (void);
 void FPA_SunStill (float least);	// fpa: r_alias.c
 unsigned FPA_SunStood (void);
@@ -672,7 +671,7 @@ typedef struct glprogs_s {
 	GLuint		fpa_spotworld[3];		// the same, its light worked out by the spot
 	GLuint		fpa_spotfind;
 	GLuint		fpa_water, fpa_mirror;	// water on the land, what stands in it (fpa_water.c)
-	GLuint		fpa_landdepth, fpa_landfind, fpa_land[2];	// the land (fpa_land.c), its light by the pixel or by the spot
+	GLuint		fpa_sunglass, fpa_landdepth, fpa_landfind, fpa_land[2];	// the land (fpa_land.c), its light by the pixel or by the spot
 	GLuint		fpa_spots;
 	GLuint		fpa_air;
 	GLuint		fpa_haze, fpa_hazeblur[2], fpa_hazedraw;

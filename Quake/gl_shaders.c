@@ -354,6 +354,7 @@ void GL_CreateShaders (void)
 	glprogs.fpa_spotfind = GL_CreateProgram (world_vertex_shader, world_fragment_shader, "world find spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2"); // fpa
 	glprogs.fpa_water = GL_CreateProgram (fpa_water_vertex_shader, fpa_water_fragment_shader, "fpa water|FPA_THIN 1; FPA_MIRROR 0"); // fpa
 	glprogs.fpa_mirror = GL_CreateProgram (fpa_water_vertex_shader, fpa_water_fragment_shader, "fpa water mirror|FPA_THIN 1; FPA_MIRROR 1"); // fpa
+	glprogs.fpa_sunglass = GL_CreateProgram (fpa_sunglass_vertex_shader, fpa_sunglass_fragment_shader, "fpa window from the sun"); // fpa
 	glprogs.fpa_landdepth = GL_CreateProgram (fpa_land_vertex_shader, fpa_landdepth_fragment_shader, "fpa land depth"); // fpa
 	glprogs.fpa_landfind = GL_CreateProgram (fpa_land_vertex_shader, world_fragment_shader, "fpa land finds spots|OIT 0; DITHER 0; MODE 0; FPA_THIN 1; FPA_SPOTS 2; FPA_LAND 1"); // fpa
 	for (mode = 0; mode < 2; mode++)

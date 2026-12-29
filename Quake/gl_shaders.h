@@ -790,40 +790,67 @@ NOISE_FUNCTIONS
 "			return true;\n"\
 "	return false;\n"\
 "}\n"\
-"// how much of the sun's disc (or the moon's) p sees, 0-1; -1: rays must say. A thing hides some of\n"\
-"// it only if it stands within the cone from p to the disc, so slopes don't shade themselves\n"\
-"float FPA_SunMapSeen(vec3 p)\n"\
+"layout(binding=34) uniform sampler2D FPASunGlassTex;	// the panes' color, and how much they let by (a), lead and all\n"\
+"// the color of the glass between p and the sun, or the moon (each map is of one of them)\n"\
+"vec3 FPA_GlassHue(vec3 p)\n"\
 "{\n"\
+"	vec3 m;\n"\
+"	int which = FPASunMapHow.x > 0 ? FPA_SunMapAt(p, 4., m) : -1;\n"\
+"	if (which < 0)\n"\
+"		return vec3(0.952, 1., 0.833);\n"\
+"	float unit = 1. / (float(textureSize(FPASunMapTex, 0).y) * FPASunMapAt[which]);\n"\
+"	vec4 sum = vec4(0.);\n"\
+"	for (int k = 0; k < 9; k++)\n"\
+"	{\n"\
+"		vec4 c = textureLod(FPASunGlassTex, vec2((float(which) + m.x + float(k % 3 - 1) * 2. * unit) / 3., m.y + float(k / 3 - 1) * 2. * unit), 0.);\n"\
+"		sum += vec4(c.rgb * (c.a + 0.01), c.a + 0.01) * step(0.001, c.r + c.g + c.b);\n"\
+"	}\n"\
+"	return sum.a > 0. ? sum.rgb / sum.a : vec3(0.952, 1., 0.833);\n"\
+"}\n"\
+"// how much of the sun's disc (or the moon's) p sees, 0-1, glass: through a window's; -1: rays must say.\n"\
+"// A thing hides some of it only if it stands within the cone from p to the disc, so slopes don't shade\n"\
+"// themselves\n"\
+"float FPA_SunMapSeen(vec3 p, out bool glass)\n"\
+"{\n"\
+"	glass = false;\n"\
 "	if (FPA_Beyond(p))\n"\
 "		return 1.;\n"\
 "	vec3 m;\n"\
 "	int which = FPA_SunMapAt(p, 20., m), looks = abs(FPASunMapHow.z);\n"\
-"	if (which < 0 || FPA_SunPane(which, m, 12.))\n"\
+"	if (which < 0)\n"\
 "		return -1.;\n"\
+"	bool pane = FPA_SunPane(which, m, 12.);\n"\
 "	float dot_ = FPASunMapAt[which], unit = 1. / (float(textureSize(FPASunMapTex, 0).y) * dot_), least = dot_ * 1.5 + 0.5;\n"\
-"	float deep = 0., n = 0., gone = 0.;\n"\
+"	float deep = 0., n = 0., got = 0., through = 0.;\n"\
 "	for (int i = 0; i < looks; i++)\n"\
 "	{	// what stands there, and how far off\n"\
 "		float a = float(i) * 2.39996, r = float(i) / float(looks - 1);\n"\
 "		r *= r * 18.;\n"\
 "		vec2 at = m.xy + vec2(cos(a), sin(a)) * r * unit;\n"\
-"		float d = (textureLod(FPASunMapTex, vec2((float(which) + at.x) / 3., at.y), 0.).r - m.z) * FPASunMapAt.w;\n"\
+"		at.x = (float(which) + at.x) / 3.;\n"\
+"		float d = (textureLod(FPASunMapTex, at, 0.).r - m.z) * FPASunMapAt.w;\n"\
 "		if (d > max(least, r * 50.))\n"\
 "			deep += d, n += 1.;\n"\
 "	}\n"\
-"	if (n == 0.)\n"\
+"	if (n == 0. && !pane)\n"\
 "		return 1.;\n"\
-"	float soft = clamp(deep / n * 0.0175, dot_ * 0.6, 18.);\n"\
+"	float soft = n == 0. ? dot_ * 0.6 : clamp(deep / n * 0.0175, dot_ * 0.6, 18.);\n"\
 "	for (int i = 0; i < looks; i++)\n"\
 "	{\n"\
 "		float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / float(looks)) * soft;\n"\
 "		vec2 at = m.xy + vec2(cos(a), sin(a)) * r * unit;\n"\
-"		float d = (textureLod(FPASunMapTex, vec2((float(which) + at.x) / 3., at.y), 0.).r - m.z) * FPASunMapAt.w;\n"\
-"		gone += step(max(least, min(r, soft) * 28.), d);\n"\
+"		at.x = (float(which) + at.x) / 3.;\n"\
+"		if ((textureLod(FPASunMapTex, at, 0.).r - m.z) * FPASunMapAt.w >= max(least, min(r, soft) * 28.))\n"\
+"			continue;\n"\
+"		if (pane && textureLod(FPASunPaneTex, at, 0.).r > m.z + 1. / FPASunMapAt.w)\n"\
+"			got += textureLod(FPASunGlassTex, at, 0.).a, through += 1.;\n"\
+"		else\n"\
+"			got += 1.;\n"\
 "	}\n"\
-"	if (FPASunMapHow.z < 0 && gone > 0. && gone < float(looks))\n"\
+"	glass = through > 0.;\n"\
+"	if (FPASunMapHow.z < 0 && !glass && got > 0. && got < float(looks))\n"\
 "		return -1.;		// (fpa_sunmap_edges: rays find a shadow's edge)\n"\
-"	return 1. - gone / float(looks);\n"\
+"	return got / float(looks);\n"\
 "}\n"\
 "\n"\
 "// fpa: true if the sun shines on a; near you and with the sun low, the strips say\n"\
@@ -834,14 +861,20 @@ NOISE_FUNCTIONS
 "	{\n"\
 "		vec3 m;\n"\
 "		int which = FPA_Beyond(a) ? -1 : FPA_SunMapAt(a, 1., m);\n"\
-"		if (which >= 0 && !FPA_SunPane(which, m, 3.))\n"\
+"		if (which >= 0)\n"\
 "		{\n"\
 "			int door;\n"\
 "			vec3 n;\n"\
 "			FPA_Tint = vec3(1.);\n"\
 "			if (FPA_THIN != 0 && FPABoxCount.x > 0 && FPA_Boxes(a, FPASun.xyz, 1e6, door, n) < 1e6)\n"\
 "				return false;\n"\
-"			return (textureLod(FPASunMapTex, vec2((float(which) + m.x) / 3., m.y), 0.).r - m.z) * FPASunMapAt.w <= FPASunMapAt[which] * 1.5 + 0.5;\n"\
+"			vec2 at = vec2((float(which) + m.x) / 3., m.y);\n"\
+"			if (FPASunMapHow.w > 0 && textureLod(FPASunPaneTex, at, 0.).r > m.z + 1. / FPASunMapAt.w)\n"\
+"			{\n"\
+"				vec4 c = textureLod(FPASunGlassTex, at, 0.);\n"\
+"				FPA_Tint = c.rgb * c.a;\n"\
+"			}\n"\
+"			return (textureLod(FPASunMapTex, at, 0.).r - m.z) * FPASunMapAt.w <= FPASunMapAt[which] * 1.5 + 0.5;\n"\
 "		}\n"\
 "	}\n"\
 "	vec4 s = FPASunStrips[0];\n"\
@@ -2004,9 +2037,9 @@ WORLD_VERTEX_BUFFER
 "		return uint(v + 0.5);\n"\
 "	return seen == 0. && was < 32u ? 0u : seen == 6. && was > 95u ? 127u : uint((v + w) * 0.5 + 0.5);\n"\
 "}\n"\
-"vec3 FPA_Unpack(uint v)\n"\
+"vec3 FPA_Unpack(uint v, vec3 p)\n"\
 "{\n"\
-"	return v < 128u ? vec3(float(v) / 127.) : float(v - 128u) / 126. * vec3(0.952, 1., 0.833);\n"\
+"	return v < 128u ? vec3(float(v) / 127.) : float(v - 128u) / 126. * FPA_GlassHue(p);\n"\
 "}\n"\
 "// how much of the disc the doors and shutters leave: nothing else moves so near\n"\
 "float FPA_SunDoors(vec3 p, vec3 dir)\n"\
@@ -2039,17 +2072,18 @@ WORLD_VERTEX_BUFFER
 "#else\n"\
 "	uint v = fpa_sunmoon >> which & 255u;\n"\
 "	if (FPASunMapHow.x > 0 && uint(FPASunMapHow.y) == which)\n"\
-"	{	// a shadow map, but for what comes through a window\n"\
-"		float seen = FPA_SunMapSeen(p);\n"\
+"	{	// a shadow map\n"\
+"		bool glass;\n"\
+"		float seen = FPA_SunMapSeen(p, glass);\n"\
 "		if (seen >= 0.)\n"\
 "		{\n"\
-"			uint now = uint((seen > 0. ? seen * FPA_SunDoors(p, dir) : 0.) * 127. + 0.5);\n"\
+"			uint now = uint((seen > 0. ? seen * FPA_SunDoors(p, dir) : 0.) * (glass ? 126. : 127.) + 0.5) + (glass ? 128u : 0u);\n"\
 "			if (now != v)\n"\
 "			{\n"\
 "				fpa_sunmoon = fpa_sunmoon & ~(255u << which) | now << which;\n"\
 "				fpa_learned = true;\n"\
 "			}\n"\
-"			return FPA_Unpack(now);\n"\
+"			return FPA_Unpack(now, p);\n"\
 "		}\n"\
 "	}\n"\
 "	if (v == 255u || FPA_DoorMoved(p, dir * 1500.))\n"\
@@ -2063,7 +2097,7 @@ WORLD_VERTEX_BUFFER
 "		fpa_sunmoon = fpa_sunmoon & ~(255u << which) | v << which;\n"\
 "		fpa_learned = !FPA_Beyond(p);	// (off the grid all is taken for open sky: kept, a house would stay lit by it once the grid has come)\n"\
 "	}\n"\
-"	return FPA_Unpack(v);\n"\
+"	return FPA_Unpack(v, p);\n"\
 "#endif\n"\
 "}\n"\
 "// a flame is no point: a shadow's edge is as soft as it is tall, and sways as it leans. Which of\n"\
@@ -3306,6 +3340,28 @@ FPA_LAND_FADES
 "}\n";
 
 // fpa: how near the land is, where it isn't the wide land's
+// fpa: a window as the sun sees it (fpa_sunmap.c): its glass's color, and how much it lets by
+static const char fpa_sunglass_vertex_shader[] =
+FRAMEDATA_BUFFER
+"layout(location=0) uniform vec4 Corner[4];\n"
+"layout(location=4) uniform vec4 Lead[2];	// where its texture lies\n"
+"layout(location=0) out vec2 uv;\n"
+"void main()\n"
+"{\n"
+"	vec4 p = vec4(Corner[gl_VertexID].xyz, 1.);\n"
+"	uv = vec2(dot(Lead[0], p), dot(Lead[1], p));\n"
+"	gl_Position = ViewProj * p;\n"
+"}\n";
+static const char fpa_sunglass_fragment_shader[] =
+"layout(location=6) uniform vec4 Glass;		// a: how much it lets by; under 0: that, and no lead (broken)\n"
+"layout(binding=14) uniform sampler2D LeadTex;\n"
+"layout(location=0) in vec2 uv;\n"
+"layout(location=0) out vec4 color;\n"
+"void main()\n"
+"{\n"
+"	color = vec4(Glass.rgb, Glass.a < 0. ? -Glass.a : Glass.a * (1. - texture(LeadTex, uv).r));\n"
+"}\n";
+
 static const char fpa_landdepth_fragment_shader[] =
 FRAMEDATA_BUFFER
 FPA_STANDS
@@ -6562,7 +6618,7 @@ FPA_PROBE_READ
 "	vec4 air = Kept != 0 ? textureLod(Air, (p - FPAGrid.xyz) / (FPAGrid.w * vec3(FPAGridSize.xyz)), 0.) : vec4(0.);\n"
 "	bool sun = FPASun.w != 0. && max(FPASunColor.r, FPASunColor.g) > 0.002;\n"
 "	if (Kept != 0)\n"
-"		FPA_Tint = air.x + air.y * vec3(0.952, 1., 0.833);\n"
+"		FPA_Tint = air.x + (air.y > 0. ? air.y * FPA_GlassHue(p) : vec3(0.));\n"
 "	else if (sun)\n"
 "		sun = FPA_SkyVisible(p, FPASun.xyz);\n"
 "	if (sun)\n"
@@ -7148,8 +7204,8 @@ FPA_FIND_SPOT
 "#if FPA_SPOTS == 1\n"
 "	uint slot = imageLoad(FPASpotPic, ivec2(gl_FragCoord.xy)).r, sky = FPASpots[slot].sunmoon, light = FPASpotLight[slot];\n"
 "	uvec2 seen = uvec2(sky, sky >> 8) & 255u;	// as FPA_Unpack; 255 not known\n"
-"	vec3 sun = seen.x < 128u ? vec3(float(seen.x) / 127.) : seen.x == 255u ? vec3(1.) : float(seen.x - 128u) / 126. * vec3(0.952, 1., 0.833);\n"
-"	vec3 moon = seen.y < 128u ? vec3(float(seen.y) / 127.) : seen.y == 255u ? vec3(1.) : float(seen.y - 128u) / 126. * vec3(0.952, 1., 0.833);\n"
+"	vec3 sun = seen.x < 128u ? vec3(float(seen.x) / 127.) : seen.x == 255u ? vec3(1.) : float(seen.x - 128u) / 126. * FPA_GlassHue(in_pos);\n"
+"	vec3 moon = seen.y < 128u ? vec3(float(seen.y) / 127.) : seen.y == 255u ? vec3(1.) : float(seen.y - 128u) / 126. * FPA_GlassHue(in_pos);\n"
 "	vec3 bounce = vec3(uvec3(light, light >> 10, light >> 20) & 1023u) / 1023.;\n"
 "	bounce *= bounce;\n"
 "	vec4 body = unpackUnorm4x8(FPASpots[slot].fixedB);	// what he leaves of it: of the sun, the moon, the lamps\n"
