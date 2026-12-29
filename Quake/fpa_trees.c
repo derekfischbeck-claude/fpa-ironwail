@@ -19,7 +19,6 @@ of the License, or (at your option) any later version.
 
 #define TREE_SIDE	160			// dots a picture is wide and high (gl_shaders.h too)
 #define TREE_KINDS	96			// models by their skins that have pictures at once
-#define TREE_SEEN	190.f		// no longer lit dot by dot when no higher on a 1440 high screen than this
 #define TREE_MODELS	4096		// drawn as models lit as their pictures are, a frame
 #define TREE_MAX	16384		// of the farm's own and those placed, a frame
 
@@ -28,6 +27,7 @@ typedef struct { float at[3], yaw, layer, wide, high, size; } fartree_t;	// its 
 static struct { qmodel_t *model; int skin; float used; qboolean taken; } tree_kinds[TREE_KINDS];
 extern cvar_t		fpa_snowdepth;
 cvar_t				fpa_treefull = {"fpa_treefull", "40", CVAR_NONE};	// a tree is its picture when no higher on a 1440 high screen than this
+cvar_t				fpa_treeseen = {"fpa_treeseen", "190", CVAR_NONE};	// and is no longer lit dot by dot when no higher than this
 cvar_t				fpa_treepics = {"fpa_treepics", "1", CVAR_NONE};	// testing: 0 draws the farm's far trees as their models
 static GLuint		tree_colors, tree_faces, tree_fbo;
 static fartree_t	tree_near[TREE_MAX];
@@ -887,7 +887,7 @@ qboolean FPA_TreeFar (const entity_t *e, float dist)
 	float			size = ENTSCALE_DECODE (e->scale);
 
 	if (!fpa_treepics.value || !tree_colors || tree_num >= TREE_MAX || m->maxs[2] * size < 24.f || !(m->flags & MF_HOLEY) || !strncmp (m->name, "progs/stone_", 12) || strchr (m->name, '*')	// (one that has been cut)
-		|| dist < q_max (420.f, m->maxs[2] * size * 960.f / TREE_SEEN))
+		|| dist < q_max (420.f, m->maxs[2] * size * 960.f / q_max (fpa_treeseen.value, 1.f)))
 		return false;
 	kind = TreeKind (e->model, e->skinnum);
 	if (kind < 0)

@@ -26,7 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "fpa_ground.h"
 #include "fpa_land.h"
 #include "fpa_meadow.h"
-extern cvar_t	fpa_treepics, fpa_treefull;	// fpa_trees.c
+extern cvar_t	fpa_treepics, fpa_treefull, fpa_treeseen;	// fpa_trees.c
 #include "fpa_water.h"
 #include "fpa_stars.h"
 
@@ -9069,6 +9069,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_haillying);
 	Cvar_RegisterVariable (&fpa_treepics);
 	Cvar_RegisterVariable (&fpa_treefull);
+	Cvar_RegisterVariable (&fpa_treeseen);
 	Cvar_RegisterVariable (&fpa_snowdepth);
 	Cvar_RegisterVariable (&fpa_ice);
 	Cvar_RegisterVariable (&fpa_driftfrom);

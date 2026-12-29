@@ -2702,7 +2702,8 @@ static const char fpa_treepic_fragment_shader[] =
 "		vec4 h4 = fract(sin(vec4(dot(bi, vec2(12.99, 78.23)), dot(bi + vec2(1., 0.), vec2(12.99, 78.23)), dot(bi + vec2(0., 1.), vec2(12.99, 78.23)), dot(bi + 1., vec2(12.99, 78.23)))) * 437.585);\n"\
 "		clump += 1.3 * (mix(mix(h4.x, h4.y, bf.x), mix(h4.z, h4.w, bf.x), bf.y) - 0.5);\n"\
 "	}\n"\
-"	float own = smoothstep(-0.1, 0.95, dot(in_crown, FPASun.xyz) + clump), open = 0.13 + 0.8 * smoothstep(-0.7, 1.15, in_crown.z + 0.35 * length(in_crown.xy) + clump);\n"\
+"	// (set by the same trees lit dot by dot, chat 107: with less, far trees had half the sun of near ones)\n"\
+"	float own = smoothstep(-0.68, 0.36, dot(in_crown, FPASun.xyz) + clump), open = 0.13 + 0.8 * smoothstep(-0.7, 1.15, in_crown.z + 0.35 * length(in_crown.xy) + clump);\n"\
 "	float ownm = smoothstep(-0.25, 0.95, dot(in_crown, FPAMoon.xyz) + clump);\n"\
 "	// the trunk below the crown stands in the open, all but for a high sun\n"\
 "	float trunk = (1. - smoothstep(0.1, 0.3, up)) * (1. - smoothstep(0.25, 0.5, side));\n"\
