@@ -682,6 +682,26 @@ void SV_CheckStuck (edict_t *ent)
 	}
 
 	VectorCopy (ent->v.origin, org);
+	if (VectorCompare (ent->v.oldorigin, vec3_origin)) // fpa
+	{	// it has stood nowhere yet: the map's start is in a wall, so it begins at the nearest free place, on the
+		// ground. (Quake put it "back" to 0 0 0: under the land, km away; user, 2026-12-28: "spawning underground")
+		for (i = 1; i <= 256; i++)
+			for (j = 0; j < 16; j++)
+			{
+				float	a = j * (float) M_PI / 8.f, up;
+				ent->v.origin[0] = org[0] + 4.f * i * cosf (a);
+				ent->v.origin[1] = org[1] + 4.f * i * sinf (a);
+				up = FPA_LandZ (ent->v.origin[0], ent->v.origin[1]) - ent->v.mins[2] + 1.f;
+				ent->v.origin[2] = q_max (org[2], up);
+				if (!SV_TestEntityPosition (ent))
+				{
+					VectorCopy (ent->v.origin, ent->v.oldorigin);
+					Con_DPrintf ("FPA: the start was blocked: moved %.0f units\n", 4.f * i);
+					SV_LinkEdict (ent, true);
+					return;
+				}
+			}
+	}
 	VectorCopy (ent->v.oldorigin, ent->v.origin);
 	if (!SV_TestEntityPosition(ent))
 	{

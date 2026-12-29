@@ -130,6 +130,7 @@ float		FPA_AxeLean (void);
 qboolean	FPA_AxeTurn (int way);		// the mouse wheel: the cut askew; false: no axe to turn
 float		FPA_AxeRoll (void);			// the axe with it, degrees
 void		FPA_AxeAside (float *right, float *up);
+void		FPA_AxeSteps (float *velocity);	// he steps to where the cut is in reach
 qboolean	FPA_AxeLeft (void);			// from his left: the model mirrored
 float		FPA_AxeFade (float *was);
 qboolean	FPA_AxeMode (void);			// chops, or swings as in a fight; false: it isn't in the hands

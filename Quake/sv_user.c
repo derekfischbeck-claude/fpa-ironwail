@@ -387,6 +387,7 @@ void SV_AirMove (void)
 	{
 		SV_UserFriction ();
 		SV_Accelerate (wishspeed, wishdir);
+		FPA_AxeSteps (velocity); // fpa
 	}
 	else
 	{	// not on ground, so little effect on velocity

@@ -7778,8 +7778,8 @@ void FPA_DrawStraw (void)
 #define FPA_FLOWER_PLANTS	4		// a square, at most (as in the shader)
 #define FPA_FLOWER_PIECES	14		// a plant
 #define FPA_FLOWER_HEADS	6		// of them, drawn far off: the heads come first
-#define FPA_FLOWER_NEAR		420.f	// units
-#define FPA_FLOWER_REACH	2400.f
+static cvar_t	fpa_flowernear = {"fpa_flowernear", "100000", CVAR_NONE};	// testing: 420 as before, whole plants no farther than this
+#define FPA_FLOWER_REACH	2400.f	// units
 
 // The wildflowers' pictures and what each kind is put together from (game/tools/make_flowers.py)
 static GLuint	fpa_flowersheet, fpa_flowerkinds;
@@ -7868,7 +7868,7 @@ static void FPA_DrawFlowers (float px)
 	{	// far ones only in flower
 		const fpaflowered_t	*f = &fpa_flowered[i];
 		float	dx = f->at[0] - r_refdef.vieworg[0], dy = f->at[1] - r_refdef.vieworg[1], d = dx * dx + dy * dy;
-		int		far_ = d > FPA_FLOWER_NEAR * FPA_FLOWER_NEAR, kind = f->what & 63;
+		int		far_ = d > fpa_flowernear.value * fpa_flowernear.value, kind = f->what & 63;
 		vec3_t	lo, hi;
 		sort[i] = 255;
 		if (d > FPA_FLOWER_REACH * FPA_FLOWER_REACH || (far_ && !(f->what >> 8 & 255)))
@@ -7889,6 +7889,8 @@ static void FPA_DrawFlowers (float px)
 	first[i] = n;
 	if (!n)
 		return;
+	if (developer.value > 1.f && r_framecount % 100 == 0)
+		Con_Printf ("flowers: %d squares, %d plants drawn\n", fpa_numflowered, n);
 	for (i = 0; i < fpa_numflowered; i++)
 		if (sort[i] != 255)
 			for (b = FPA_FlowerPlants (fpa_flowered[i].what) - 1; b >= 0; b--)
@@ -9054,6 +9056,7 @@ void FPA_SkyInit (void)
 	Cvar_RegisterVariable (&fpa_hide);
 	Cvar_RegisterVariable (&fpa_garden);
 	Cvar_RegisterVariable (&fpa_turn);
+	Cvar_RegisterVariable (&fpa_flowernear);
 	Cvar_RegisterVariable (&fpa_timespeed);
 	Cmd_AddCommand ("fpa_now", FPA_Now_f);
 	Cvar_RegisterVariable (&fpa_weather);

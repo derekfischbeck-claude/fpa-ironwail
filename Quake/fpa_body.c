@@ -175,7 +175,7 @@ static void BodyFrame (void)
 	entity_t	*me = &cl_entities[cl.viewentity];
 	float		dt = CLAMP (0.0, cl.time - body.time, 0.1), yaw = cl.viewangles[YAW], look = CLAMP (0.f, cl.viewangles[PITCH], 90.f) * M_PI / 180;
 	float		c = cos (yaw * M_PI / 180), s = sin (yaw * M_PI / 180), speed, floor0 = me->origin[2] - 24.f + FPA_SnowRise (), axe = FPA_AxeFrame (), turn = 0.f, bent = 0.f;
-	float		stride = 1.f, duty = 1.f, reach = 0.f, dir[2] = {c, s}, lean, over, want, spread, f, pitch[2], legs, apart;
+	float		stride = 1.f, duty = 1.f, reach = 0.f, dir[2] = {c, s}, lean, over, want, spread, f, pitch[2], legs, apart, step;
 	float		eyeoff, hips[2], base[2];
 	vec3_t		P, N, C, B, H[2], A[2], v, ahead;
 	turn_t		hip, chest, belly, foot, toes;
@@ -401,8 +401,9 @@ static void BodyFrame (void)
 	}
 
 	// the chest hangs from under his eyes, wherever they go, and turns against the hips and with the strokes
-	f = (body.foot[0].at[0] - body.foot[1].at[0]) * dir[0] + (body.foot[0].at[1] - body.foot[1].at[1]) * dir[1];
-	f = walks ? CLAMP (-24.f, f, 24.f) * 0.35f : 0.f;
+	// (by the beat of his steps, one even wave: the feet themselves stop and start, and the arms jerked with them)
+	step = walks ? sin (2.f * M_PI * (body.phase + 0.5f - 0.5f * duty)) * BodySmooth (14.f, 70.f, speed) * (dir[0] * c + dir[1] * s) : 0.f;		// 1: the left foot well ahead of the right
+	f = step * 8.f;
 	lean += 5.f * sin (look) + 14.f * bent;
 	chest = BodyTurn (yaw + turn * 0.8f + f, lean, 0.f);
 	N[0] = base[0] + c * body_neck[0];
@@ -423,7 +424,7 @@ static void BodyFrame (void)
 	// his arms, when what he holds has none: hanging, swinging against the legs
 	for (i = 0; i < 2; i++)
 	{
-		float	side = i ? -1.f : 1.f, swing, elbow, run = BodySmooth (60.f, 180.f, speed), high, low = tanf (DEG2RAD (r_refdef.fov_y * 0.5f + 13.f));
+		float	side = i ? -1.f : 1.f, swing, elbow, run = BodySmooth (60.f, 180.f, speed);
 		vec3_t	d, thumb, was = {1.f, 0.f, 0.f}, E;
 		turn_t	now, bind;
 		int		a = B_ARM + i * B_SIDE;
@@ -436,19 +437,9 @@ static void BodyFrame (void)
 			BodyBone (a + 1, &chest, NULL, N, 0.f);
 			continue;
 		}
-		f = walks ? (body.foot[1 - i].at[0] - body.foot[i].at[0]) * dir[0] + (body.foot[1 - i].at[1] - body.foot[i].at[1]) * dir[1] : 0.f;
-		swing = CLAMP (-24.f, f, 24.f) * (0.9f + 0.5f * run) + 3.f;
-		elbow = 12.f + 62.f * run + q_max (0.f, swing) * 0.5f;
-		for (high = 1.f; high > 0.f; high -= 0.05f)
-		{	// he sees his hands only when he looks down (user, 2026-12-28): no higher than under the picture's lower edge as he looks ahead
-			float	a = swing * high * M_PI / 180, b = (swing + elbow) * high * M_PI / 180, on = N[0] * c + N[1] * s - body.eye[0] * c - body.eye[1] * s, down = body.eye[2] - N[2];
-			on += 6.2f * sinf (a) + 8.5f * sinf (b);
-			down += 6.2f * cosf (a) + 8.5f * cosf (b);
-			if (on < 1.f || down > on * low)
-				break;
-		}
-		swing *= high;
-		elbow *= high;
+		swing = -side * step;		// against the leg on his side
+		elbow = 11.f + 11.f * run + (3.f + 7.f * run) * swing;		// hanging, the hands by his thighs: running too they stay low (user, 2026-12-28)
+		swing = swing * (15.f + 9.f * run) + 3.f;
 		for (j = 0; j < 2; j++)
 		{
 			float	g = (swing + j * elbow) * M_PI / 180, w = j ? -0.10f : 0.17f;
