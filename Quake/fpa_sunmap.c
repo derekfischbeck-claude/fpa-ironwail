@@ -35,7 +35,8 @@ static const struct { int size, looks; float reach, every, least; } sunmap_level
 static GLuint	sunmap_tex[3], sunmap_fbo[2];	// what stands there; the panes; their glass
 static int		sunmap_size;
 static struct { qboolean there; vec3_t sun, at; float half; unsigned stood; } sunmaps[SUNMAPS];
-static int		sunmap_drawn;		// so far, for fpa_sunmap_times
+static int		sunmap_drawn;		// so far, and what the processor took for them, for fpa_sunmap_times
+static double	sunmap_took, sunmap_longest;
 static struct { vec4_t corner[4], lead[2], glass; vec3_t mid; } sunmap_panes[64];
 static unsigned	sunmap_reglazed;	// panes changed so far
 static int		sunmap_numpanes;
@@ -43,6 +44,16 @@ static int		sunmap_numpanes;
 static float SunMapOwn (const cvar_t *v, float level)
 {
 	return v->value ? q_max (v->value, 0.f) : level;
+}
+
+static void FPA_Glass_f (void);
+
+// tests: what drawing the maps took of the processor since it was last asked
+static void FPA_SunMapTimes_f (void)
+{
+	Con_Printf ("SUNMAPS drawn %d, processor ms each %.3f longest %.3f\n", sunmap_drawn, 1000. * sunmap_took / q_max (sunmap_drawn, 1), 1000. * sunmap_longest);
+	sunmap_drawn = 0;
+	sunmap_took = sunmap_longest = 0.;
 }
 
 void FPA_SunMapInit (void)
@@ -55,6 +66,7 @@ void FPA_SunMapInit (void)
 	Cvar_RegisterVariable (&fpa_sunmap_least);
 	Cvar_RegisterVariable (&fpa_sunmap_edges);
 	Cmd_AddCommand ("fpa_glass", FPA_Glass_f);
+	Cmd_AddCommand ("fpa_sunmap_times", FPA_SunMapTimes_f);
 }
 
 static const vec4_t	sunmap_glass[] = {{0.952f, 1.f, 0.833f, 0.84f}, {1.f, 0.10f, 0.06f, 0.8f}, {0.10f, 0.25f, 1.f, 0.8f}, {1.f, 0.62f, 0.08f, 0.8f}, {1.f, 1.f, 1.f, -1.f}};
@@ -240,6 +252,7 @@ static void SunMapDraw (int which, const vec3_t sun, const vec3_t at, float half
 	mplane_t	planes[4];
 	vec3_t		eye;
 	int			i;
+	double		began = Sys_DoubleTime ();
 
 	SunMapMatrix (which, sun, at, half, m);
 	memcpy (mine, r_matviewproj, sizeof (mine));
@@ -298,6 +311,9 @@ static void SunMapDraw (int which, const vec3_t sun, const vec3_t at, float half
 	sunmaps[which].stood = stood;
 	sunmaps[which].there = true;
 	sunmap_drawn++;
+	began = Sys_DoubleTime () - began;
+	sunmap_took += began;
+	sunmap_longest = q_max (sunmap_longest, began);
 }
 
 /*
